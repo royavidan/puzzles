@@ -1,11 +1,15 @@
-set(platform_common_sources windows.c printing.c)
+set(platform_common_sources ${PUZZLES_PLATFORM_DIR}/windows/windows.cpp ${PUZZLES_CORE_DIR}/printing.cpp)
 
 set(platform_gui_libs
   user32.lib gdi32.lib comctl32.lib comdlg32.lib winspool.lib)
 
 set(platform_libs)
 
-add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX)
+
+if(CMAKE_C_COMPILER_ID MATCHES "GNU")
+  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static-libgcc -static-libstdc++")
+endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "MSVC")
   # Turn off some warnings that I've just found too noisy.
@@ -31,11 +35,13 @@ if(CMAKE_C_COMPILER_ID MATCHES "MSVC")
 
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} \
 /wd4244 /wd4267 /wd4018 /wd4146 /wd4305")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} \
+/wd4244 /wd4267 /wd4018 /wd4146 /wd4305")
 endif()
 
 function(get_platform_puzzle_extra_source_files OUTVAR NAME AUXILIARY)
   if(NOT AUXILIARY)
-    set(${OUTVAR} ${PUZZLES_ROOT_DIR}/puzzles.rc PARENT_SCOPE)
+    set(${OUTVAR} ${PUZZLES_PLATFORM_DIR}/windows/puzzles.rc PARENT_SCOPE)
   endif()
 endfunction()
 
@@ -101,7 +107,7 @@ ${description_${name}}:\
 ${objective_${name}}\n")
   endforeach()
 
-  add_executable(puzzles windows.c list.c ${puzzle_sources})
+  add_executable(puzzles ${PUZZLES_PLATFORM_DIR}/windows/windows.cpp ${PUZZLES_CORE_DIR}/list.cpp ${puzzle_sources})
   target_compile_definitions(puzzles PRIVATE COMBINED)
   target_include_directories(puzzles PRIVATE ${generated_include_dir})
   target_link_libraries(puzzles common ${platform_gui_libs} ${platform_libs})
