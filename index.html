@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Simon Tatham's Portable Puzzle Collection</title>
+<style>
+body {
+    font-family: serif;
+    margin: 1.5em auto;
+    max-width: 1100px;
+    padding: 0 1em;
+    background: #ffffff;
+    color: #000000;
+}
+h1, h2 {
+    text-align: center;
+}
+.puzzles-grid {
+    text-align: center;
+}
+span.puzzle {
+    display: inline-block;
+    vertical-align: top;
+    width: 190px;
+    margin: 0.6em 0.4em;
+}
+span.puzzle table {
+    width: 100%;
+    border-collapse: collapse;
+}
+span.puzzle th {
+    font-size: 1.05em;
+    padding-bottom: 0.2em;
+}
+span.puzzle img {
+    margin: 0.4em auto;
+    display: block;
+    width: 150px;
+    height: 150px;
+    object-fit: contain;
+    border: 0;
+}
+span.puzzle .links {
+    font-size: 80%;
+    padding: 0.15em 0;
+}
+span.puzzle .summary {
+    font-size: 90%;
+    padding-top: 0.2em;
+}
+.unfinished-section {
+    margin-top: 2.5em;
+    border-top: 1px solid #ccc;
+    padding-top: 1em;
+    text-align: center;
+}
+.unfinished-links {
+    font-size: 95%;
+}
+</style>
+</head>
+<body>
+<h1>Simon Tatham's Portable Puzzle Collection</h1>
+<p align="center">
+Play all 53 puzzles directly in your browser (compiled from C++20 to WebAssembly).
+Click any puzzle icon or <code>js</code> link to play, or <code>manual</code> to read the rules.
+</p>
+<hr>
+
+<div class="puzzles-grid">
+<span class="puzzle"><table><tr><th>ABCD</th></tr><tr><td><a href="js/abcd.html"><img alt="ABCD" title="Letter placement puzzle" src="icons/abcd.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/abcd.html">js</a> | <a href="doc/abcd.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place letters according to the numbers. Identical letters cannot touch.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Ascent</th></tr><tr><td><a href="js/ascent.html"><img alt="Ascent" title="Path-finding puzzle" src="icons/ascent.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/ascent.html">js</a> | <a href="doc/ascent.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place each number once to create a path.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Black Box</th></tr><tr><td><a href="js/blackbox.html"><img alt="Black Box" title="Ball-finding puzzle" src="icons/blackbox.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/blackbox.html">js</a> | <a href="doc/blackbox.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Find the hidden balls in the box by bouncing laser beams off them.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Boats</th></tr><tr><td><a href="js/boats.html"><img alt="Boats" title="Boat-placing puzzle" src="icons/boats.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/boats.html">js</a> | <a href="doc/boats.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Find the fleet in the grid.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Bricks</th></tr><tr><td><a href="js/bricks.html"><img alt="Bricks" title="Hexagonal shading puzzle" src="icons/bricks.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/bricks.html">js</a> | <a href="doc/bricks.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Shade several cells in the hexagonal grid while making sure each cell has another shaded cell below it.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Bridges</th></tr><tr><td><a href="js/bridges.html"><img alt="Bridges" title="Bridge-placing puzzle" src="icons/bridges.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/bridges.html">js</a> | <a href="doc/bridges.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Connect all the islands with a network of bridges.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Clusters</th></tr><tr><td><a href="js/clusters.html"><img alt="Clusters" title="Red and blue grid puzzle" src="icons/clusters.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/clusters.html">js</a> | <a href="doc/clusters.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the grid with red and blue clusters, with all dead ends given.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Crossing</th></tr><tr><td><a href="js/crossing.html"><img alt="Crossing" title="Number crossword puzzle" src="icons/crossing.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/crossing.html">js</a> | <a href="doc/crossing.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place each number from the list into the crossword.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Cube</th></tr><tr><td><a href="js/cube.html"><img alt="Cube" title="Rolling cube puzzle" src="icons/cube.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/cube.html">js</a> | <a href="doc/cube.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Pick up all the blue squares by rolling the cube over them.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Dominosa</th></tr><tr><td><a href="js/dominosa.html"><img alt="Dominosa" title="Domino tiling puzzle" src="icons/dominosa.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/dominosa.html">js</a> | <a href="doc/dominosa.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Tile the rectangle with a full set of dominoes.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Fifteen</th></tr><tr><td><a href="js/fifteen.html"><img alt="Fifteen" title="Sliding block puzzle" src="icons/fifteen.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/fifteen.html">js</a> | <a href="doc/fifteen.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Slide the tiles around to arrange them into order.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Filling</th></tr><tr><td><a href="js/filling.html"><img alt="Filling" title="Polyomino puzzle" src="icons/filling.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/filling.html">js</a> | <a href="doc/filling.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Mark every square with the area of its containing region.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Flip</th></tr><tr><td><a href="js/flip.html"><img alt="Flip" title="Tile inversion puzzle" src="icons/flip.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/flip.html">js</a> | <a href="doc/flip.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Flip groups of squares to light them all up at once.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Flood</th></tr><tr><td><a href="js/flood.html"><img alt="Flood" title="Flood-filling puzzle" src="icons/flood.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/flood.html">js</a> | <a href="doc/flood.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Turn the grid the same colour in as few flood fills as possible.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Galaxies</th></tr><tr><td><a href="js/galaxies.html"><img alt="Galaxies" title="Symmetric polyomino puzzle" src="icons/galaxies.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/galaxies.html">js</a> | <a href="doc/galaxies.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Divide the grid into rotationally symmetric regions each centred on a dot.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Guess</th></tr><tr><td><a href="js/guess.html"><img alt="Guess" title="Combination-guessing puzzle" src="icons/guess.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/guess.html">js</a> | <a href="doc/guess.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Guess the hidden combination of colours.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Inertia</th></tr><tr><td><a href="js/inertia.html"><img alt="Inertia" title="Gem-collecting puzzle" src="icons/inertia.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/inertia.html">js</a> | <a href="doc/inertia.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Collect all the gems without running into any of the mines.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Keen</th></tr><tr><td><a href="js/keen.html"><img alt="Keen" title="Arithmetic Latin square puzzle" src="icons/keen.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/keen.html">js</a> | <a href="doc/keen.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Complete the latin square in accordance with the arithmetic clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Light Up</th></tr><tr><td><a href="js/lightup.html"><img alt="Light Up" title="Light-bulb placing puzzle" src="icons/lightup.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/lightup.html">js</a> | <a href="doc/lightup.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place bulbs to light up all the squares.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Loopy</th></tr><tr><td><a href="js/loopy.html"><img alt="Loopy" title="Loop-drawing puzzle" src="icons/loopy.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/loopy.html">js</a> | <a href="doc/loopy.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Draw a single closed loop, given clues about number of adjacent edges.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Magnets</th></tr><tr><td><a href="js/magnets.html"><img alt="Magnets" title="Magnet-placing puzzle" src="icons/magnets.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/magnets.html">js</a> | <a href="doc/magnets.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place magnets to satisfy the clues and avoid like poles touching.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Map</th></tr><tr><td><a href="js/map.html"><img alt="Map" title="Map-colouring puzzle" src="icons/map.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/map.html">js</a> | <a href="doc/map.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Colour the map so that adjacent regions are never the same colour.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Mathrax</th></tr><tr><td><a href="js/mathrax.html"><img alt="Mathrax" title="Latin square puzzle" src="icons/mathrax.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/mathrax.html">js</a> | <a href="doc/mathrax.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place each number according to the arithmetic clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Mines</th></tr><tr><td><a href="js/mines.html"><img alt="Mines" title="Mine-finding puzzle" src="icons/mines.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/mines.html">js</a> | <a href="doc/mines.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Find all the mines without treading on any of them.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Mosaic</th></tr><tr><td><a href="js/mosaic.html"><img alt="Mosaic" title="Grid-filling puzzle" src="icons/mosaic.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/mosaic.html">js</a> | <a href="doc/mosaic.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the grid given clues about number of nearby black squares.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Net</th></tr><tr><td><a href="js/net.html"><img alt="Net" title="Network jigsaw puzzle" src="icons/net.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/net.html">js</a> | <a href="doc/net.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Rotate each tile to reassemble the network.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Netslide</th></tr><tr><td><a href="js/netslide.html"><img alt="Netslide" title="Toroidal sliding network puzzle" src="icons/netslide.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/netslide.html">js</a> | <a href="doc/netslide.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Slide a row at a time to reassemble the network.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Palisade</th></tr><tr><td><a href="js/palisade.html"><img alt="Palisade" title="Grid-division puzzle" src="icons/palisade.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/palisade.html">js</a> | <a href="doc/palisade.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Divide the grid into equal-sized areas in accordance with the clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Pattern</th></tr><tr><td><a href="js/pattern.html"><img alt="Pattern" title="Pattern puzzle" src="icons/pattern.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/pattern.html">js</a> | <a href="doc/pattern.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the pattern in the grid, given only the lengths of runs of black squares.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Pearl</th></tr><tr><td><a href="js/pearl.html"><img alt="Pearl" title="Loop-drawing puzzle" src="icons/pearl.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/pearl.html">js</a> | <a href="doc/pearl.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Draw a single closed loop, given clues about corner and straight squares.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Pegs</th></tr><tr><td><a href="js/pegs.html"><img alt="Pegs" title="Peg solitaire puzzle" src="icons/pegs.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/pegs.html">js</a> | <a href="doc/pegs.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Jump pegs over each other to remove all but one.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Range</th></tr><tr><td><a href="js/range.html"><img alt="Range" title="Visible-distance puzzle" src="icons/range.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/range.html">js</a> | <a href="doc/range.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place black squares to limit the visible distance from each numbered cell.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Rectangles</th></tr><tr><td><a href="js/rect.html"><img alt="Rectangles" title="Rectangles puzzle" src="icons/rect.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/rect.html">js</a> | <a href="doc/rect.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Divide the grid into rectangles with areas equal to the numbers.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Rome</th></tr><tr><td><a href="js/rome.html"><img alt="Rome" title="Arrow-placing puzzle" src="icons/rome.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/rome.html">js</a> | <a href="doc/rome.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill the grid with arrows leading to a goal.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Salad</th></tr><tr><td><a href="js/salad.html"><img alt="Salad" title="Pseudo-Latin square puzzle" src="icons/salad.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/salad.html">js</a> | <a href="doc/salad.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place each character once in every row and column. Some squares remain empty.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Same Game</th></tr><tr><td><a href="js/samegame.html"><img alt="Same Game" title="Block-clearing puzzle" src="icons/samegame.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/samegame.html">js</a> | <a href="doc/samegame.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Clear the grid by removing touching groups of the same colour squares.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Seismic</th></tr><tr><td><a href="js/seismic.html"><img alt="Seismic" title="Number placement puzzle" src="icons/seismic.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/seismic.html">js</a> | <a href="doc/seismic.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place numbers in each area, keeping enough distance between equal numbers.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Signpost</th></tr><tr><td><a href="js/signpost.html"><img alt="Signpost" title="Square-connecting puzzle" src="icons/signpost.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/signpost.html">js</a> | <a href="doc/signpost.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Connect the squares into a path following the arrows.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Singles</th></tr><tr><td><a href="js/singles.html"><img alt="Singles" title="Number-removing puzzle" src="icons/singles.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/singles.html">js</a> | <a href="doc/singles.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Black out the right set of duplicate numbers.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Sixteen</th></tr><tr><td><a href="js/sixteen.html"><img alt="Sixteen" title="Toroidal sliding block puzzle" src="icons/sixteen.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/sixteen.html">js</a> | <a href="doc/sixteen.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Slide a row at a time to arrange the tiles into order.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Slant</th></tr><tr><td><a href="js/slant.html"><img alt="Slant" title="Maze-drawing puzzle" src="icons/slant.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/slant.html">js</a> | <a href="doc/slant.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Draw a maze of slanting lines that matches the clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Solo</th></tr><tr><td><a href="js/solo.html"><img alt="Solo" title="Number placement puzzle" src="icons/solo.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/solo.html">js</a> | <a href="doc/solo.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the grid so that each row, column and square block contains one of every digit.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Spokes</th></tr><tr><td><a href="js/spokes.html"><img alt="Spokes" title="Wheel-connecting puzzle" src="icons/spokes.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/spokes.html">js</a> | <a href="doc/spokes.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Connect all hubs using horizontal, vertical and diagonal lines.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Sticks</th></tr><tr><td><a href="js/sticks.html"><img alt="Sticks" title="Line-drawing puzzle" src="icons/sticks.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/sticks.html">js</a> | <a href="doc/sticks.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the grid with horizontal and vertical line segments.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Subsets</th></tr><tr><td><a href="js/subsets.html"><img alt="Subsets" title="Set-defining puzzle" src="icons/subsets.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/subsets.html">js</a> <code>]</code></td></tr><tr><td class="summary">Place each set once, in accordance with the subset clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Tents</th></tr><tr><td><a href="js/tents.html"><img alt="Tents" title="Tent-placing puzzle" src="icons/tents.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/tents.html">js</a> | <a href="doc/tents.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place a tent next to each tree.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Towers</th></tr><tr><td><a href="js/towers.html"><img alt="Towers" title="Tower-placing Latin square puzzle" src="icons/towers.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/towers.html">js</a> | <a href="doc/towers.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Complete the latin square of towers in accordance with the clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Tracks</th></tr><tr><td><a href="js/tracks.html"><img alt="Tracks" title="Path-finding railway track puzzle" src="icons/tracks.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/tracks.html">js</a> | <a href="doc/tracks.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the railway track according to the clues.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Twiddle</th></tr><tr><td><a href="js/twiddle.html"><img alt="Twiddle" title="Rotational sliding block puzzle" src="icons/twiddle.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/twiddle.html">js</a> | <a href="doc/twiddle.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Rotate the tiles around themselves to arrange them into order.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Undead</th></tr><tr><td><a href="js/undead.html"><img alt="Undead" title="Monster-placing puzzle" src="icons/undead.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/undead.html">js</a> | <a href="doc/undead.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Place ghosts, vampires and zombies so that the right numbers of them can be seen in mirrors.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Unequal</th></tr><tr><td><a href="js/unequal.html"><img alt="Unequal" title="Latin square puzzle" src="icons/unequal.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/unequal.html">js</a> | <a href="doc/unequal.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Complete the latin square in accordance with the &gt; signs.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Unruly</th></tr><tr><td><a href="js/unruly.html"><img alt="Unruly" title="Black and white grid puzzle" src="icons/unruly.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/unruly.html">js</a> | <a href="doc/unruly.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Fill in the black and white grid to avoid runs of three.</td></tr></table></span>
+<span class="puzzle"><table><tr><th>Untangle</th></tr><tr><td><a href="js/untangle.html"><img alt="Untangle" title="Planar graph layout puzzle" src="icons/untangle.png" /></a></td></tr><tr><td class="links"><code>[</code> <a href="js/untangle.html">js</a> | <a href="doc/untangle.html">manual</a> <code>]</code></td></tr><tr><td class="summary">Reposition the points so that the lines do not cross.</td></tr></table></span>
+</div>
+
+<div class="unfinished-section">
+<h2>Unfinished Puzzles</h2>
+<p class="unfinished-links"><a href="js/group.html">Group</a> | <a href="js/separate.html">Separate</a> | <a href="js/slide.html">Slide</a> | <a href="js/sokoban.html">Sokoban</a></p>
+</div>
+
+<hr>
+<p align="center" style="font-size: 85%;">
+<a href="doc/index.html">Full Documentation Index</a>
+</p>
+</body>
+</html>
