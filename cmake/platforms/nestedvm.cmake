@@ -1,4 +1,4 @@
-set(platform_common_sources nestedvm.c printing.c)
+set(platform_common_sources ${PUZZLES_PLATFORM_DIR}/nestedvm/nestedvm.c ${PUZZLES_CORE_DIR}/printing.cpp)
 set(platform_libs -lm)
 
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/applet.manifest
@@ -9,8 +9,8 @@ add_custom_target(nvm-puzzle-applet
   BYPRODUCTS ${CMAKE_BINARY_DIR}/PuzzleApplet.class
   COMMAND ${Java_JAVAC_EXECUTABLE}
     -source 1.8 -target 1.8 -d . -cp ${NESTEDVM}/build
-    ${PUZZLES_ROOT_DIR}/PuzzleApplet.java
-  DEPENDS ${PUZZLES_ROOT_DIR}/PuzzleApplet.java)
+    ${PUZZLES_PLATFORM_DIR}/nestedvm/PuzzleApplet.java
+  DEPENDS ${PUZZLES_PLATFORM_DIR}/nestedvm/PuzzleApplet.java)
 
 function(get_platform_puzzle_extra_source_files OUTVAR NAME AUXILIARY)
   set(${OUTVAR} PARENT_SCOPE)

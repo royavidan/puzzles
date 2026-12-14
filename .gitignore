@@ -10,9 +10,10 @@ build.ninja
 *.vcxproj.filters
 *.dir/
 build/
+build-linux/
+build-web/
 Debug/
 Win32/
-include/
 *.lib
 *.ilk
 *.pdb
@@ -113,6 +114,7 @@ include/
 /*.res
 /*.inf
 /gamedesc.txt
+/gamelist.txt
 /build.log
 /build.out
 /org
@@ -156,7 +158,6 @@ include/
 /unfinished/sokoban
 /unfinished/*.exe
 /*.desktop
-||||||| b24d1b0
 #################
 ## Eclipse
 #################
@@ -206,6 +207,8 @@ local.properties
 [Rr]elease/
 x64/
 build/
+build-linux/
+build-web/
 [Bb]in/
 [Oo]bj/
 
@@ -353,6 +356,8 @@ $RECYCLE.BIN/
 *.egg-info
 dist/
 build/
+build-linux/
+build-web/
 eggs/
 parts/
 var/

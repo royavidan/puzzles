@@ -39,7 +39,8 @@ endif()
 include_directories(${GTK_INCLUDE_DIRS})
 link_directories(${GTK_LIBRARY_DIRS})
 
-set(platform_common_sources gtk.c printing.c)
+set(platform_common_sources ${PUZZLES_PLATFORM_DIR}/gtk/gtk.cpp ${PUZZLES_CORE_DIR}/printing.cpp)
+include_directories(${PUZZLES_PLATFORM_DIR}/gtk)
 set(platform_gui_libs ${GTK_LIBRARIES})
 
 set(platform_libs -lm)
@@ -55,6 +56,7 @@ endif()
 if(STRICT AND (CMAKE_C_COMPILER_ID MATCHES "GNU" OR
                CMAKE_C_COMPILER_ID MATCHES "Clang"))
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wwrite-strings -Wmissing-prototypes -std=c99 -pedantic -Werror")
+  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -Werror")
 endif()
 
 if(STRICT AND (CMAKE_C_COMPILER_ID MATCHES "Clang"))
@@ -80,7 +82,7 @@ function(get_platform_puzzle_extra_source_files OUTVAR NAME AUXILIARY)
   else()
     # Failing even that, include no-icon.c to satisfy the link-time
     # dependencies. The puzzles will build without nice icons.
-    set(c_icon_file ${PUZZLES_ROOT_DIR}/no-icon.c)
+    set(c_icon_file ${PUZZLES_CORE_DIR}/no-icon.c)
   endif()
 
   set(${OUTVAR} ${c_icon_file} PARENT_SCOPE)
