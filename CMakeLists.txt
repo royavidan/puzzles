@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.5)
 
 project(puzzles
-  LANGUAGES C CXX)
+  LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,34 +17,29 @@ include(cmake/setup.cmake)
 
 add_library(core_obj OBJECT
   ${PUZZLES_CORE_DIR}/combi.cpp
-  ${PUZZLES_CORE_DIR}/divvy.c
-  ${PUZZLES_CORE_DIR}/draw-poly.c
+  ${PUZZLES_CORE_DIR}/divvy.cpp
+  ${PUZZLES_CORE_DIR}/draw-poly.cpp
   ${PUZZLES_CORE_DIR}/drawing.cpp
   ${PUZZLES_CORE_DIR}/dsf.cpp
-  ${PUZZLES_CORE_DIR}/findloop.cpp
   ${PUZZLES_CORE_DIR}/grid.cpp
   ${PUZZLES_CORE_DIR}/latin.cpp
-  ${PUZZLES_CORE_DIR}/laydomino.c
-  ${PUZZLES_CORE_DIR}/loopgen.c
-  ${PUZZLES_CORE_DIR}/malloc.c
-  ${PUZZLES_CORE_DIR}/matching.c
+  ${PUZZLES_CORE_DIR}/laydomino.cpp
+  ${PUZZLES_CORE_DIR}/loopgen.cpp
+  ${PUZZLES_CORE_DIR}/matching.cpp
   ${PUZZLES_CORE_DIR}/midend.cpp
   ${PUZZLES_CORE_DIR}/misc.cpp
-  ${PUZZLES_CORE_DIR}/penrose.c
-  ${PUZZLES_CORE_DIR}/penrose-legacy.c
+  ${PUZZLES_CORE_DIR}/penrose.cpp
+  ${PUZZLES_CORE_DIR}/penrose-legacy.cpp
   ${PUZZLES_CORE_DIR}/ps.cpp
-  ${PUZZLES_CORE_DIR}/random.c
-  ${PUZZLES_CORE_DIR}/sort.c
-  ${PUZZLES_CORE_DIR}/tdq.cpp
-  ${PUZZLES_CORE_DIR}/tree234.c
-  ${PUZZLES_CORE_DIR}/version.c
+  ${PUZZLES_CORE_DIR}/random.cpp
+  ${PUZZLES_CORE_DIR}/version.cpp
   ${platform_common_sources})
 add_library(core STATIC $<TARGET_OBJECTS:core_obj>)
 add_library(common STATIC $<TARGET_OBJECTS:core_obj>
-  ${PUZZLES_CORE_DIR}/hat.c
-  ${PUZZLES_CORE_DIR}/spectre.c)
+  ${PUZZLES_CORE_DIR}/hat.cpp
+  ${PUZZLES_CORE_DIR}/spectre.cpp)
 
-cliprogram(polygon-test ${PUZZLES_CORE_DIR}/draw-poly.c
+cliprogram(polygon-test ${PUZZLES_CORE_DIR}/draw-poly.cpp
   SDL2_LIB COMPILE_DEFINITIONS STANDALONE_POLYGON)
 
 include_directories(${PUZZLES_INCLUDE_DIR} ${PUZZLES_CORE_DIR})
@@ -65,8 +60,8 @@ add_subdirectory(src/auxiliary)
 
 if(build_cli_programs)
   write_generated_games_header()
-  include(CheckFunctionExists)
-  check_function_exists(HF_ITER HAVE_HF_ITER)
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles("extern \"C\" int HF_ITER(unsigned char **, unsigned long *); int main() { return HF_ITER(0, 0); }" HAVE_HF_ITER)
   set(WITH_LIBFUZZER OFF
     CACHE BOOL "Build fuzzpuzz using Clang's libFuzzer")
   cliprogram(fuzzpuzz ${PUZZLES_CORE_DIR}/fuzzpuzz.cpp ${PUZZLES_CORE_DIR}/list.cpp ${puzzle_sources}

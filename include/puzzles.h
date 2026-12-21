@@ -7,8 +7,10 @@
 
 #include <stdio.h>  /* for FILE */
 #include <stdlib.h> /* for size_t */
+#include <string.h> /* for strlen, memcpy */
 #include <limits.h> /* for UINT_MAX */
 #include <stdbool.h>
+#include <memory>
 
 #define PI 3.141592653589793238462643383279502884197169399
 #define ROOT2 1.414213562373095048801688724209698078569672
@@ -20,20 +22,6 @@
 
 /* An upper bound on the length of sprintf'ed integers (signed or unsigned). */
 #define MAX_DIGITS(x) (sizeof(x) * CHAR_BIT / 3 + 2)
-
-/* NB not perfect because they evaluate arguments multiple times. */
-#ifndef __cplusplus
-#ifndef max
-#define max(x,y) ( (x)>(y) ? (x) : (y) )
-#endif /* max */
-#ifndef min
-#define min(x,y) ( (x)<(y) ? (x) : (y) )
-#endif /* min */
-#endif /* __cplusplus */
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 enum {
     LEFT_BUTTON = 0x0200,
@@ -102,35 +90,30 @@ enum {
 
 typedef struct frontend frontend;
 typedef struct config_item config_item;
-typedef struct midend midend;
-typedef struct random_state random_state;
-#ifdef __cplusplus
-} // temporarily close extern "C" for C++ forward declarations
 namespace puzzles {
+class RandomState;
 class Game;
 struct GameParams;
 struct GameState;
 struct GameUI;
 struct GameDrawState;
 } // namespace puzzles
+using random_state = puzzles::RandomState;
 using game = puzzles::Game;
 using game_params = puzzles::GameParams;
 using game_state = puzzles::GameState;
 using game_ui = puzzles::GameUI;
 using game_drawstate = puzzles::GameDrawState;
-extern "C" {
-#else
-typedef struct game_params game_params;
-typedef struct game_state game_state;
-typedef struct game_ui game_ui;
-typedef struct game_drawstate game_drawstate;
-typedef struct game game;
-#endif
 typedef struct blitter blitter;
-typedef struct document document;
-typedef struct drawing_api drawing_api;
-typedef struct drawing drawing;
-typedef struct psdata psdata;
+namespace puzzles {
+class Document;
+class DrawingBackend;
+class DrawingState;
+class Midend;
+} // namespace puzzles
+using document = puzzles::Document;
+using drawing = puzzles::DrawingState;
+using midend = puzzles::Midend;
 
 #define ALIGN_VNORMAL 0x000
 #define ALIGN_VCENTRE 0x100
@@ -210,42 +193,10 @@ struct config_item {
  * the midend should ever need to free it. The front end should treat
  * them as read-only.
  */
-struct preset_menu_entry {
-    char *title;
-    /* Exactly one of the next two fields is NULL, depending on
-     * whether this entry is a submenu title or an actual preset */
-    game_params *params;
-    struct preset_menu *submenu;
-    /* Every preset menu entry has a number allocated by the mid-end,
-     * so that midend_which_preset() can return a value that
-     * identifies an entry anywhere in the menu hierarchy. The values
-     * will be allocated reasonably densely from 1 upwards (so it's
-     * reasonable for the front end to use them as array indices if it
-     * needs to store GUI state per menu entry), but no other
-     * guarantee is given about their ordering.
-     *
-     * Entries containing submenus have ids too - not only the actual
-     * presets are numbered. */
-    int id;
-};
-struct preset_menu {
-    int n_entries;             /* number of entries actually in use */
-    int entries_size;          /* space currently allocated in this array */
-    struct preset_menu_entry *entries;
-};
-/* For games which do want to directly return a tree of these, here
- * are convenience routines (in midend.c) for constructing one. These
- * assume that 'title' and 'encoded_params' are already dynamically
- * allocated by the caller; the resulting preset_menu tree takes
- * ownership of them. */
-struct preset_menu *preset_menu_new(void);
-struct preset_menu *preset_menu_add_submenu(struct preset_menu *parent,
-                                            char *title);
-void preset_menu_add_preset(struct preset_menu *menu,
-                            char *title, game_params *params);
-/* Helper routine front ends can use for one of the ways they might
- * want to organise their preset menu usage */
-game_params *preset_menu_lookup_by_id(struct preset_menu *menu, int id);
+namespace puzzles {
+struct PresetMenu;
+struct PresetMenuEntry;
+} // namespace puzzles
 
 /*
  * Small structure specifying a UI button in a keyboardless front
@@ -284,129 +235,182 @@ void activate_timer(frontend *fe);
 void get_random_seed(void **randseed, int *randseedsize);
 
 /*
- * drawing.c
+ * drawing.cpp
  */
-drawing *drawing_new(const drawing_api *api, midend *me, void *handle);
-void drawing_free(drawing *dr);
-void draw_text(drawing *dr, int x, int y, int fonttype, int fontsize,
-               int align, int colour, const char *text);
-void draw_rect(drawing *dr, int x, int y, int w, int h, int colour);
-void draw_line(drawing *dr, int x1, int y1, int x2, int y2, int colour);
-void draw_polygon(drawing *dr, const int *coords, int npoints,
-                  int fillcolour, int outlinecolour);
-void draw_polygon_fallback(drawing *dr, const int *coords, int npoints,
-			   int fillcolour, int outlinecolour);
-void draw_circle(drawing *dr, int cx, int cy, int radius,
-                 int fillcolour, int outlinecolour);
-void draw_thick_line(drawing *dr, float thickness,
-		     float x1, float y1, float x2, float y2, int colour);
-void clip(drawing *dr, int x, int y, int w, int h);
-void unclip(drawing *dr);
-void start_draw(drawing *dr);
-void draw_update(drawing *dr, int x, int y, int w, int h);
-void end_draw(drawing *dr);
-char *text_fallback(drawing *dr, const char *const *strings, int nstrings);
-void status_bar(drawing *dr, const char *text);
-blitter *blitter_new(drawing *dr, int w, int h);
-void blitter_free(drawing *dr, blitter *bl);
-void blitter_save(drawing *dr, blitter *bl, int x, int y);
-void blitter_load(drawing *dr, blitter *bl, int x, int y);
-void print_begin_doc(drawing *dr, int pages);
-void print_begin_page(drawing *dr, int number);
-void print_begin_puzzle(drawing *dr, float xm, float xc,
-			float ym, float yc, int pw, int ph, float wmm,
-			float scale);
-void print_end_puzzle(drawing *dr);
-void print_end_page(drawing *dr, int number);
-void print_end_doc(drawing *dr);
-void print_get_colour(drawing *dr, int colour, bool printing_in_colour,
-		      int *hatch, float *r, float *g, float *b);
-int print_mono_colour(drawing *dr, int grey); /* 0==black, 1==white */
-int print_grey_colour(drawing *dr, float grey);
-int print_hatched_colour(drawing *dr, int hatch);
-int print_rgb_mono_colour(drawing *dr, float r, float g, float b, int mono);
-int print_rgb_grey_colour(drawing *dr, float r, float g, float b, float grey);
-int print_rgb_hatched_colour(drawing *dr, float r, float g, float b,
-			     int hatch);
-void print_line_width(drawing *dr, int width);
-void print_line_dotted(drawing *dr, bool dotted);
+namespace puzzles {
+
+class DrawingBackend {
+  public:
+    virtual ~DrawingBackend() = default;
+
+    virtual void draw_text(int x, int y, int fonttype, int fontsize,
+                           int align, int colour, const char *text) {}
+    virtual void draw_rect(int x, int y, int w, int h, int colour) {}
+    virtual void draw_line(int x1, int y1, int x2, int y2, int colour) {}
+    virtual void draw_polygon(const int *coords, int npoints,
+                              int fillcolour, int outlinecolour) {}
+    virtual void draw_circle(int cx, int cy, int radius,
+                             int fillcolour, int outlinecolour) {}
+    virtual void draw_update(int x, int y, int w, int h) {}
+    virtual void clip(int x, int y, int w, int h) {}
+    virtual void unclip() {}
+    virtual void start_draw() {}
+    virtual void end_draw() {}
+    virtual bool has_status_bar() const { return false; }
+    virtual void status_bar(const char *text) {}
+    virtual blitter *blitter_new(int w, int h) { return nullptr; }
+    virtual void blitter_free(blitter *bl) {}
+    virtual void blitter_save(blitter *bl, int x, int y) {}
+    virtual void blitter_load(blitter *bl, int x, int y) {}
+    virtual void begin_doc(int pages) {}
+    virtual void begin_page(int number) {}
+    virtual void begin_puzzle(float xm, float xc, float ym, float yc,
+                              int pw, int ph, float wmm) {}
+    virtual void end_puzzle() {}
+    virtual void end_page(int number) {}
+    virtual void end_doc() {}
+    virtual void line_width(float width) {}
+    virtual void line_dotted(bool dotted) {}
+    virtual char *text_fallback(const char *const *strings, int nstrings) { return nullptr; }
+    virtual bool draw_thick_line(float thickness, float x1, float y1,
+                                 float x2, float y2, int colour) { return false; }
+};
+
+class DrawingState {
+  public:
+    explicit DrawingState(DrawingBackend *backend, midend *me = nullptr);
+    ~DrawingState();
+    DrawingState(const DrawingState &) = delete;
+    DrawingState &operator=(const DrawingState &) = delete;
+
+    void draw_text(int x, int y, int fonttype, int fontsize,
+                   int align, int colour, const char *text);
+    void draw_text_outline(int x, int y, int fonttype, int fontsize,
+                           int align, int text_colour, int outline_colour,
+                           const char *text);
+    void draw_rect(int x, int y, int w, int h, int colour);
+    void draw_rect_outline(int x, int y, int w, int h, int colour);
+    void draw_rect_corners(int cx, int cy, int r, int col);
+    void draw_line(int x1, int y1, int x2, int y2, int colour);
+    void draw_polygon(const int *coords, int npoints,
+                      int fillcolour, int outlinecolour);
+    void draw_polygon_fallback(const int *coords, int npoints,
+                               int fillcolour, int outlinecolour);
+    void draw_circle(int cx, int cy, int radius,
+                     int fillcolour, int outlinecolour);
+    void draw_thick_line(float thickness, float x1, float y1,
+                         float x2, float y2, int colour);
+    void clip(int x, int y, int w, int h);
+    void unclip();
+    void start_draw();
+    void draw_update(int x, int y, int w, int h);
+    void end_draw();
+    char *text_fallback(const char *const *strings, int nstrings);
+    void status_bar(const char *text);
+    blitter *blitter_new(int w, int h);
+    void blitter_free(blitter *bl);
+    void blitter_save(blitter *bl, int x, int y);
+    void blitter_load(blitter *bl, int x, int y);
+    void print_begin_doc(int pages);
+    void print_begin_page(int number);
+    void print_begin_puzzle(float xm, float xc, float ym, float yc,
+                            int pw, int ph, float wmm, float scale);
+    void print_end_puzzle();
+    void print_end_page(int number);
+    void print_end_doc();
+    void print_get_colour(int colour, bool printing_in_colour,
+                          int *hatch, float *r, float *g, float *b) const;
+    int print_mono_colour(int grey);
+    int print_grey_colour(float grey);
+    int print_hatched_colour(int hatch);
+    int print_rgb_mono_colour(float r, float g, float b, int mono);
+    int print_rgb_grey_colour(float r, float g, float b, float grey);
+    int print_rgb_hatched_colour(float r, float g, float b, int hatch);
+    void print_line_width(int width);
+    void print_line_dotted(bool dotted);
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace puzzles
 
 /*
- * midend.c
+ * midend.cpp
  */
-midend *midend_new(frontend *fe, const game *ourgame,
-		   const drawing_api *drapi, void *drhandle);
-void midend_free(midend *me);
-const game *midend_which_game(midend *me);
-void midend_set_params(midend *me, game_params *params);
-game_params *midend_get_params(midend *me);
-void midend_size(midend *me, int *x, int *y, bool user_size,
-                 double device_pixel_ratio);
-void midend_reset_tilesize(midend *me);
-void midend_new_game(midend *me);
-void midend_restart_game(midend *me);
-void midend_stop_anim(midend *me);
 enum { PKR_QUIT = 0, PKR_SOME_EFFECT, PKR_NO_EFFECT, PKR_UNUSED };
-int midend_process_key(midend *me, int x, int y, int button);
-key_label *midend_request_keys(midend *me, int *nkeys);
-const char *midend_current_key_label(midend *me, int button);
-void midend_force_redraw(midend *me);
-void midend_redraw(midend *me);
-float *midend_colours(midend *me, int *ncolours);
-void midend_freeze_timer(midend *me, float tprop);
-void midend_timer(midend *me, float tplus);
-struct preset_menu *midend_get_presets(midend *me, int *id_limit);
-int midend_which_preset(midend *me);
-bool midend_wants_statusbar(midend *me);
 enum { CFG_SETTINGS, CFG_SEED, CFG_DESC, CFG_PREFS, CFG_FRONTEND_SPECIFIC };
-config_item *midend_get_config(midend *me, int which, char **wintitle);
-const char *midend_set_config(midend *me, int which, config_item *cfg);
-const char *midend_game_id(midend *me, const char *id);
-char *midend_get_game_id(midend *me);
-char *midend_get_random_seed(midend *me);
-bool midend_can_format_as_text_now(midend *me);
-char *midend_text_format(midend *me);
-const char *midend_solve(midend *me);
-int midend_status(midend *me);
-bool midend_can_undo(midend *me);
-bool midend_can_redo(midend *me);
-void midend_supersede_game_desc(midend *me, const char *desc,
-                                const char *privdesc);
-char *midend_rewrite_statusbar(midend *me, const char *text);
-void midend_serialise(midend *me,
-                      void (*write)(void *ctx, const void *buf, int len),
-                      void *wctx);
-const char *midend_deserialise(midend *me,
-                               bool (*read)(void *ctx, void *buf, int len),
-                               void *rctx);
-const char *midend_load_prefs(
-    midend *me, bool (*read)(void *ctx, void *buf, int len), void *rctx);
-void midend_save_prefs(midend *me,
-                       void (*write)(void *ctx, const void *buf, int len),
-                       void *wctx);
+
+namespace puzzles {
+
+class Midend {
+  public:
+    Midend(frontend *fe, const game *ourgame, DrawingBackend *drbackend = nullptr);
+    ~Midend();
+    Midend(const Midend &) = delete;
+    Midend &operator=(const Midend &) = delete;
+
+    const game *which_game() const;
+    void set_params(game_params *params);
+    game_params *get_params() const;
+    void size(int *x, int *y, bool user_size, double device_pixel_ratio);
+    void reset_tilesize();
+    void new_game();
+    void restart_game();
+    void stop_anim();
+    int process_key(int x, int y, int button);
+    key_label *request_keys(int *nkeys);
+    const char *current_key_label(int button);
+    void force_redraw();
+    void redraw();
+    float *colours(int *ncolours);
+    void freeze_timer(float tprop);
+    void timer(float tplus);
+    PresetMenu *get_presets(int *id_limit);
+    int which_preset();
+    bool wants_statusbar() const;
+    config_item *get_config(int which, char **wintitle);
+    const char *set_config(int which, config_item *cfg);
+    const char *game_id(const char *id);
+    char *get_game_id();
+    char *get_random_seed();
+    bool can_format_as_text_now() const;
+    char *text_format();
+    const char *solve();
+    int status() const;
+    bool can_undo() const;
+    bool can_redo() const;
+    void supersede_game_desc(const char *desc, const char *privdesc);
+    char *rewrite_statusbar(const char *text);
+    void serialise(void (*write)(void *ctx, const void *buf, int len), void *wctx);
+    const char *deserialise(bool (*read)(void *ctx, void *buf, int len), void *rctx);
+    const char *load_prefs(bool (*read)(void *ctx, void *buf, int len), void *rctx);
+    void save_prefs(void (*write)(void *ctx, const void *buf, int len), void *wctx);
+    void request_id_changes(void (*notify)(void *), void *ctx);
+    bool get_cursor_location(int *x, int *y, int *w, int *h);
+    const char *print_puzzle(document *doc, bool with_soln);
+    int tilesize() const;
+
+    struct Impl;
+  private:
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace puzzles
+
 const char *identify_game(char **name,
                           bool (*read)(void *ctx, void *buf, int len),
                           void *rctx);
-void midend_request_id_changes(midend *me, void (*notify)(void *), void *ctx);
-bool midend_get_cursor_location(midend *me, int *x, int *y, int *w, int *h);
 
-/* Printing functions supplied by the mid-end */
-const char *midend_print_puzzle(midend *me, document *doc, bool with_soln);
-int midend_tilesize(midend *me);
-
-/*
- * malloc.c
- */
-void *smalloc(size_t size);
-void *srealloc(void *p, size_t size);
-void sfree(void *p);
-char *dupstr(const char *s);
-#define snew(type) \
-    ( (type *) smalloc (sizeof (type)) )
-#define snewn(number, type) \
-    ( (type *) smalloc ((number) * sizeof (type)) )
-#define sresize(array, number, type) \
-    ( (type *) srealloc ((array), (number) * sizeof (type)) )
+inline char *dup_cstr(const char *s) {
+    if (!s)
+        return nullptr;
+    size_t n = strlen(s) + 1;
+    char *r = new char[n];
+    memcpy(r, s, n);
+    return r;
+}
 
 /*
  * misc.c
@@ -443,13 +447,6 @@ void game_mkhighlight_specific(frontend *fe, float *ret,
 /* Randomly shuffles an array of items. */
 void shuffle(void *array, int nelts, int eltsize, random_state *rs);
 
-/* Draw a rectangle outline, using the drawing API's draw_polygon. */
-void draw_rect_outline(drawing *dr, int x, int y, int w, int h,
-                       int colour);
-
-/* Draw a set of rectangle corners (e.g. for a cursor display). */
-void draw_rect_corners(drawing *dr, int cx, int cy, int r, int col);
-
 char *move_cursor(int button, int *x, int *y, int maxw, int maxh, bool wrap,
                   bool *visible);
 
@@ -457,12 +454,6 @@ char *move_cursor(int button, int *x, int *y, int maxw, int maxh, bool wrap,
 int c2pos(int w, int h, int cx, int cy);
 int c2diff(int w, int h, int cx, int cy, int button);
 void pos2c(int w, int h, int pos, int *cx, int *cy);
-
-/* Draws text with an 'outline' formed by offsetting the text
- * by one pixel; useful for highlighting. Outline is omitted if -1. */
-void draw_text_outline(drawing *dr, int x, int y, int fonttype,
-                       int fontsize, int align,
-                       int text_colour, int outline_colour, const char *text);
 
 /* Copies text left-justified with spaces. Length of string must be
  * less than buffer size. */
@@ -483,79 +474,6 @@ void swap_regions(void *av, void *bv, size_t size);
 int compare_integers(const void *av, const void *bv);
 
 /*
- * dsf.c
- */
-typedef struct DSF DSF;
-DSF *dsf_new(int size);
-void dsf_free(DSF *dsf);
-
-void dsf_copy(DSF *to, DSF *from);
-
-/* Basic dsf operations, return the canonical element of a class,
- * check if two elements are in the same class, and return the size of
- * a class. These work on all types of dsf. */
-int dsf_canonify(DSF *dsf, int n);
-bool dsf_equivalent(DSF *dsf, int n1, int n2);
-int dsf_size(DSF *dsf, int n);
-
-/* Merge two elements and their classes. Not legal on a flip dsf. */
-void dsf_merge(DSF *dsf, int n1, int n2);
-
-/* Special dsf that tracks the minimal element of every equivalence
- * class, and a function to query it. */
-DSF *dsf_new_min(int size);
-int dsf_minimal(DSF *dsf, int n);
-
-/* Special dsf that tracks whether pairs of elements in the same class
- * have flipped sense relative to each other. Merge function takes an
- * argument saying whether n1 and n2 are opposite to each other;
- * canonify function will report whether n is opposite to the returned
- * element. */
-DSF *dsf_new_flip(int size);
-void dsf_merge_flip(DSF *dsf, int n1, int n2, bool flip);
-int dsf_canonify_flip(DSF *dsf, int n, bool *flip);
-
-/* Reinitialise a dsf to the starting 'all elements distinct' state. */
-void dsf_reinit(DSF *dsf);
-
-/*
- * tdq.c
- */
-
-/*
- * Data structure implementing a 'to-do queue', a simple
- * de-duplicating to-do list mechanism.
- *
- * Specification: a tdq is a queue which can hold integers from 0 to
- * n-1, where n was some constant specified at tdq creation time. No
- * integer may appear in the queue's current contents more than once;
- * an attempt to add an already-present integer again will do nothing,
- * so that that integer is removed from the queue at the position
- * where it was _first_ inserted. The add and remove operations take
- * constant time.
- *
- * The idea is that you might use this in applications like solvers:
- * keep a tdq listing the indices of grid squares that you currently
- * need to process in some way. Whenever you modify a square in a way
- * that will require you to re-scan its neighbours, add them to the
- * list with tdq_add; meanwhile you're constantly taking elements off
- * the list when you need another square to process. In solvers where
- * deductions are mostly localised, this should prevent repeated
- * O(N^2) loops over the whole grid looking for something to do. (But
- * if only _most_ of the deductions are localised, then you should
- * respond to an empty to-do list by re-adding everything using
- * tdq_fill, so _then_ you rescan the whole grid looking for newly
- * enabled non-local deductions. Only if you've done that and emptied
- * the list again finding nothing new to do are you actually done.)
- */
-typedef struct tdq tdq;
-tdq *tdq_new(int n);
-void tdq_free(tdq *tdq);
-void tdq_add(tdq *tdq, int k);
-int tdq_remove(tdq *tdq);        /* returns -1 if nothing available */
-void tdq_fill(tdq *tdq);         /* add everything to the tdq at once */
-
-/*
  * laydomino.c
  */
 int *domino_layout(int w, int h, random_state *rs);
@@ -567,224 +485,93 @@ void domino_layout_prealloc(int w, int h, random_state *rs,
 extern char ver[];
 
 /*
- * random.c
+ * printing.cpp
  */
-random_state *random_new(const char *seed, int len);
-random_state *random_copy(random_state *tocopy);
-unsigned long random_bits(random_state *state, int bits);
-unsigned long random_upto(random_state *state, unsigned long limit);
-void random_free(random_state *state);
-char *random_state_encode(random_state *state);
-random_state *random_state_decode(const char *input);
-/* random.c also exports SHA, which occasionally comes in useful. */
-#if HAVE_STDINT_H
-#include <stdint.h>
-typedef uint32_t uint32;
-#elif UINT_MAX >= 4294967295L
-typedef unsigned int uint32;
-#else
-typedef unsigned long uint32;
-#endif
-typedef struct {
-    uint32 h[5];
-    unsigned char block[64];
-    int blkused;
-    uint32 lenhi, lenlo;
-} SHA_State;
-void SHA_Init(SHA_State *s);
-void SHA_Bytes(SHA_State *s, const void *p, int len);
-void SHA_Final(SHA_State *s, unsigned char *output);
-void SHA_Simple(const void *p, int len, unsigned char *output);
+namespace puzzles {
+class Document {
+  public:
+    Document(int pw, int ph, float userscale);
+    ~Document();
+    Document(const Document &) = delete;
+    Document &operator=(const Document &) = delete;
+
+    void add_puzzle(const game *g, game_params *par,
+                    game_ui *ui, game_state *st, game_state *st2);
+    int npages() const;
+    void begin(drawing *dr) const;
+    void end(drawing *dr) const;
+    void print_page(drawing *dr, int page_nr) const;
+    void print(drawing *dr) const;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace puzzles
 
 /*
- * printing.c
+ * ps.cpp
  */
-document *document_new(int pw, int ph, float userscale);
-void document_free(document *doc);
-void document_add_puzzle(document *doc, const game *game, game_params *par,
-			 game_ui *ui, game_state *st, game_state *st2);
-int document_npages(const document *doc);
-void document_begin(const document *doc, drawing *dr);
-void document_end(const document *doc, drawing *dr);
-void document_print_page(const document *doc, drawing *dr, int page_nr);
-void document_print(const document *doc, drawing *dr);
+namespace puzzles {
+class PostScriptWriter : public DrawingBackend {
+  public:
+    PostScriptWriter(FILE *outfile, bool colour);
+    ~PostScriptWriter() override;
+    PostScriptWriter(const PostScriptWriter &) = delete;
+    PostScriptWriter &operator=(const PostScriptWriter &) = delete;
 
-/*
- * ps.c
- */
-psdata *ps_init(FILE *outfile, bool colour);
-void ps_free(psdata *ps);
-drawing *ps_drawing_api(psdata *ps);
+    DrawingState *drawing_api() const { return dr_.get(); }
 
-/*
- * combi.c: provides a structure and functions for iterating over
- * combinations (i.e. choosing r things out of n).
- */
-typedef struct _combi_ctx {
-  int r, n, nleft, total;
-  int *a;
-} combi_ctx;
+    void draw_text(int x, int y, int fonttype, int fontsize,
+                   int align, int colour, const char *text) override;
+    void draw_rect(int x, int y, int w, int h, int colour) override;
+    void draw_line(int x1, int y1, int x2, int y2, int colour) override;
+    void draw_polygon(const int *coords, int npoints,
+                      int fillcolour, int outlinecolour) override;
+    void draw_circle(int cx, int cy, int radius,
+                     int fillcolour, int outlinecolour) override;
+    void clip(int x, int y, int w, int h) override;
+    void unclip() override;
+    void begin_doc(int pages) override;
+    void begin_page(int number) override;
+    void begin_puzzle(float xm, float xc, float ym, float yc,
+                      int pw, int ph, float wmm) override;
+    void end_puzzle() override;
+    void end_page(int number) override;
+    void end_doc() override;
+    void line_width(float width) override;
+    void line_dotted(bool dotted) override;
+    char *text_fallback(const char *const *strings, int nstrings) override;
 
-combi_ctx *new_combi(int r, int n);
-void reset_combi(combi_ctx *combi);
-combi_ctx *next_combi(combi_ctx *combi); /* returns NULL for end */
-void free_combi(combi_ctx *combi);
+  private:
+    FILE *fp_ = nullptr;
+    bool colour_ = false;
+    int ytop_ = 0;
+    bool clipped_ = false;
+    float hatchthick_ = 0.0f;
+    float hatchspace_ = 0.0f;
+    int gamewidth_ = 0;
+    int gameheight_ = 0;
+    std::unique_ptr<DrawingState> dr_;
 
-/*
- * divvy.c
- */
-/* divides w*h rectangle into pieces of size k. Returns w*h dsf. */
-DSF *divvy_rectangle(int w, int h, int k, random_state *rs);
-/* Same, but only tries once, and may fail. (Exposed for test program.) */
-DSF *divvy_rectangle_attempt(int w, int h, int k, random_state *rs);
-
-/*
- * findloop.c
- */
-struct findloopstate;
-struct findloopstate *findloop_new_state(int nvertices);
-void findloop_free_state(struct findloopstate *);
-/*
- * Callback provided by the client code to enumerate the graph
- * vertices joined directly to a given vertex.
- *
- * Semantics: if vertex >= 0, return one of its neighbours; if vertex
- * < 0, return a previously unmentioned neighbour of whatever vertex
- * was last passed as input. Write to 'ctx' as necessary to store
- * state. In either case, return < 0 if no such vertex can be found.
- */
-typedef int (*neighbour_fn_t)(int vertex, void *ctx);
-/*
- * Actual function to find loops. 'ctx' will be passed unchanged to
- * the 'neighbour' function to query graph edges. Returns false if no
- * loop was found, or true if one was.
- */
-bool findloop_run(struct findloopstate *state, int nvertices,
-                  neighbour_fn_t neighbour, void *ctx);
-/*
- * Query whether an edge is part of a loop, in the output of
- * find_loops.
- *
- * Due to the internal storage format, if you pass u,v which are not
- * connected at all, the output will be true. (The algorithm actually
- * stores an exhaustive list of *non*-loop edges, because there are
- * fewer of those, so really it's querying whether the edge is on that
- * list.)
- */
-bool findloop_is_loop_edge(struct findloopstate *state, int u, int v);
-
-/*
- * Alternative query function, which returns true if the u-v edge is a
- * _bridge_, i.e. a non-loop edge, i.e. an edge whose removal would
- * disconnect a currently connected component of the graph.
- *
- * If the return value is true, then the numbers of vertices that
- * would be in the new components containing u and v are written into
- * u_vertices and v_vertices respectively.
- */
-bool findloop_is_bridge(
-    struct findloopstate *pv, int u, int v, int *u_vertices, int *v_vertices);
-
-/*
- * Helper function to sort an array. Differs from standard qsort in
- * that it takes a context parameter that is passed to the compare
- * function.
- *
- * I wrap it in a macro so that you only need to give the element
- * count of the array. The element size is determined by sizeof.
- */
-typedef int (*arraysort_cmpfn_t)(const void *av, const void *bv, void *ctx);
-void arraysort_fn(void *array, size_t nmemb, size_t size,
-                  arraysort_cmpfn_t cmp, void *ctx);
-#define arraysort(array, nmemb, cmp, ctx) \
-    arraysort_fn(array, nmemb, sizeof(*(array)), cmp, ctx)
+    void printf_out(const char *fmt, ...);
+    void fill(int colour);
+    void setcolour_internal(int colour, const char *suffix);
+    void setcolour(int colour);
+    void stroke(int colour);
+};
+} // namespace puzzles
 
 /*
  * The game interface is now defined in C++ as puzzles::Game
  * (see include/puzzles/game.hpp).
  */
 
-#define GET_HANDLE_AS_TYPE(dr, type) ((type*)((dr)->handle))
-
-struct drawing {
-    const drawing_api *api;
-    void *handle;
-};
-
-/*
- * Data structure containing the drawing API implemented by the
- * front end and also by cross-platform printing modules such as
- * PostScript.
- */
-struct drawing_api {
-    /*
-     * API version. Increment this when there is a breaking change to
-     * this API which requires front ends to change.
-     *
-     * There is expliclty not a public LATEST_API_VERSION define, so
-     * that front end authors will need to manually intervene when the
-     * version number changes. Naturally, this should be done
-     * sparingly.
-     *
-     * If a function is ever added to this API, please move this field
-     * to the _end_ of the structure, so that changes thereafter will
-     * shift the position of the version and lead to a compilation
-     * error if old implementations are not updated. Then remove this
-     * comment.
-     *
-     * The latest version number is 1.
-     *
-     * Change log:
-     *
-     * Version 1 (2024-08-14): Introduction of version number, in
-     * conjunction with changing every API function to take `drawing
-     * *` instead of `void *`. See commit f379130 for the detailed
-     * rationale behind this change.
-     */
-    int version;
-
-    void (*draw_text)(drawing *dr, int x, int y, int fonttype, int fontsize,
-		      int align, int colour, const char *text);
-    void (*draw_rect)(drawing *dr, int x, int y, int w, int h, int colour);
-    void (*draw_line)(drawing *dr, int x1, int y1, int x2, int y2,
-		      int colour);
-    void (*draw_polygon)(drawing *dr, const int *coords, int npoints,
-			 int fillcolour, int outlinecolour);
-    void (*draw_circle)(drawing *dr, int cx, int cy, int radius,
-			int fillcolour, int outlinecolour);
-    void (*draw_update)(drawing *dr, int x, int y, int w, int h);
-    void (*clip)(drawing *dr, int x, int y, int w, int h);
-    void (*unclip)(drawing *dr);
-    void (*start_draw)(drawing *dr);
-    void (*end_draw)(drawing *dr);
-    void (*status_bar)(drawing *dr, const char *text);
-    blitter *(*blitter_new)(drawing *dr, int w, int h);
-    void (*blitter_free)(drawing *dr, blitter *bl);
-    void (*blitter_save)(drawing *dr, blitter *bl, int x, int y);
-    void (*blitter_load)(drawing *dr, blitter *bl, int x, int y);
-    void (*begin_doc)(drawing *dr, int pages);
-    void (*begin_page)(drawing *dr, int number);
-    void (*begin_puzzle)(drawing *dr, float xm, float xc,
-			 float ym, float yc, int pw, int ph, float wmm);
-    void (*end_puzzle)(drawing *dr);
-    void (*end_page)(drawing *dr, int number);
-    void (*end_doc)(drawing *dr);
-    void (*line_width)(drawing *dr, float width);
-    void (*line_dotted)(drawing *dr, bool dotted);
-    char *(*text_fallback)(drawing *dr, const char *const *strings,
-			   int nstrings);
-    void (*draw_thick_line)(drawing *dr, float thickness,
-			    float x1, float y1, float x2, float y2,
-			    int colour);
-};
-
 /*
  * For one-game-at-a-time platforms, there's a single structure
  * like the above, under a fixed name. For all-at-once platforms,
  * there's a list of all available puzzles in array form.
  */
-#ifdef __cplusplus
-} // close extern "C" before C++ game declarations
 #ifdef COMBINED
 extern const puzzles::Game *gamelist[];
 extern const int gamecount;
@@ -793,8 +580,6 @@ extern const int gamecount;
 #undef GAME
 #else
 extern const puzzles::Game &thegame;
-#endif
-extern "C" {
 #endif
 
 /*
@@ -815,9 +600,5 @@ extern char MOVE_UI_UPDATE[], MOVE_NO_EFFECT[], MOVE_UNUSED[];
 
 /* A little bit of help to lazy developers */
 #define DEFAULT_STATUSBAR_TEXT "Use status_bar() to fill this in."
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* PUZZLES_PUZZLES_H */

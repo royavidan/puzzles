@@ -82,7 +82,7 @@ function(get_platform_puzzle_extra_source_files OUTVAR NAME AUXILIARY)
   else()
     # Failing even that, include no-icon.c to satisfy the link-time
     # dependencies. The puzzles will build without nice icons.
-    set(c_icon_file ${PUZZLES_CORE_DIR}/no-icon.c)
+    set(c_icon_file ${PUZZLES_CORE_DIR}/no-icon.cpp)
   endif()
 
   set(${OUTVAR} ${c_icon_file} PARENT_SCOPE)

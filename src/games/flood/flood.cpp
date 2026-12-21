@@ -235,7 +235,7 @@ char choosemove_recurse(int w, int h, const char *grid, int x0, int y0,
     for (char move = 0; move < maxmove; ++move) {
         if (grid[y0 * w + x0] == move)
             continue;
-        std::memcpy(tmpgrid, grid, static_cast<std::size_t>(wh));
+        std::copy_n(grid, wh, tmpgrid);
         fill(w, h, tmpgrid, x0, y0, move, scratch.queue[0].data());
         if (completed(w, h, tmpgrid)) {
             rbestdist = -1;

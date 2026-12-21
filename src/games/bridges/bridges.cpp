@@ -3,6 +3,7 @@
  */
 
 #include "puzzles/dsf.hpp"
+#include "puzzles/findloop.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
 
@@ -106,6 +107,9 @@ struct Island {
     int orth_y(int j) const noexcept { return y + adj.points[j].off * adj.points[j].dy; }
 };
 
+struct UI;
+struct DrawState;
+
 struct State : Cloneable<State, GameState> {
     int w = 0;
     int h = 0;
@@ -146,6 +150,47 @@ struct State : Cloneable<State, GameState> {
         int idx = gridi(x, y);
         return idx >= 0 ? &islands[idx] : nullptr;
     }
+
+    std::string format_state_text() const;
+    void island_set_surrounds(Island &is) const;
+    void island_find_orthogonal(Island &is) const;
+    bool island_hasbridge(const Island &is, int direction) const noexcept;
+    const Island *island_find_connection(const Island &is, int adjpt) const noexcept;
+    int island_add(int x, int y, int count);
+    void island_join(const Island &i1, const Island &i2, int n, bool is_max);
+    int island_countbridges(const Island &is) const noexcept;
+    int island_adjspace(const Island &is, bool marks, int missing, int direction) const noexcept;
+    int island_countspaces(const Island &is, bool marks) const noexcept;
+    int island_isadj(const Island &is, int direction) const noexcept;
+    int island_countadj(const Island &is) const noexcept;
+    void island_togglemark(const Island &is);
+    bool island_impossible(const Island &is, bool strict) const noexcept;
+    std::string encode_game() const;
+    std::string game_state_diff(const State &dest) const;
+    void map_update_possibles();
+    void map_count();
+    void map_find_orthogonal();
+    bool map_hasloops(bool mark);
+    void map_group();
+    bool map_group_check(int canon, bool warn, int *nislands_r);
+    bool map_group_full(int &ngroups_r);
+    bool map_check();
+    void map_clear();
+    void solve_join(const Island &is, int direction, int n, bool is_max);
+    int solve_fillone(const Island &is);
+    int solve_fill(const Island &is);
+    bool solve_island_stage1(const Island &is, bool &didsth_r);
+    bool solve_island_checkloop(const Island &is, int direction);
+    bool solve_island_stage2(const Island &is, bool &didsth_r);
+    bool solve_island_subgroup(const Island &is, int direction);
+    bool solve_island_impossible() const;
+    bool solve_island_stage3(const Island &is, bool &didsth_r);
+    int solve_sub(int difficulty);
+    void solve_for_hint();
+    int solve_from_scratch(int difficulty);
+    MoveResult update_drag_dst(UI &ui, const DrawState &ds, int nx, int ny) const;
+    bool between_island(int sx, int sy, int dx, int dy) const noexcept;
+    void lines_lvlh(const UI &ui, int x, int y, GridType v, int &lv_r, int &lh_r) const noexcept;
 };
 
 struct UI : GameUI {
@@ -253,15 +298,17 @@ bool within(int x, int a, int b) noexcept {
     return (a > b) ? (x >= b && x <= a) : (x >= a && x <= b);
 }
 
-std::string format_state_text(const State &st) {
-    std::string ret;
-    ret.reserve(static_cast<std::size_t>(st.h) * static_cast<std::size_t>(st.w + 1));
+} // namespace
 
-    for (int y = 0; y < st.h; ++y) {
-        for (int x = 0; x < st.w; ++x) {
-            GridType g = st.grid(x, y);
-            int nl = st.lines(x, y);
-            const Island *is = st.island_at(x, y);
+std::string State::format_state_text() const {
+    std::string ret;
+    ret.reserve(static_cast<std::size_t>(h) * static_cast<std::size_t>(w + 1));
+
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            GridType g = grid(x, y);
+            int nl = lines(x, y);
+            const Island *is = island_at(x, y);
             if (is) {
                 ret.push_back(static_cast<char>('0' + is->count));
             } else if (g & G_LINEV) {
@@ -277,8 +324,8 @@ std::string format_state_text(const State &st) {
     return ret;
 }
 
-void island_set_surrounds(const State &st, Island &is) {
-    assert(st.in_grid(is.x, is.y));
+void State::island_set_surrounds(Island &is) const {
+    assert(in_grid(is.x, is.y));
     is.adj.npoints = is.adj.nislands = 0;
     auto add_point = [&](bool cond, int ddx, int ddy) {
         if (cond) {
@@ -287,12 +334,12 @@ void island_set_surrounds(const State &st, Island &is) {
         }
     };
     add_point(is.x > 0, -1, 0);
-    add_point(is.x < st.w - 1, +1, 0);
+    add_point(is.x < w - 1, +1, 0);
     add_point(is.y > 0, 0, -1);
-    add_point(is.y < st.h - 1, 0, +1);
+    add_point(is.y < h - 1, 0, +1);
 }
 
-void island_find_orthogonal(const State &st, Island &is) {
+void State::island_find_orthogonal(Island &is) const {
     is.adj.nislands = 0;
     for (int i = 0; i < is.adj.npoints; ++i) {
         int dx = is.adj.points[i].dx;
@@ -301,8 +348,8 @@ void island_find_orthogonal(const State &st, Island &is) {
         int y = is.y + dy;
         int off = 1;
         is.adj.points[i].off = 0;
-        while (st.in_grid(x, y)) {
-            if (st.grid(x, y) & G_ISLAND) {
+        while (in_grid(x, y)) {
+            if (grid(x, y) & G_ISLAND) {
                 is.adj.points[i].off = off;
                 is.adj.nislands++;
                 break;
@@ -314,40 +361,40 @@ void island_find_orthogonal(const State &st, Island &is) {
     }
 }
 
-bool island_hasbridge(const State &st, const Island &is, int direction) noexcept {
+bool State::island_hasbridge(const Island &is, int direction) const noexcept {
     int x = is.adj.points[direction].x;
     int y = is.adj.points[direction].y;
     GridType gline = is.adj.points[direction].dx ? G_LINEH : G_LINEV;
-    return (st.grid(x, y) & gline) != 0;
+    return (grid(x, y) & gline) != 0;
 }
 
-const Island *island_find_connection(const State &st, const Island &is, int adjpt) noexcept {
+const Island *State::island_find_connection(const Island &is, int adjpt) const noexcept {
     assert(adjpt < is.adj.npoints);
     if (!is.adj.points[adjpt].off) return nullptr;
-    if (!island_hasbridge(st, is, adjpt)) return nullptr;
-    const Island *is_r = st.island_at(is.orth_x(adjpt), is.orth_y(adjpt));
+    if (!island_hasbridge(is, adjpt)) return nullptr;
+    const Island *is_r = island_at(is.orth_x(adjpt), is.orth_y(adjpt));
     assert(is_r);
     return is_r;
 }
 
-int island_add(State &st, int x, int y, int count) {
-    assert(!(st.grid(x, y) & G_ISLAND));
-    st.grid(x, y) |= G_ISLAND;
+int State::island_add(int x, int y, int count) {
+    assert(!(grid(x, y) & G_ISLAND));
+    grid(x, y) |= G_ISLAND;
 
-    int idx = static_cast<int>(st.islands.size());
+    int idx = static_cast<int>(islands.size());
     Island is;
     is.x = x;
     is.y = y;
     is.count = count;
-    island_set_surrounds(st, is);
-    st.islands.push_back(is);
-    st.gridi(x, y) = idx;
+    island_set_surrounds(is);
+    islands.push_back(is);
+    gridi(x, y) = idx;
     return idx;
 }
 
 // n = -1 means 'flip NOLINE flags [and set line to 0].'
-void island_join(State &st, const Island &i1, const Island &i2, int n, bool is_max) {
-    assert(n >= -1 && n <= st.maxb);
+void State::island_join(const Island &i1, const Island &i2, int n, bool is_max) {
+    assert(n >= -1 && n <= maxb);
 
     if (i1.x == i2.x) {
         int x = i1.x;
@@ -355,14 +402,14 @@ void island_join(State &st, const Island &i1, const Island &i2, int n, bool is_m
         int e = std::max(i1.y, i2.y) - 1;
         for (int y = s; y <= e; ++y) {
             if (is_max) {
-                st.maxv(x, y) = static_cast<signed char>(n);
+                maxv(x, y) = static_cast<signed char>(n);
             } else if (n < 0) {
-                st.grid(x, y) ^= G_NOLINEV;
+                grid(x, y) ^= G_NOLINEV;
             } else if (n == 0) {
-                st.grid(x, y) &= ~G_LINEV;
+                grid(x, y) &= ~G_LINEV;
             } else {
-                st.grid(x, y) |= G_LINEV;
-                st.lines(x, y) = static_cast<signed char>(n);
+                grid(x, y) |= G_LINEV;
+                lines(x, y) = static_cast<signed char>(n);
             }
         }
     } else if (i1.y == i2.y) {
@@ -371,14 +418,14 @@ void island_join(State &st, const Island &i1, const Island &i2, int n, bool is_m
         int e = std::max(i1.x, i2.x) - 1;
         for (int x = s; x <= e; ++x) {
             if (is_max) {
-                st.maxh(x, y) = static_cast<signed char>(n);
+                maxh(x, y) = static_cast<signed char>(n);
             } else if (n < 0) {
-                st.grid(x, y) ^= G_NOLINEH;
+                grid(x, y) ^= G_NOLINEH;
             } else if (n == 0) {
-                st.grid(x, y) &= ~G_LINEH;
+                grid(x, y) &= ~G_LINEH;
             } else {
-                st.grid(x, y) |= G_LINEH;
-                st.lines(x, y) = static_cast<signed char>(n);
+                grid(x, y) |= G_LINEH;
+                lines(x, y) = static_cast<signed char>(n);
             }
         }
     } else {
@@ -386,16 +433,16 @@ void island_join(State &st, const Island &i1, const Island &i2, int n, bool is_m
     }
 }
 
-int island_countbridges(const State &st, const Island &is) noexcept {
+int State::island_countbridges(const Island &is) const noexcept {
     int c = 0;
     for (int i = 0; i < is.adj.npoints; ++i) {
-        c += st.grid_count(is.adj.points[i].x, is.adj.points[i].y,
-                           is.adj.points[i].dx ? G_LINEH : G_LINEV);
+        c += grid_count(is.adj.points[i].x, is.adj.points[i].y,
+                        is.adj.points[i].dx ? G_LINEH : G_LINEV);
     }
     return c;
 }
 
-int island_adjspace(const State &st, const Island &is, bool marks, int missing, int direction) noexcept {
+int State::island_adjspace(const Island &is, bool marks, int missing, int direction) const noexcept {
     int x = is.adj.points[direction].x;
     int y = is.adj.points[direction].y;
     int dx = is.adj.points[direction].dx;
@@ -403,74 +450,74 @@ int island_adjspace(const State &st, const Island &is, bool marks, int missing, 
 
     if (marks) {
         GridType mline = dx ? G_MARKH : G_MARKV;
-        if (st.grid(x, y) & mline) return 0;
+        if (grid(x, y) & mline) return 0;
     }
-    int poss = std::min(st.possibles(dx, x, y), missing);
-    int curr = st.grid_count(x, y, gline);
-    poss = std::min(poss, st.maximum(dx, x, y) - curr);
+    int poss = std::min(possibles(dx, x, y), missing);
+    int curr = grid_count(x, y, gline);
+    poss = std::min(poss, maximum(dx, x, y) - curr);
     return poss;
 }
 
-int island_countspaces(const State &st, const Island &is, bool marks) noexcept {
-    int missing = is.count - island_countbridges(st, is);
+int State::island_countspaces(const Island &is, bool marks) const noexcept {
+    int missing = is.count - island_countbridges(is);
     if (missing < 0) return 0;
 
     int c = 0;
     for (int i = 0; i < is.adj.npoints; ++i)
-        c += island_adjspace(st, is, marks, missing, i);
+        c += island_adjspace(is, marks, missing, i);
     return c;
 }
 
-int island_isadj(const State &st, const Island &is, int direction) noexcept {
+int State::island_isadj(const Island &is, int direction) const noexcept {
     int x = is.adj.points[direction].x;
     int y = is.adj.points[direction].y;
     int dx = is.adj.points[direction].dx;
     GridType mline = dx ? G_MARKH : G_MARKV;
     GridType gline = dx ? G_LINEH : G_LINEV;
 
-    if (st.grid(x, y) & mline) {
-        return st.grid_count(x, y, gline);
+    if (grid(x, y) & mline) {
+        return grid_count(x, y, gline);
     }
-    return st.possibles(dx, x, y);
+    return possibles(dx, x, y);
 }
 
-int island_countadj(const State &st, const Island &is) noexcept {
+int State::island_countadj(const Island &is) const noexcept {
     int nadj = 0;
     for (int i = 0; i < is.adj.npoints; ++i)
-        if (island_isadj(st, is, i)) ++nadj;
+        if (island_isadj(is, i)) ++nadj;
     return nadj;
 }
 
-void island_togglemark(State &st, const Island &is) {
-    st.grid(is.x, is.y) ^= G_MARK;
+void State::island_togglemark(const Island &is) {
+    grid(is.x, is.y) ^= G_MARK;
 
-    for (int x = 0; x < st.w; ++x)
-        for (int y = 0; y < st.h; ++y)
-            if (!(st.grid(x, y) & G_ISLAND))
-                st.grid(x, y) &= ~G_MARK;
+    for (int x = 0; x < w; ++x)
+        for (int y = 0; y < h; ++y)
+            if (!(grid(x, y) & G_ISLAND))
+                grid(x, y) &= ~G_MARK;
 
-    for (const auto &isl : st.islands) {
-        if (!(st.grid(isl.x, isl.y) & G_MARK))
+    for (const auto &isl : islands) {
+        if (!(grid(isl.x, isl.y) & G_MARK))
             continue;
         for (int j = 0; j < isl.adj.npoints; ++j) {
             if (!isl.adj.points[j].off) continue;
             assert(isl.adj.points[j].off > 1);
             GridType flag = isl.adj.points[j].dy ? G_MARKV : G_MARKH;
             for (int o = 1; o < isl.adj.points[j].off; ++o) {
-                st.grid(isl.x + isl.adj.points[j].dx * o,
-                        isl.y + isl.adj.points[j].dy * o) |= flag;
+                grid(isl.x + isl.adj.points[j].dx * o,
+                     isl.y + isl.adj.points[j].dy * o) |= flag;
             }
         }
     }
 }
 
-bool island_impossible(const State &st, const Island &is, bool strict) noexcept {
-    int curr = island_countbridges(st, is);
+bool State::island_impossible(const Island &is, bool strict) const noexcept {
+    int curr = island_countbridges(is);
     int nspc = is.count - curr;
 
     if (nspc < 0)
         return true;
-    if (curr + island_countspaces(st, is, false) < is.count)
+    if (curr + island_countspaces(is, false) < is.count)
         return true;
     if (strict && curr < is.count)
         return true;
@@ -479,16 +526,16 @@ bool island_impossible(const State &st, const Island &is, bool strict) noexcept 
     for (int i = 0; i < is.adj.npoints; ++i) {
         int dx = is.adj.points[i].dx;
         if (!is.adj.points[i].off) continue;
-        if (st.possibles(dx, is.adj.points[i].x, is.adj.points[i].y) == 0) continue;
+        if (possibles(dx, is.adj.points[i].x, is.adj.points[i].y) == 0) continue;
 
-        const Island *is_orth = st.island_at(is.orth_x(i), is.orth_y(i));
+        const Island *is_orth = island_at(is.orth_x(i), is.orth_y(i));
         assert(is_orth);
 
-        int ifree = is_orth->count - island_countbridges(st, *is_orth);
+        int ifree = is_orth->count - island_countbridges(*is_orth);
         if (ifree > 0) {
-            int bmax = st.maximum(dx, is.adj.points[i].x, is.adj.points[i].y);
-            int bcurr = st.grid_count(is.adj.points[i].x, is.adj.points[i].y,
-                                      dx ? G_LINEH : G_LINEV);
+            int bmax = maximum(dx, is.adj.points[i].x, is.adj.points[i].y);
+            int bcurr = grid_count(is.adj.points[i].x, is.adj.points[i].y,
+                                   dx ? G_LINEH : G_LINEV);
             assert(bcurr <= bmax);
             nsurrspc += std::min(ifree, bmax - bcurr);
         }
@@ -496,13 +543,13 @@ bool island_impossible(const State &st, const Island &is, bool strict) noexcept 
     return nsurrspc < nspc;
 }
 
-std::string encode_game(const State &st) {
+std::string State::encode_game() const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>(st.w * st.h));
+    ret.reserve(static_cast<std::size_t>(w * h));
     int run = 0;
-    for (int y = 0; y < st.h; ++y) {
-        for (int x = 0; x < st.w; ++x) {
-            const Island *is = st.island_at(x, y);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const Island *is = island_at(x, y);
             if (is) {
                 if (run) {
                     ret.push_back(static_cast<char>(('a' - 1) + run));
@@ -526,12 +573,12 @@ std::string encode_game(const State &st) {
     return ret;
 }
 
-std::string game_state_diff(const State &src, const State &dest) {
+std::string State::game_state_diff(const State &dest) const {
     std::string move = "S";
-    assert(src.islands.size() == dest.islands.size());
+    assert(islands.size() == dest.islands.size());
 
-    for (std::size_t i = 0; i < src.islands.size(); ++i) {
-        const Island &is_s = src.islands[i];
+    for (std::size_t i = 0; i < islands.size(); ++i) {
+        const Island &is_s = islands[i];
         const Island &is_d = dest.islands[i];
         assert(is_s.x == is_d.x && is_s.y == is_d.y);
         assert(is_s.adj.npoints == is_d.adj.npoints);
@@ -547,140 +594,140 @@ std::string game_state_diff(const State &src, const State &dest) {
             const Island *is_orth = dest.island_at(is_d.orth_x(d), is_d.orth_y(d));
 
             int dest_cnt = dest.grid_count(x, y, gline);
-            if (src.grid_count(x, y, gline) != dest_cnt) {
+            if (grid_count(x, y, gline) != dest_cnt) {
                 assert(is_orth);
                 move += ";L" + std::to_string(is_s.x) + "," + std::to_string(is_s.y) +
                         "," + std::to_string(is_orth->x) + "," + std::to_string(is_orth->y) +
                         "," + std::to_string(dest_cnt);
             }
-            if ((src.grid(x, y) & nline) != (dest.grid(x, y) & nline)) {
+            if ((grid(x, y) & nline) != (dest.grid(x, y) & nline)) {
                 assert(is_orth);
                 move += ";N" + std::to_string(is_s.x) + "," + std::to_string(is_s.y) +
                         "," + std::to_string(is_orth->x) + "," + std::to_string(is_orth->y);
             }
         }
-        if ((src.grid(is_s.x, is_s.y) & G_MARK) != (dest.grid(is_d.x, is_d.y) & G_MARK)) {
+        if ((grid(is_s.x, is_s.y) & G_MARK) != (dest.grid(is_d.x, is_d.y) & G_MARK)) {
             move += ";M" + std::to_string(is_s.x) + "," + std::to_string(is_s.y);
         }
     }
     return move;
 }
 
-void map_update_possibles(State &st) {
-    int w = st.w;
-
+void State::map_update_possibles() {
     // Vertical stripes [un]setting possv
-    for (int x = 0; x < st.w; ++x) {
+    for (int x = 0; x < w; ++x) {
         int idx = x;
         int s = -1, e = -1;
         bool bl = false;
-        int maxb = st.params.maxb;
+        int mb = params.maxb;
         const Island *is_s = nullptr;
 
         int y = 0;
-        for (; y < st.h; ++y) {
-            int gi = st.gridi[idx];
+        for (; y < h; ++y) {
+            int gi = gridi[idx];
             if (gi >= 0) {
-                is_s = &st.islands[gi];
-                maxb = is_s->count;
+                is_s = &islands[gi];
+                mb = is_s->count;
                 break;
             }
-            st.possv[idx] = 0;
+            possv[idx] = 0;
             idx += w;
         }
-        for (; y < st.h; ++y) {
-            maxb = std::min(maxb, static_cast<int>(st.maxv[idx]));
-            int gi = st.gridi[idx];
+        for (; y < h; ++y) {
+            mb = std::min(mb, static_cast<int>(maxv[idx]));
+            int gi = gridi[idx];
             if (gi >= 0) {
                 assert(is_s);
-                const Island *is_f = &st.islands[gi];
-                int np = std::min(maxb, is_f->count);
+                const Island *is_f = &islands[gi];
+                int np = std::min(mb, is_f->count);
                 if (s != -1) {
                     signed char val = static_cast<signed char>(bl ? 0 : np);
                     for (int i = s; i <= e; ++i)
-                        st.possv(x, i) = val;
+                        possv(x, i) = val;
                 }
                 s = y + 1;
                 bl = false;
                 is_s = is_f;
-                maxb = is_s->count;
+                mb = is_s->count;
             } else {
                 e = y;
-                if (st.grid[idx] & (G_LINEH | G_NOLINEV)) bl = true;
+                if (grid[idx] & (G_LINEH | G_NOLINEV)) bl = true;
             }
             idx += w;
         }
         if (s != -1) {
             for (int i = s; i <= e; ++i)
-                st.possv(x, i) = 0;
+                possv(x, i) = 0;
         }
     }
 
     // Horizontal stripes [un]setting possh
-    for (int y = 0; y < st.h; ++y) {
+    for (int y = 0; y < h; ++y) {
         int idx = y * w;
         int s = -1, e = -1;
         bool bl = false;
-        int maxb = st.params.maxb;
+        int mb = params.maxb;
         const Island *is_s = nullptr;
 
         int x = 0;
-        for (; x < st.w; ++x) {
-            int gi = st.gridi[idx];
+        for (; x < w; ++x) {
+            int gi = gridi[idx];
             if (gi >= 0) {
-                is_s = &st.islands[gi];
-                maxb = is_s->count;
+                is_s = &islands[gi];
+                mb = is_s->count;
                 break;
             }
-            st.possh[idx] = 0;
+            possh[idx] = 0;
             ++idx;
         }
-        for (; x < st.w; ++x) {
-            maxb = std::min(maxb, static_cast<int>(st.maxh[idx]));
-            int gi = st.gridi[idx];
+        for (; x < w; ++x) {
+            mb = std::min(mb, static_cast<int>(maxh[idx]));
+            int gi = gridi[idx];
             if (gi >= 0) {
                 assert(is_s);
-                const Island *is_f = &st.islands[gi];
-                int np = std::min(maxb, is_f->count);
+                const Island *is_f = &islands[gi];
+                int np = std::min(mb, is_f->count);
                 if (s != -1) {
                     signed char val = static_cast<signed char>(bl ? 0 : np);
                     for (int i = s; i <= e; ++i)
-                        st.possh(i, y) = val;
+                        possh(i, y) = val;
                 }
                 s = x + 1;
                 bl = false;
                 is_s = is_f;
-                maxb = is_s->count;
+                mb = is_s->count;
             } else {
                 e = x;
-                if (st.grid[idx] & (G_LINEV | G_NOLINEH)) bl = true;
+                if (grid[idx] & (G_LINEV | G_NOLINEH)) bl = true;
             }
             ++idx;
         }
         if (s != -1) {
             for (int i = s; i <= e; ++i)
-                st.possh(i, y) = 0;
+                possh(i, y) = 0;
         }
     }
 }
 
-void map_count(State &st) {
-    for (auto &is : st.islands) {
+void State::map_count() {
+    for (auto &is : islands) {
         is.count = 0;
         for (int n = 0; n < is.adj.npoints; ++n) {
             int ax = is.adj.points[n].x;
             int ay = is.adj.points[n].y;
             GridType flag = (ax == is.x) ? G_LINEV : G_LINEH;
-            if (st.grid(ax, ay) & flag)
-                is.count += st.lines(ax, ay);
+            if (grid(ax, ay) & flag)
+                is.count += lines(ax, ay);
         }
     }
 }
 
-void map_find_orthogonal(State &st) {
-    for (auto &is : st.islands)
-        island_find_orthogonal(st, is);
+void State::map_find_orthogonal() {
+    for (auto &is : islands)
+        island_find_orthogonal(is);
 }
+
+namespace {
 
 struct NeighbourCtx {
     State *state = nullptr;
@@ -725,48 +772,49 @@ int bridges_neighbour(int vertex, void *vctx) {
     return (ctx->i < ctx->n) ? ctx->neighbours[ctx->i++] : -1;
 }
 
-bool map_hasloops(State &st, bool mark) {
-    findloopstate *fls = findloop_new_state(st.w * st.h);
-    NeighbourCtx ctx{&st, 0, 0, {}};
-    bool ret = findloop_run(fls, st.w * st.h, bridges_neighbour, &ctx);
+} // namespace
+
+bool State::map_hasloops(bool mark) {
+    LoopFinder fls(w * h);
+    NeighbourCtx ctx{this, 0, 0, {}};
+    bool ret = fls.run(w * h, [&](int v) { return bridges_neighbour(v, &ctx); });
 
     if (mark) {
-        for (int y = 0; y < st.h; ++y) {
-            for (int x = 0; x < st.w; ++x) {
-                int u = y * st.w + x;
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int u = y * w + x;
                 for (int v = bridges_neighbour(u, &ctx); v >= 0;
                      v = bridges_neighbour(-1, &ctx)) {
-                    if (findloop_is_loop_edge(fls, u, v))
-                        st.grid(x, y) |= G_WARN;
+                    if (fls.is_loop_edge(u, v))
+                        grid(x, y) |= G_WARN;
                 }
             }
         }
     }
 
-    findloop_free_state(fls);
     return ret;
 }
 
-void map_group(State &st) {
-    DisjointSet &dsf = st.solver->dsf;
+void State::map_group() {
+    DisjointSet &dsf = solver->dsf;
     dsf.reinit();
 
-    for (int x = 0; x < st.w; ++x) {
-        for (int y = 0; y < st.h; ++y) {
-            st.grid(x, y) &= ~(G_SWEEP | G_WARN);
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            grid(x, y) &= ~(G_SWEEP | G_WARN);
 
-            const Island *is = st.island_at(x, y);
+            const Island *is = island_at(x, y);
             if (!is) continue;
-            int d1 = st.dindex(x, y);
+            int d1 = dindex(x, y);
             for (int i = 0; i < is->adj.npoints; ++i) {
                 if (is->adj.points[i].dx == -1 || is->adj.points[i].dy == -1)
                     continue;
-                const Island *is_join = island_find_connection(st, *is, i);
+                const Island *is_join = island_find_connection(*is, i);
                 if (!is_join) continue;
 
                 for (int x2 = x; x2 <= is_join->x; ++x2) {
                     for (int y2 = y; y2 <= is_join->y; ++y2) {
-                        int d2 = st.dindex(x2, y2);
+                        int d2 = dindex(x2, y2);
                         if (d1 != d2) dsf.merge(d1, d2);
                     }
                 }
@@ -775,37 +823,37 @@ void map_group(State &st) {
     }
 }
 
-bool map_group_check(State &st, int canon, bool warn, int *nislands_r) {
-    DisjointSet &dsf = st.solver->dsf;
+bool State::map_group_check(int canon, bool warn, int *nislands_r) {
+    DisjointSet &dsf = solver->dsf;
     int nislands = 0;
     bool allfull = true;
 
-    for (const auto &is : st.islands) {
-        if (dsf.canonify(st.dindex(is.x, is.y)) != canon) continue;
-        st.grid(is.x, is.y) |= G_SWEEP;
+    for (const auto &is : islands) {
+        if (dsf.canonify(dindex(is.x, is.y)) != canon) continue;
+        grid(is.x, is.y) |= G_SWEEP;
         ++nislands;
-        if (island_countbridges(st, is) != is.count)
+        if (island_countbridges(is) != is.count)
             allfull = false;
     }
-    if (warn && allfull && nislands != static_cast<int>(st.islands.size())) {
-        for (int x = 0; x < st.w; ++x)
-            for (int y = 0; y < st.h; ++y)
-                if (dsf.canonify(st.dindex(x, y)) == canon)
-                    st.grid(x, y) |= G_WARN;
+    if (warn && allfull && nislands != static_cast<int>(islands.size())) {
+        for (int x = 0; x < w; ++x)
+            for (int y = 0; y < h; ++y)
+                if (dsf.canonify(dindex(x, y)) == canon)
+                    grid(x, y) |= G_WARN;
     }
     if (nislands_r) *nislands_r = nislands;
     return allfull;
 }
 
-bool map_group_full(State &st, int &ngroups_r) {
-    DisjointSet &dsf = st.solver->dsf;
+bool State::map_group_full(int &ngroups_r) {
+    DisjointSet &dsf = solver->dsf;
     int ngroups = 0;
     bool anyfull = false;
 
-    for (const auto &is : st.islands) {
-        if (st.grid(is.x, is.y) & G_SWEEP) continue;
+    for (const auto &is : islands) {
+        if (grid(is.x, is.y) & G_SWEEP) continue;
         ++ngroups;
-        if (map_group_check(st, dsf.canonify(st.dindex(is.x, is.y)), true, nullptr))
+        if (map_group_check(dsf.canonify(dindex(is.x, is.y)), true, nullptr))
             anyfull = true;
     }
 
@@ -813,275 +861,277 @@ bool map_group_full(State &st, int &ngroups_r) {
     return anyfull;
 }
 
-bool map_check(State &st) {
-    if (!st.allowloops) {
-        if (map_hasloops(st, true))
+bool State::map_check() {
+    if (!allowloops) {
+        if (map_hasloops(true))
             return false;
     }
 
-    map_group(st);
+    map_group();
     int ngroups = 0;
-    if (map_group_full(st, ngroups)) {
+    if (map_group_full(ngroups)) {
         if (ngroups == 1) return true;
     }
     return false;
 }
 
-void map_clear(State &st) {
-    for (auto &cell : st.grid)
+void State::map_clear() {
+    for (auto &cell : grid)
         cell &= G_ISLAND;
 }
 
-void solve_join(State &st, const Island &is, int direction, int n, bool is_max) {
-    const Island *is_orth = st.island_at(is.orth_x(direction), is.orth_y(direction));
+void State::solve_join(const Island &is, int direction, int n, bool is_max) {
+    const Island *is_orth = island_at(is.orth_x(direction), is.orth_y(direction));
     assert(is_orth);
-    island_join(st, is, *is_orth, n, is_max);
+    island_join(is, *is_orth, n, is_max);
 
     if (n > 0 && !is_max) {
-        int d1 = st.dindex(is.x, is.y);
-        int d2 = st.dindex(is_orth->x, is_orth->y);
-        if (!st.solver->dsf.equivalent(d1, d2))
-            st.solver->dsf.merge(d1, d2);
+        int d1 = dindex(is.x, is.y);
+        int d2 = dindex(is_orth->x, is_orth->y);
+        if (!solver->dsf.equivalent(d1, d2))
+            solver->dsf.merge(d1, d2);
     }
 }
 
-int solve_fillone(State &st, const Island &is) {
+int State::solve_fillone(const Island &is) {
     int nadded = 0;
     for (int i = 0; i < is.adj.npoints; ++i) {
-        if (island_isadj(st, is, i) && !island_hasbridge(st, is, i)) {
-            solve_join(st, is, i, 1, false);
+        if (island_isadj(is, i) && !island_hasbridge(is, i)) {
+            solve_join(is, i, 1, false);
             ++nadded;
         }
     }
     return nadded;
 }
 
-int solve_fill(State &st, const Island &is) {
-    int missing = is.count - island_countbridges(st, is);
+int State::solve_fill(const Island &is) {
+    int missing = is.count - island_countbridges(is);
     if (missing < 0) return 0;
 
     int nadded = 0;
     for (int i = 0; i < is.adj.npoints; ++i) {
-        int nnew = island_adjspace(st, is, true, missing, i);
+        int nnew = island_adjspace(is, true, missing, i);
         if (nnew) {
-            int ncurr = st.grid_count(is.adj.points[i].x, is.adj.points[i].y,
-                                      is.adj.points[i].dx ? G_LINEH : G_LINEV);
-            solve_join(st, is, i, nnew + ncurr, false);
+            int ncurr = grid_count(is.adj.points[i].x, is.adj.points[i].y,
+                                   is.adj.points[i].dx ? G_LINEH : G_LINEV);
+            solve_join(is, i, nnew + ncurr, false);
             nadded += nnew;
         }
     }
     return nadded;
 }
 
-bool solve_island_stage1(State &st, const Island &is, bool &didsth_r) {
-    int bridges = island_countbridges(st, is);
-    int nspaces = island_countspaces(st, is, true);
-    int nadj = island_countadj(st, is);
+bool State::solve_island_stage1(const Island &is, bool &didsth_r) {
+    int bridges = island_countbridges(is);
+    int nspaces = island_countspaces(is, true);
+    int nadj = island_countadj(is);
     bool didsth = false;
 
     if (bridges > is.count) {
         return false;
     } else if (bridges == is.count) {
-        if (!(st.grid(is.x, is.y) & G_MARK)) {
-            island_togglemark(st, is);
+        if (!(grid(is.x, is.y) & G_MARK)) {
+            island_togglemark(is);
             didsth = true;
         }
-    } else if (st.grid(is.x, is.y) & G_MARK) {
+    } else if (grid(is.x, is.y) & G_MARK) {
         return false;
     } else {
         if (is.count == bridges + nspaces) {
-            if (solve_fill(st, is) > 0) didsth = true;
-        } else if (is.count > (nadj - 1) * st.maxb) {
-            if (solve_fillone(st, is) > 0) didsth = true;
+            if (solve_fill(is) > 0) didsth = true;
+        } else if (is.count > (nadj - 1) * maxb) {
+            if (solve_fillone(is) > 0) didsth = true;
         }
     }
 
     if (didsth) {
-        map_update_possibles(st);
+        map_update_possibles();
         didsth_r = true;
     }
     return true;
 }
 
-bool solve_island_checkloop(State &st, const Island &is, int direction) {
-    if (st.allowloops) return false;
-    if (island_hasbridge(st, is, direction)) return false;
-    if (island_isadj(st, is, direction) == 0) return false;
+bool State::solve_island_checkloop(const Island &is, int direction) {
+    if (allowloops) return false;
+    if (island_hasbridge(is, direction)) return false;
+    if (island_isadj(is, direction) == 0) return false;
 
-    const Island *is_orth = st.island_at(is.orth_x(direction), is.orth_y(direction));
+    const Island *is_orth = island_at(is.orth_x(direction), is.orth_y(direction));
     if (!is_orth) return false;
 
-    int d1 = st.dindex(is.x, is.y);
-    int d2 = st.dindex(is_orth->x, is_orth->y);
-    return st.solver->dsf.equivalent(d1, d2);
+    int d1 = dindex(is.x, is.y);
+    int d2 = dindex(is_orth->x, is_orth->y);
+    return solver->dsf.equivalent(d1, d2);
 }
 
-bool solve_island_stage2(State &st, const Island &is, bool &didsth_r) {
+bool State::solve_island_stage2(const Island &is, bool &didsth_r) {
     int navail = 0;
     bool added = false, removed = false;
 
     for (int i = 0; i < is.adj.npoints; ++i) {
-        if (solve_island_checkloop(st, is, i)) {
-            solve_join(st, is, i, -1, false);
-            map_update_possibles(st);
+        if (solve_island_checkloop(is, i)) {
+            solve_join(is, i, -1, false);
+            map_update_possibles();
             removed = true;
         } else {
-            navail += island_isadj(st, is, i);
+            navail += island_isadj(is, i);
         }
     }
 
     for (int i = 0; i < is.adj.npoints; ++i) {
-        if (!island_hasbridge(st, is, i)) {
-            int nadj = island_isadj(st, is, i);
+        if (!island_hasbridge(is, i)) {
+            int nadj = island_isadj(is, i);
             if (nadj > 0 && (navail - nadj) < is.count) {
-                solve_join(st, is, i, 1, false);
+                solve_join(is, i, 1, false);
                 added = true;
             }
         }
     }
-    if (added) map_update_possibles(st);
+    if (added) map_update_possibles();
     if (added || removed) didsth_r = true;
     return true;
 }
 
-bool solve_island_subgroup(State &st, const Island &is, int direction) {
-    if (island_countbridges(st, is) < is.count)
+bool State::solve_island_subgroup(const Island &is, int direction) {
+    if (island_countbridges(is) < is.count)
         return false;
 
     if (direction >= 0) {
-        const Island *is_join = st.island_at(is.orth_x(direction), is.orth_y(direction));
+        const Island *is_join = island_at(is.orth_x(direction), is.orth_y(direction));
         assert(is_join);
-        if (island_countbridges(st, *is_join) < is_join->count)
+        if (island_countbridges(*is_join) < is_join->count)
             return false;
     }
 
     int nislands = 0;
-    if (map_group_check(st, st.solver->dsf.canonify(st.dindex(is.x, is.y)),
+    if (map_group_check(solver->dsf.canonify(dindex(is.x, is.y)),
                         false, &nislands)) {
-        if (nislands < static_cast<int>(st.islands.size()))
+        if (nislands < static_cast<int>(islands.size()))
             return true;
     }
     return false;
 }
 
-bool solve_island_impossible(const State &st) {
-    for (const auto &is : st.islands)
-        if (island_impossible(st, is, false))
+bool State::solve_island_impossible() const {
+    for (const auto &is : islands)
+        if (island_impossible(is, false))
             return true;
     return false;
 }
 
-bool solve_island_stage3(State &st, const Island &is, bool &didsth_r) {
-    int missing = is.count - island_countbridges(st, is);
+bool State::solve_island_stage3(const Island &is, bool &didsth_r) {
+    int missing = is.count - island_countbridges(is);
     if (missing <= 0) return true;
 
     bool didsth = false;
-    auto &ss = *st.solver;
+    auto &ss = *solver;
 
     for (int i = 0; i < is.adj.npoints; ++i) {
         int x = is.adj.points[i].x;
         int y = is.adj.points[i].y;
-        int spc = island_adjspace(st, is, true, missing, i);
+        int spc = island_adjspace(is, true, missing, i);
         if (spc == 0) continue;
 
-        int curr = st.grid_count(x, y, is.adj.points[i].dx ? G_LINEH : G_LINEV);
-        int maxb = -1;
+        int curr = grid_count(x, y, is.adj.points[i].dx ? G_LINEH : G_LINEV);
+        int mb = -1;
         ss.tmpdsf = ss.dsf;
         for (int n = curr + 1; n <= curr + spc; ++n) {
-            solve_join(st, is, i, n, false);
-            map_update_possibles(st);
+            solve_join(is, i, n, false);
+            map_update_possibles();
 
-            if (solve_island_subgroup(st, is, i) || solve_island_impossible(st)) {
-                maxb = n - 1;
+            if (solve_island_subgroup(is, i) || solve_island_impossible()) {
+                mb = n - 1;
                 break;
             }
         }
-        solve_join(st, is, i, curr, false);
+        solve_join(is, i, curr, false);
         ss.dsf = ss.tmpdsf;
 
-        if (maxb != -1) {
-            if (maxb == 0)
-                solve_join(st, is, i, -1, false);
+        if (mb != -1) {
+            if (mb == 0)
+                solve_join(is, i, -1, false);
             else
-                solve_join(st, is, i, maxb, true);
+                solve_join(is, i, mb, true);
             didsth = true;
         }
-        map_update_possibles(st);
+        map_update_possibles();
     }
 
     for (int i = 0; i < is.adj.npoints; ++i) {
-        int spc = island_adjspace(st, is, true, missing, i);
+        int spc = island_adjspace(is, true, missing, i);
         if (spc == 0) continue;
 
         std::array<int, 4> before{};
         for (int j = 0; j < is.adj.npoints; ++j) {
-            before[j] = st.grid_count(is.adj.points[j].x, is.adj.points[j].y,
-                                      is.adj.points[j].dx ? G_LINEH : G_LINEV);
+            before[j] = grid_count(is.adj.points[j].x, is.adj.points[j].y,
+                                   is.adj.points[j].dx ? G_LINEH : G_LINEV);
         }
         if (before[i] != 0) continue;
 
         ss.tmpdsf = ss.dsf;
         for (int j = 0; j < is.adj.npoints; ++j) {
-            int jspc = island_adjspace(st, is, true, missing, j);
+            int jspc = island_adjspace(is, true, missing, j);
             if (jspc == 0 || j == i) continue;
-            solve_join(st, is, j, before[j] + jspc, false);
+            solve_join(is, j, before[j] + jspc, false);
         }
-        map_update_possibles(st);
+        map_update_possibles();
 
-        bool got = solve_island_subgroup(st, is, -1);
+        bool got = solve_island_subgroup(is, -1);
 
         for (int j = 0; j < is.adj.npoints; ++j)
-            solve_join(st, is, j, before[j], false);
+            solve_join(is, j, before[j], false);
         ss.dsf = ss.tmpdsf;
 
         if (got) {
-            solve_join(st, is, i, 1, false);
+            solve_join(is, i, 1, false);
             didsth = true;
         }
-        map_update_possibles(st);
+        map_update_possibles();
     }
 
     if (didsth) didsth_r = true;
     return true;
 }
 
-int solve_sub(State &st, int difficulty) {
+int State::solve_sub(int difficulty) {
     while (true) {
         bool didsth = false;
 
-        for (const auto &is : st.islands)
-            if (!solve_island_stage1(st, is, didsth)) return 0;
+        for (const auto &is : islands)
+            if (!solve_island_stage1(is, didsth)) return 0;
         if (didsth) continue;
         if (difficulty < 1) break;
 
-        for (const auto &is : st.islands) {
-            if (st.grid(is.x, is.y) & G_MARK) continue;
-            if (!solve_island_stage2(st, is, didsth)) return 0;
+        for (const auto &is : islands) {
+            if (grid(is.x, is.y) & G_MARK) continue;
+            if (!solve_island_stage2(is, didsth)) return 0;
         }
         if (didsth) continue;
         if (difficulty < 2) break;
 
-        for (const auto &is : st.islands)
-            if (!solve_island_stage3(st, is, didsth)) return 0;
+        for (const auto &is : islands)
+            if (!solve_island_stage3(is, didsth)) return 0;
         if (didsth) continue;
         if (difficulty < 3) break;
 
         break;
     }
-    return map_check(st) ? 1 : 0;
+    return map_check() ? 1 : 0;
 }
 
-void solve_for_hint(State &st) {
-    map_group(st);
-    solve_sub(st, 10);
+void State::solve_for_hint() {
+    map_group();
+    solve_sub(10);
 }
 
-int solve_from_scratch(State &st, int difficulty) {
-    map_clear(st);
-    map_group(st);
-    map_update_possibles(st);
-    return solve_sub(st, difficulty);
+int State::solve_from_scratch(int difficulty) {
+    map_clear();
+    map_group();
+    map_update_possibles();
+    return solve_sub(difficulty);
 }
+
+namespace {
 
 std::unique_ptr<State> make_empty_state(const Params &p) {
     auto ret = std::make_unique<State>();
@@ -1105,7 +1155,9 @@ std::unique_ptr<State> make_empty_state(const Params &p) {
     return ret;
 }
 
-MoveResult update_drag_dst(const State &st, UI &ui, const DrawState &ds, int nx, int ny) {
+} // namespace
+
+MoveResult State::update_drag_dst(UI &ui, const DrawState &ds, int nx, int ny) const {
     if (ui.dragx_src == -1 || ui.dragy_src == -1)
         return MoveResult::none();
 
@@ -1116,31 +1168,31 @@ MoveResult update_drag_dst(const State &st, UI &ui, const DrawState &ds, int nx,
     int oy = ds.coord(ui.dragy_src) + ds.tilesize / 2;
     int dx = 0, dy = 0;
     GridType gtype = 0, ntype = 0, mtype = 0;
-    int maxb = 0;
+    int mb = 0;
 
     if (std::abs(nx - ox) < std::abs(ny - oy)) {
         dx = 0;
         dy = (ny - oy) < 0 ? -1 : 1;
-        if (!st.in_grid(ui.dragx_src + dx, ui.dragy_src + dy))
+        if (!in_grid(ui.dragx_src + dx, ui.dragy_src + dy))
             return MoveResult::ui_update();
         gtype = G_LINEV; ntype = G_NOLINEV; mtype = G_MARKV;
-        maxb = st.maxv(ui.dragx_src + dx, ui.dragy_src + dy);
+        mb = maxv(ui.dragx_src + dx, ui.dragy_src + dy);
     } else {
         dy = 0;
         dx = (nx - ox) < 0 ? -1 : 1;
-        if (!st.in_grid(ui.dragx_src + dx, ui.dragy_src + dy))
+        if (!in_grid(ui.dragx_src + dx, ui.dragy_src + dy))
             return MoveResult::ui_update();
         gtype = G_LINEH; ntype = G_NOLINEH; mtype = G_MARKH;
-        maxb = st.maxh(ui.dragx_src + dx, ui.dragy_src + dy);
+        mb = maxh(ui.dragx_src + dx, ui.dragy_src + dy);
     }
 
     if (ui.drag_is_noline) {
         ui.todraw = ntype;
     } else {
-        GridType curr = st.grid(ui.dragx_src + dx, ui.dragy_src + dy);
-        int currl = st.lines(ui.dragx_src + dx, ui.dragy_src + dy);
+        GridType curr = grid(ui.dragx_src + dx, ui.dragy_src + dy);
+        int currl = lines(ui.dragx_src + dx, ui.dragy_src + dy);
         if (curr & gtype) {
-            if (currl == maxb) {
+            if (currl == mb) {
                 ui.todraw = 0;
                 ui.nlines = 0;
             } else {
@@ -1153,15 +1205,15 @@ MoveResult update_drag_dst(const State &st, UI &ui, const DrawState &ds, int nx,
         }
     }
 
-    const Island *is = st.island_at(ui.dragx_src, ui.dragy_src);
+    const Island *is = island_at(ui.dragx_src, ui.dragy_src);
     for (int i = 0; i < is->adj.npoints; ++i) {
         if (is->adj.points[i].off == 0) continue;
-        GridType curr = st.grid(is->x + dx, is->y + dy);
+        GridType curr = grid(is->x + dx, is->y + dy);
         if (curr & mtype) continue;
         if (ui.drag_is_noline) {
             if (curr & gtype) continue;
         } else {
-            if (st.possibles(dx, is->x + dx, is->y + dy) == 0) continue;
+            if (possibles(dx, is->x + dx, is->y + dy) == 0) continue;
             if (curr & ntype) continue;
         }
         if (is->adj.points[i].dx == dx && is->adj.points[i].dy == dy) {
@@ -1171,6 +1223,8 @@ MoveResult update_drag_dst(const State &st, UI &ui, const DrawState &ds, int nx,
     }
     return MoveResult::ui_update();
 }
+
+namespace {
 
 MoveResult finish_drag(UI &ui) {
     if (ui.dragx_src == -1 || ui.dragy_src == -1)
@@ -1192,35 +1246,39 @@ MoveResult finish_drag(UI &ui) {
     return MoveResult::move(std::move(move));
 }
 
-bool between_island(const State &st, int sx, int sy, int dx, int dy) noexcept {
+} // namespace
+
+bool State::between_island(int sx, int sy, int dx, int dy) const noexcept {
     int x = sx - dx, y = sy - dy;
     bool found_before = false;
-    while (st.in_grid(x, y)) {
-        if (st.grid(x, y) & G_ISLAND) { found_before = true; break; }
+    while (in_grid(x, y)) {
+        if (grid(x, y) & G_ISLAND) { found_before = true; break; }
         x -= dx; y -= dy;
     }
     if (!found_before) return false;
 
     x = sx + dx; y = sy + dy;
-    while (st.in_grid(x, y)) {
-        if (st.grid(x, y) & G_ISLAND) return true;
+    while (in_grid(x, y)) {
+        if (grid(x, y) & G_ISLAND) return true;
         x += dx; y += dy;
     }
     return false;
 }
 
-void lines_lvlh(const State &st, const UI &ui, int x, int y, GridType v,
-                int &lv_r, int &lh_r) noexcept {
-    int lv = (v & G_LINEV) ? st.lines(x, y) : 0;
-    int lh = (v & G_LINEH) ? st.lines(x, y) : 0;
+void State::lines_lvlh(const UI &ui, int x, int y, GridType v,
+                       int &lv_r, int &lh_r) const noexcept {
+    int lv = (v & G_LINEV) ? lines(x, y) : 0;
+    int lh = (v & G_LINEH) ? lines(x, y) : 0;
 
     if (ui.show_hints) {
-        if (between_island(st, x, y, 0, 1) && !lv) lv = 1;
-        if (between_island(st, x, y, 1, 0) && !lh) lh = 1;
+        if (between_island(x, y, 0, 1) && !lv) lv = 1;
+        if (between_island(x, y, 1, 0) && !lh) lh = 1;
     }
     lv_r = lv;
     lh_r = lh;
 }
+
+namespace {
 
 void draw_cross(Drawing dr, const DrawState &ds, int ox, int oy, int col) {
     int off = ds.ts8(2);
@@ -1493,7 +1551,7 @@ public:
 
             int x = static_cast<int>(rs.upto(static_cast<unsigned long>(p.w)));
             int y = static_cast<int>(rs.upto(static_cast<unsigned long>(p.h)));
-            island_add(*tobuild, x, y, 0);
+            tobuild->island_add(x, y, 0);
             int ni_curr = 1;
             int ni_bad = 0;
 
@@ -1557,7 +1615,7 @@ public:
                                  (tobuild->grid(newx - dy, newy - dx) & G_ISLAND))) {
                                 bad = true;
                             } else {
-                                idx2 = island_add(*tobuild, newx, newy, 0);
+                                idx2 = tobuild->island_add(newx, newy, 0);
                                 ++ni_curr;
                                 ni_bad = 0;
                             }
@@ -1567,7 +1625,7 @@ public:
 
                 if (!bad) {
                     int nbridges = static_cast<int>(rs.upto(static_cast<unsigned long>(tobuild->maxb))) + 1;
-                    island_join(*tobuild, tobuild->islands[i], tobuild->islands[idx2], nbridges, false);
+                    tobuild->island_join(tobuild->islands[i], tobuild->islands[idx2], nbridges, false);
                 } else {
                     ++ni_bad;
                     if (ni_bad > kMaxNewIslandTries)
@@ -1588,22 +1646,22 @@ public:
             }
             if (echeck != 15) continue;
 
-            map_count(*tobuild);
-            map_find_orthogonal(*tobuild);
+            tobuild->map_count();
+            tobuild->map_find_orthogonal();
 
             if (p.difficulty > 0 && ni_curr > kMinSensibleIslands &&
-                solve_from_scratch(*tobuild, p.difficulty - 1) > 0) {
+                tobuild->solve_from_scratch(p.difficulty - 1) > 0) {
                 continue;
             }
-            if (solve_from_scratch(*tobuild, p.difficulty) == 0) {
+            if (tobuild->solve_from_scratch(p.difficulty) == 0) {
                 continue;
             }
 
-            std::string ret = encode_game(*tobuild);
+            std::string ret = tobuild->encode_game();
             State clean = *tobuild;
-            map_clear(clean);
-            map_update_possibles(clean);
-            aux = game_state_diff(clean, *tobuild);
+            clean.map_clear();
+            clean.map_update_possibles();
+            aux = clean.game_state_diff(*tobuild);
             return ret;
         }
     }
@@ -1665,9 +1723,9 @@ public:
                 }
 
                 if (c >= '1' && c <= '9') {
-                    island_add(*st, x, y, c - '0');
+                    st->island_add(x, y, c - '0');
                 } else if (c >= 'A' && c <= 'G') {
-                    island_add(*st, x, y, (c - 'A') + 10);
+                    st->island_add(x, y, (c - 'A') + 10);
                 } else if (c == 'S') {
                     // empty square
                 } else {
@@ -1677,8 +1735,8 @@ public:
         }
         assert(pos == desc.size());
 
-        map_find_orthogonal(*st);
-        map_update_possibles(*st);
+        st->map_find_orthogonal();
+        st->map_update_possibles();
         return st;
     }
 
@@ -1697,16 +1755,16 @@ public:
             solved.reset(static_cast<State *>(moved.release()));
         } else {
             solved = std::make_unique<State>(orig);
-            if (solve_from_scratch(*solved, 10) == 0) {
+            if (solved->solve_from_scratch(10) == 0) {
                 if (error) *error = "Game does not have a (non-recursive) solution.";
                 return std::nullopt;
             }
         }
-        return game_state_diff(curr, *solved);
+        return curr.game_state_diff(*solved);
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &gs) const override {
@@ -1787,7 +1845,7 @@ public:
                 !(st.grid(ui.dragx_src, ui.dragy_src) & G_MARK)) {
                 ui.dragging = true;
                 ui.drag_is_noline = (button == RIGHT_DRAG);
-                return update_drag_dst(st, ui, ds, x, y);
+                return st.update_drag_dst(ui, ds, x, y);
             }
             ui.dragx_dst = -1;
             ui.dragy_dst = -1;
@@ -1805,8 +1863,8 @@ public:
             return MoveResult::move("M" + std::to_string(gx) + "," + std::to_string(gy));
         } else if (button == 'h' || button == 'H') {
             State solved = st;
-            solve_for_hint(solved);
-            return MoveResult::move(game_state_diff(st, solved));
+            solved.solve_for_hint();
+            return MoveResult::move(st.game_state_diff(solved));
         } else if (IS_CURSOR_MOVE(button)) {
             ui.cur_visible = true;
             if (control || shift) {
@@ -1820,9 +1878,9 @@ public:
                 move_cursor(button, &nx, &ny, st.w, st.h, false, nullptr);
                 if (nx == ui.cur_x && ny == ui.cur_y)
                     return MoveResult::no_effect();
-                update_drag_dst(st, ui, ds,
-                                ds.coord(nx) + ds.tilesize / 2,
-                                ds.coord(ny) + ds.tilesize / 2);
+                st.update_drag_dst(ui, ds,
+                                   ds.coord(nx) + ds.tilesize / 2,
+                                   ds.coord(ny) + ds.tilesize / 2);
                 return finish_drag(ui);
             } else {
                 int dx = (button == CURSOR_RIGHT) ? +1 : (button == CURSOR_LEFT) ? -1 : 0;
@@ -1951,7 +2009,7 @@ public:
                 const Island *is2 = ret->island_at(x2, y2);
                 if (!is1 || !is2 || nl < 0 || nl > from.maxb)
                     return nullptr;
-                island_join(*ret, *is1, *is2, nl, false);
+                ret->island_join(*is1, *is2, nl, false);
             } else if (c == 'N') {
                 if (std::sscanf(p, "%d,%d,%d,%d%n", &x1, &y1, &x2, &y2, &n) != 4)
                     return nullptr;
@@ -1963,7 +2021,7 @@ public:
                 const Island *is2 = ret->island_at(x2, y2);
                 if (!is1 || !is2)
                     return nullptr;
-                island_join(*ret, *is1, *is2, -1, false);
+                ret->island_join(*is1, *is2, -1, false);
             } else if (c == 'M') {
                 if (std::sscanf(p, "%d,%d%n", &x1, &y1, &n) != 2)
                     return nullptr;
@@ -1972,7 +2030,7 @@ public:
                 const Island *is1 = ret->island_at(x1, y1);
                 if (!is1)
                     return nullptr;
-                island_togglemark(*ret, *is1);
+                ret->island_togglemark(*is1);
             } else {
                 return nullptr;
             }
@@ -1984,8 +2042,8 @@ public:
                 return nullptr;
         }
 
-        map_update_possibles(*ret);
-        if (map_check(*ret))
+        ret->map_update_possibles();
+        if (ret->map_check())
             ret->completed = true;
         return ret;
     }
@@ -2082,7 +2140,7 @@ public:
                     if (is_drag_src && (is == is_drag_src ||
                                         (is_drag_dst && is == is_drag_dst)))
                         idata |= DI_COL_SELECTED;
-                    else if (island_impossible(st, *is, (v & G_MARK) != 0) || (v & G_WARN))
+                    else if (st.island_impossible(*is, (v & G_MARK) != 0) || (v & G_WARN))
                         idata |= DI_COL_WARNING;
                     else
                         idata |= DI_COL_NORMAL;
@@ -2112,15 +2170,15 @@ public:
                         else selv = true;
                     }
                     int lv = 0, lh = 0;
-                    lines_lvlh(st, ui, x, y, v, lv, lh);
+                    st.lines_lvlh(ui, x, y, v, lv, lh);
 
                     unsigned long hdata = (v & G_NOLINEH ? DL_COUNT_CROSS :
                                            v & G_LINEH ? static_cast<unsigned long>(lh) :
-                                           (ui.show_hints && between_island(st, x, y, 1, 0))
+                                           (ui.show_hints && st.between_island(x, y, 1, 0))
                                                ? DL_COUNT_HINT : 0UL);
                     unsigned long vdata = (v & G_NOLINEV ? DL_COUNT_CROSS :
                                            v & G_LINEV ? static_cast<unsigned long>(lv) :
-                                           (ui.show_hints && between_island(st, x, y, 0, 1))
+                                           (ui.show_hints && st.between_island(x, y, 0, 1))
                                                ? DL_COUNT_HINT : 0UL);
 
                     hdata |= (flash ? DL_COL_FLASH :
@@ -2189,15 +2247,15 @@ public:
 
     void print(Drawing dr, const GameState &gs, const GameUI *, int ts) const override {
         const auto &st = static_cast<const State &>(gs);
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_mono_colour(dr.raw(), 1);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_mono_colour( 1);
         DrawState ds;
         ds.tilesize = ts;
 
         int loff = (st.params.maxb > 1)
             ? static_cast<int>(ts / (8.0 * std::sqrt(static_cast<double>(st.params.maxb - 1))))
             : 0;
-        print_line_width(dr.raw(), ts / 12);
+        dr.print_line_width( ts / 12);
 
         for (int x = 0; x < st.w; ++x) {
             for (int y = 0; y < st.h; ++y) {

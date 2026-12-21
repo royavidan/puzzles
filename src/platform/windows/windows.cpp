@@ -57,7 +57,7 @@ static htmlhelp_t htmlhelp;
 static HINSTANCE hh_dll;
 #endif /* NO_HTMLHELP */
 enum { NONE, HLP, CHM } help_type;
-char *help_path;
+std::string help_path;
 bool help_has_contents;
 
 #ifndef FILENAME_MAX
@@ -126,7 +126,7 @@ void debug_printf(const char *fmt, ...)
 
 static void new_game_size(frontend *fe, float scale);
 static void load_prefs(midend *me);
-static char *save_prefs(midend *me);
+static std::optional<std::string> save_prefs(midend *me);
 
 struct font {
     HFONT font;
@@ -153,7 +153,7 @@ struct preset_menuitemref {
 
 enum DrawStatus { DRAWING, PRINTING, NOTHING };
 
-struct frontend {
+struct frontend : public puzzles::DrawingBackend {
     const game *game;
     midend *me;
     HWND hwnd, statusbar, cfgbox;
@@ -161,20 +161,19 @@ struct frontend {
     HBITMAP bitmap, prevbm;
     RECT bitmapPosition;  /* game bitmap position within game window */
     HDC hdc;
-    COLORREF *colours;
-    HBRUSH *brushes;
-    HPEN *pens;
-    HRGN clip;
+    std::vector<COLORREF> colours;
+    std::vector<HBRUSH> brushes;
+    std::vector<HPEN> pens;
+    HRGN clip_rgn;
     HMENU gamemenu, typemenu;
     UINT timer;
     DWORD timer_last_tickcount;
-    struct preset_menu *preset_menu;
-    struct preset_menuitemref *preset_menuitems;
+    puzzles::PresetMenu *preset_menu;
+    std::vector<preset_menuitemref> preset_menuitems;
     int n_preset_menuitems;
-    struct font *fonts;
-    int nfonts, fontsize;
+    std::vector<font> fonts;
     config_item *cfg;
-    struct cfg_aux *cfgaux;
+    std::vector<cfg_aux> cfgaux;
     int cfg_which, dlg_done;
     HFONT cfgfont;
     HBRUSH oldbr;
@@ -187,24 +186,48 @@ struct frontend {
     float printscale;
     int printoffsetx, printoffsety;
     float printpixelscale;
-    int fontstart;
+    std::size_t fontstart;
     int linewidth;
     bool linedotted;
     drawing *dr;
     int xmin, ymin;
     float puzz_scale;
+
+    void draw_text(int x, int y, int fonttype, int fontsize,
+                   int align, int colour, const char *text) override;
+    void draw_rect(int x, int y, int w, int h, int colour) override;
+    void draw_line(int x1, int y1, int x2, int y2, int colour) override;
+    void draw_polygon(const int *coords, int npoints,
+                      int fillcolour, int outlinecolour) override;
+    void draw_circle(int cx, int cy, int radius,
+                     int fillcolour, int outlinecolour) override;
+    void draw_update(int x, int y, int w, int h) override;
+    void clip(int x, int y, int w, int h) override;
+    void unclip() override;
+    void start_draw() override;
+    void end_draw() override;
+    bool has_status_bar() const override { return true; }
+    void status_bar(const char *text) override;
+    blitter *blitter_new(int w, int h) override;
+    void blitter_free(blitter *bl) override;
+    void blitter_save(blitter *bl, int x, int y) override;
+    void blitter_load(blitter *bl, int x, int y) override;
+    void begin_doc(int pages) override;
+    void begin_page(int number) override;
+    void begin_puzzle(float xm, float xc, float ym, float yc,
+                      int pw, int ph, float wmm) override;
+    void end_puzzle() override;
+    void end_page(int number) override;
+    void end_doc() override;
+    void line_width(float width) override;
+    void line_dotted(bool dotted) override;
+    char *text_fallback(const char *const *strings, int nstrings) override;
 };
 
 void frontend_free(frontend *fe)
 {
-    midend_free(fe->me);
-
-    sfree(fe->colours);
-    sfree(fe->brushes);
-    sfree(fe->pens);
-    sfree(fe->fonts);
-
-    sfree(fe);
+    delete fe->me;
+    delete fe;
 }
 
 static void update_type_menu_tick(frontend *fe);
@@ -224,11 +247,10 @@ void fatal(const char *fmt, ...)
     exit(1);
 }
 
-char *geterrstr(void)
+std::string geterrstr(void)
 {
     LPVOID lpMsgBuf;
     DWORD dw = GetLastError();
-    char *ret;
 
     FormatMessage(
         FORMAT_MESSAGE_ALLOCATE_BUFFER | 
@@ -239,7 +261,7 @@ char *geterrstr(void)
         (LPTSTR) &lpMsgBuf,
         0, NULL );
 
-    ret = dupstr(static_cast<const char *>(lpMsgBuf));
+    std::string ret(static_cast<const char *>(lpMsgBuf));
 
     LocalFree(lpMsgBuf);
 
@@ -248,26 +270,26 @@ char *geterrstr(void)
 
 void get_random_seed(void **randseed, int *randseedsize)
 {
-    SYSTEMTIME *st = snew(SYSTEMTIME);
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    auto *buf = new unsigned char[sizeof(SYSTEMTIME)];
+    memcpy(buf, &st, sizeof(SYSTEMTIME));
 
-    GetLocalTime(st);
-
-    *randseed = (void *)st;
+    *randseed = buf;
     *randseedsize = sizeof(SYSTEMTIME);
 }
 
-static void win_status_bar(drawing *dr, const char *text)
+void frontend::status_bar(const char *text)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     SetWindowText(fe->statusbar, text);
 }
 
-static blitter *win_blitter_new(drawing *dr, int w, int h)
+blitter *frontend::blitter_new(int w, int h)
 {
-    blitter *bl = snew(blitter);
+    blitter *bl = new blitter{};
 
-    memset(bl, 0, sizeof(blitter));
     bl->w = w;
     bl->h = h;
     bl->bitmap = 0;
@@ -275,10 +297,10 @@ static blitter *win_blitter_new(drawing *dr, int w, int h)
     return bl;
 }
 
-static void win_blitter_free(drawing *dr, blitter *bl)
+void frontend::blitter_free(blitter *bl)
 {
     if (bl->bitmap) DeleteObject(bl->bitmap);
-    sfree(bl);
+    delete bl;
 }
 
 static void blitter_mkbitmap(frontend *fe, blitter *bl)
@@ -290,9 +312,9 @@ static void blitter_mkbitmap(frontend *fe, blitter *bl)
 
 /* BitBlt(dstDC, dstX, dstY, dstW, dstH, srcDC, srcX, srcY, dType) */
 
-static void win_blitter_save(drawing *dr, blitter *bl, int x, int y)
+void frontend::blitter_save(blitter *bl, int x, int y)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     HDC hdc_win, hdc_blit;
     HBITMAP prev_blit;
 
@@ -317,9 +339,9 @@ static void win_blitter_save(drawing *dr, blitter *bl, int x, int y)
     ReleaseDC(fe->hwnd, hdc_win);
 }
 
-static void win_blitter_load(drawing *dr, blitter *bl, int x, int y)
+void frontend::blitter_load(blitter *bl, int x, int y)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     HDC hdc_win, hdc_blit;
     HBITMAP prev_blit;
 
@@ -373,7 +395,7 @@ static void win_text_colour(frontend *fe, int colour)
     if (fe->drawstatus == PRINTING) {
 	int hatch;
 	float r, g, b;
-	print_get_colour(fe->dr, colour, fe->printcolour, &hatch, &r, &g, &b);
+	fe->dr->print_get_colour(colour, fe->printcolour, &hatch, &r, &g, &b);
 
 	/*
 	 * Displaying text in hatched colours is not permitted.
@@ -394,7 +416,7 @@ static void win_set_brush(frontend *fe, int colour)
     if (fe->drawstatus == PRINTING) {
 	int hatch;
 	float r, g, b;
-	print_get_colour(fe->dr, colour, fe->printcolour, &hatch, &r, &g, &b);
+	fe->dr->print_get_colour(colour, fe->printcolour, &hatch, &r, &g, &b);
 
 	if (hatch < 0) {
 	    br = CreateSolidBrush(RGB(r * 255, g * 255, b * 255));
@@ -437,7 +459,7 @@ static void win_set_pen(frontend *fe, int colour, bool thin)
 	if (fe->linedotted)
 	    width = 0;
 
-	print_get_colour(fe->dr, colour, fe->printcolour, &hatch, &r, &g, &b);
+	fe->dr->print_get_colour(colour, fe->printcolour, &hatch, &r, &g, &b);
 	/*
 	 * Stroking in hatched colours is not permitted.
 	 */
@@ -461,9 +483,9 @@ static void win_reset_pen(frontend *fe)
 	DeleteObject(pen);
 }
 
-static void win_clip(drawing *dr, int x, int y, int w, int h)
+void frontend::clip(int x, int y, int w, int h)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     POINT p, q;
 
     if (fe->drawstatus == NOTHING)
@@ -474,9 +496,9 @@ static void win_clip(drawing *dr, int x, int y, int w, int h)
     IntersectClipRect(fe->hdc, p.x, p.y, q.x, q.y);
 }
 
-static void win_unclip(drawing *dr)
+void frontend::unclip()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     if (fe->drawstatus == NOTHING)
 	return;
@@ -484,11 +506,11 @@ static void win_unclip(drawing *dr)
     SelectClipRgn(fe->hdc, NULL);
 }
 
-static void win_draw_text(drawing *dr, int x, int y, int fonttype,
+void frontend::draw_text(int x, int y, int fonttype,
 			  int fontsize, int align, int colour,
                           const char *text)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     POINT xy;
     int i;
     LOGFONT lf;
@@ -504,21 +526,11 @@ static void win_draw_text(drawing *dr, int x, int y, int fonttype,
     /*
      * Find or create the font.
      */
-    for (i = fe->fontstart; i < fe->nfonts; i++)
+    for (i = static_cast<int>(fe->fontstart); i < static_cast<int>(fe->fonts.size()); i++)
         if (fe->fonts[i].type == fonttype && fe->fonts[i].size == fontsize)
             break;
 
-    if (i == fe->nfonts) {
-        if (fe->fontsize <= fe->nfonts) {
-            fe->fontsize = fe->nfonts + 10;
-            fe->fonts = sresize(fe->fonts, fe->fontsize, struct font);
-        }
-
-        fe->nfonts++;
-
-        fe->fonts[i].type = fonttype;
-        fe->fonts[i].size = fontsize;
-
+    if (i == static_cast<int>(fe->fonts.size())) {
         memset (&lf, 0, sizeof(LOGFONT));
         lf.lfHeight = -fontsize;
         lf.lfWeight = (fe->drawstatus == PRINTING ? 0 : FW_BOLD);
@@ -530,7 +542,7 @@ static void win_draw_text(drawing *dr, int x, int y, int fonttype,
                                FIXED_PITCH | FF_DONTCARE :
                                VARIABLE_PITCH | FF_SWISS);
 
-        fe->fonts[i].font = CreateFontIndirect(&lf);
+        fe->fonts.push_back({CreateFontIndirect(&lf), fonttype, fontsize});
     }
 
     /*
@@ -564,9 +576,9 @@ static void win_draw_text(drawing *dr, int x, int y, int fonttype,
     }
 }
 
-static void win_draw_rect(drawing *dr, int x, int y, int w, int h, int colour)
+void frontend::draw_rect(int x, int y, int w, int h, int colour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     POINT p, q;
 
     if (fe->drawstatus == NOTHING)
@@ -591,9 +603,9 @@ static void win_draw_rect(drawing *dr, int x, int y, int w, int h, int colour)
     }
 }
 
-static void win_draw_line(drawing *dr, int x1, int y1, int x2, int y2, int colour)
+void frontend::draw_line(int x1, int y1, int x2, int y2, int colour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     POINT pp[2];
 
     if (fe->drawstatus == NOTHING)
@@ -608,10 +620,10 @@ static void win_draw_line(drawing *dr, int x1, int y1, int x2, int y2, int colou
     win_reset_pen(fe);
 }
 
-static void win_draw_circle(drawing *dr, int cx, int cy, int radius,
+void frontend::draw_circle(int cx, int cy, int radius,
 			    int fillcolour, int outlinecolour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     POINT p, q;
 
     assert(outlinecolour >= 0);
@@ -632,17 +644,16 @@ static void win_draw_circle(drawing *dr, int cx, int cy, int radius,
     win_reset_pen(fe);
 }
 
-static void win_draw_polygon(drawing *dr, const int *coords, int npoints,
+void frontend::draw_polygon(const int *coords, int npoints,
 			     int fillcolour, int outlinecolour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
-    POINT *pts;
+    frontend *fe = this;
     int i;
 
     if (fe->drawstatus == NOTHING)
 	return;
 
-    pts = snewn(npoints+1, POINT);
+    std::vector<POINT> pts(static_cast<std::size_t>(npoints + 1));
 
     for (i = 0; i <= npoints; i++) {
 	int j = (i < npoints ? i : 0);
@@ -654,21 +665,19 @@ static void win_draw_polygon(drawing *dr, const int *coords, int npoints,
     if (fillcolour >= 0) {
 	win_set_brush(fe, fillcolour);
 	win_set_pen(fe, outlinecolour, false);
-	Polygon(fe->hdc, pts, npoints);
+	Polygon(fe->hdc, pts.data(), npoints);
 	win_reset_brush(fe);
 	win_reset_pen(fe);
     } else {
 	win_set_pen(fe, outlinecolour, false);
-	Polyline(fe->hdc, pts, npoints+1);
+	Polyline(fe->hdc, pts.data(), npoints+1);
 	win_reset_pen(fe);
     }
-
-    sfree(pts);
 }
 
-static void win_start_draw(drawing *dr)
+void frontend::start_draw()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     HDC hdc_win;
 
     assert(fe->drawstatus == NOTHING);
@@ -677,14 +686,14 @@ static void win_start_draw(drawing *dr)
     fe->hdc = CreateCompatibleDC(hdc_win);
     fe->prevbm = static_cast<HBITMAP>(SelectObject(fe->hdc, fe->bitmap));
     ReleaseDC(fe->hwnd, hdc_win);
-    fe->clip = NULL;
+    fe->clip_rgn = NULL;
     SetMapMode(fe->hdc, MM_TEXT);
     fe->drawstatus = DRAWING;
 }
 
-static void win_draw_update(drawing *dr, int x, int y, int w, int h)
+void frontend::draw_update(int x, int y, int w, int h)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     RECT r;
 
     if (fe->drawstatus != DRAWING)
@@ -699,22 +708,22 @@ static void win_draw_update(drawing *dr, int x, int y, int w, int h)
     InvalidateRect(fe->hwnd, &r, false);
 }
 
-static void win_end_draw(drawing *dr)
+void frontend::end_draw()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     assert(fe->drawstatus == DRAWING);
     SelectObject(fe->hdc, fe->prevbm);
     DeleteDC(fe->hdc);
-    if (fe->clip) {
-	DeleteObject(fe->clip);
-	fe->clip = NULL;
+    if (fe->clip_rgn) {
+	DeleteObject(fe->clip_rgn);
+	fe->clip_rgn = NULL;
     }
     fe->drawstatus = NOTHING;
 }
 
-static void win_line_width(drawing *dr, float width)
+void frontend::line_width(float width)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
     if (fe->drawstatus == NOTHING)
@@ -723,9 +732,9 @@ static void win_line_width(drawing *dr, float width)
     fe->linewidth = (int)(width * fe->printpixelscale);
 }
 
-static void win_line_dotted(drawing *dr, bool dotted)
+void frontend::line_dotted(bool dotted)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
     if (fe->drawstatus == NOTHING)
@@ -734,19 +743,18 @@ static void win_line_dotted(drawing *dr, bool dotted)
     fe->linedotted = dotted;
 }
 
-static void win_begin_doc(drawing *dr, int pages)
+void frontend::begin_doc(int pages)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
     if (fe->drawstatus == NOTHING)
 	return;
 
     if (StartDoc(fe->hdc, &fe->di) <= 0) {
-	char *e = geterrstr();
-	MessageBox(fe->hwnd, e, "Error starting to print",
+	std::string e = geterrstr();
+	MessageBox(fe->hwnd, e.c_str(), "Error starting to print",
 		   MB_ICONERROR | MB_OK);
-	sfree(e);
 	fe->drawstatus = NOTHING;
     }
 
@@ -756,30 +764,29 @@ static void win_begin_doc(drawing *dr, int pages)
      * drawing seems to look generally better in bold, but printing
      * is better not in bold.)
      */
-    fe->fontstart = fe->nfonts;
+    fe->fontstart = fe->fonts.size();
 }
 
-static void win_begin_page(drawing *dr, int number)
+void frontend::begin_page(int number)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
     if (fe->drawstatus == NOTHING)
 	return;
 
     if (StartPage(fe->hdc) <= 0) {
-	char *e = geterrstr();
-	MessageBox(fe->hwnd, e, "Error starting a page",
+	std::string e = geterrstr();
+	MessageBox(fe->hwnd, e.c_str(), "Error starting a page",
 		   MB_ICONERROR | MB_OK);
-	sfree(e);
 	fe->drawstatus = NOTHING;
     }
 }
 
-static void win_begin_puzzle(drawing *dr, float xm, float xc,
+void frontend::begin_puzzle(float xm, float xc,
 			     float ym, float yc, int pw, int ph, float wmm)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     int ppw, pph, pox, poy;
     float mmpw, mmph, mmox, mmoy;
     float scale;
@@ -827,14 +834,14 @@ static void win_begin_puzzle(drawing *dr, float xm, float xc,
     fe->linedotted = false;
 }
 
-static void win_end_puzzle(drawing *dr)
+void frontend::end_puzzle()
 {
     /* Nothing needs to be done here. */
 }
 
-static void win_end_page(drawing *dr, int number)
+void frontend::end_page(int number)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
 
@@ -842,26 +849,25 @@ static void win_end_page(drawing *dr, int number)
 	return;
 
     if (EndPage(fe->hdc) <= 0) {
-	char *e = geterrstr();
-	MessageBox(fe->hwnd, e, "Error finishing a page",
+	std::string e = geterrstr();
+	MessageBox(fe->hwnd, e.c_str(), "Error finishing a page",
 		   MB_ICONERROR | MB_OK);
-	sfree(e);
 	fe->drawstatus = NOTHING;
     }
 }
 
-static void win_end_doc(drawing *dr)
+void frontend::end_doc()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     assert(fe->drawstatus != DRAWING);
 
     /*
      * Free all the fonts created since we began printing.
      */
-    while (fe->nfonts > fe->fontstart) {
-	fe->nfonts--;
-	DeleteObject(fe->fonts[fe->nfonts].font);
+    while (fe->fonts.size() > fe->fontstart) {
+	DeleteObject(fe->fonts.back().font);
+	fe->fonts.pop_back();
     }
     fe->fontstart = 0;
 
@@ -875,60 +881,26 @@ static void win_end_doc(drawing *dr)
 	return;
 
     if (EndDoc(fe->hdc) <= 0) {
-	char *e = geterrstr();
-	MessageBox(fe->hwnd, e, "Error finishing printing",
+	std::string e = geterrstr();
+	MessageBox(fe->hwnd, e.c_str(), "Error finishing printing",
 		   MB_ICONERROR | MB_OK);
-	sfree(e);
 	fe->drawstatus = NOTHING;
     }
 }
 
-char *win_text_fallback(drawing *dr, const char *const *strings, int nstrings)
+char *frontend::text_fallback(const char *const *strings, int nstrings)
 {
     /*
      * We assume Windows can cope with any UTF-8 likely to be
      * emitted by a puzzle.
      */
-    return dupstr(strings[0]);
+    return dup_cstr(strings[0]);
 }
-
-const struct drawing_api win_drawing = {
-    1,
-    win_draw_text,
-    win_draw_rect,
-    win_draw_line,
-#ifdef USE_DRAW_POLYGON_FALLBACK
-    draw_polygon_fallback,
-#else
-    win_draw_polygon,
-#endif
-    win_draw_circle,
-    win_draw_update,
-    win_clip,
-    win_unclip,
-    win_start_draw,
-    win_end_draw,
-    win_status_bar,
-    win_blitter_new,
-    win_blitter_free,
-    win_blitter_save,
-    win_blitter_load,
-    win_begin_doc,
-    win_begin_page,
-    win_begin_puzzle,
-    win_end_puzzle,
-    win_end_page,
-    win_end_doc,
-    win_line_width,
-    win_line_dotted,
-    win_text_fallback,
-};
 
 void print(frontend *fe)
 {
     PRINTDLG pd;
     char doctitle[256];
-    document *doc;
     midend *nme = NULL;  /* non-interactive midend for bulk puzzle generation */
     int i;
     const char *err = NULL;
@@ -936,39 +908,38 @@ void print(frontend *fe)
     /*
      * Create our document structure and fill it up with puzzles.
      */
-    doc = document_new(fe->printw, fe->printh, fe->printscale / 100.0F);
+    puzzles::Document doc(fe->printw, fe->printh, fe->printscale / 100.0F);
     for (i = 0; i < fe->printcount; i++) {
 	if (i == 0 && fe->printcurr) {
-	    err = midend_print_puzzle(fe->me, doc, fe->printsolns);
+	    err = fe->me->print_puzzle( &doc, fe->printsolns);
 	} else {
 	    if (!nme) {
 		game_params *params;
 
-		nme = midend_new(NULL, fe->game, NULL, NULL);
+		nme = new puzzles::Midend(NULL, fe->game, NULL);
                 load_prefs(nme);
 
 		/*
 		 * Set the non-interactive mid-end to have the same
 		 * parameters as the standard one.
 		 */
-		params = midend_get_params(fe->me);
-		midend_set_params(nme, params);
+		params = fe->me->get_params();
+		nme->set_params( params);
 		delete params;
 	    }
 
-	    midend_new_game(nme);
-	    err = midend_print_puzzle(nme, doc, fe->printsolns);
+	    nme->new_game();
+	    err = nme->print_puzzle( &doc, fe->printsolns);
 	}
 	if (err)
 	    break;
     }
     if (nme)
-	midend_free(nme);
+	delete nme;
 
     if (err) {
 	MessageBox(fe->hwnd, err, "Error preparing puzzles for printing",
 		   MB_ICONERROR | MB_OK);
-	document_free(doc);
 	return;
     }
 
@@ -984,7 +955,6 @@ void print(frontend *fe)
     pd.nMinPage = pd.nMaxPage = 1;
 
     if (!PrintDlg(&pd)) {
-	document_free(doc);
 	return;
     }
 
@@ -1008,15 +978,14 @@ void print(frontend *fe)
     fe->drawstatus = PRINTING;
     fe->hdc = pd.hDC;
 
-    fe->dr = drawing_new(&win_drawing, NULL, fe);
-    document_print(doc, fe->dr);
-    drawing_free(fe->dr);
+    puzzles::DrawingState print_dr(fe);
+    fe->dr = &print_dr;
+    doc.print(&print_dr);
     fe->dr = NULL;
 
     fe->drawstatus = NOTHING;
 
     DeleteDC(pd.hDC);
-    document_free(doc);
 }
 
 void deactivate_timer(frontend *fe)
@@ -1040,42 +1009,31 @@ void activate_timer(frontend *fe)
 void write_clip(HWND hwnd, char *data)
 {
     HGLOBAL clipdata;
-    int len, i, j;
-    char *data2;
+    int len, i;
     void *lock;
 
     /*
      * Windows expects CRLF in the clipboard, so we must convert
      * any \n that has come out of the puzzle backend.
      */
-    len = 0;
+    std::string data2;
     for (i = 0; data[i]; i++) {
 	if (data[i] == '\n')
-	    len++;
-	len++;
+	    data2.push_back('\r');
+	data2.push_back(data[i]);
     }
-    data2 = snewn(len+1, char);
-    j = 0;
-    for (i = 0; data[i]; i++) {
-	if (data[i] == '\n')
-	    data2[j++] = '\r';
-	data2[j++] = data[i];
-    }
-    assert(j == len);
-    data2[j] = '\0';
+    len = static_cast<int>(data2.size());
 
     clipdata = GlobalAlloc(GMEM_DDESHARE | GMEM_MOVEABLE, len + 1);
     if (!clipdata) {
-        sfree(data2);
 	return;
     }
     lock = GlobalLock(clipdata);
     if (!lock) {
         GlobalFree(clipdata);
-        sfree(data2);
 	return;
     }
-    memcpy(lock, data2, len);
+    memcpy(lock, data2.data(), len);
     ((unsigned char *) lock)[len] = 0;
     GlobalUnlock(clipdata);
 
@@ -1085,8 +1043,6 @@ void write_clip(HWND hwnd, char *data)
 	CloseClipboard();
     } else
 	GlobalFree(clipdata);
-
-    sfree(data2);
 }
 
 /*
@@ -1126,7 +1082,7 @@ static void init_help(void)
 		FreeLibrary(hh_dll);
 	}
 	if (htmlhelp) {
-	    help_path = dupstr(b);
+	    help_path = b;
 	    help_type = CHM;
 	    return;
 	}
@@ -1140,7 +1096,7 @@ static void init_help(void)
     if ( (fp = fopen(b, "r")) != NULL) {
 	fclose(fp);
 
-	help_path = dupstr(b);
+	help_path = b;
 	help_type = HLP;
 
 	/*
@@ -1164,35 +1120,34 @@ static void init_help(void)
  */
 static void start_help(frontend *fe, const char *topic)
 {
-    char *str = NULL;
+    std::string str;
     int cmd;
 
     switch (help_type) {
       case HLP:
-	assert(help_path);
+	assert(!help_path.empty());
 	if (topic) {
-	    str = snewn(10+strlen(topic), char);
-	    sprintf(str, "JI(`',`%s')", topic);
+	    str = std::string("JI(`',`") + topic + "')";
 	    cmd = HELP_COMMAND;
 	} else if (help_has_contents) {
 	    cmd = HELP_FINDER;
 	} else {
 	    cmd = HELP_CONTENTS;
 	}
-	WinHelp(fe->hwnd, help_path, cmd, (ULONG_PTR)str);
+	WinHelp(fe->hwnd, help_path.c_str(), cmd,
+		topic ? reinterpret_cast<ULONG_PTR>(str.c_str()) : 0);
 	fe->help_running = true;
 	break;
       case CHM:
 #ifndef NO_HTMLHELP
-	assert(help_path);
+	assert(!help_path.empty());
 	assert(htmlhelp);
 	if (topic) {
-	    str = snewn(20 + strlen(topic) + strlen(help_path), char);
-	    sprintf(str, "%s::/%s.html>main", help_path, topic);
+	    str = help_path + "::/" + topic + ".html>main";
 	} else {
-	    str = dupstr(help_path);
+	    str = help_path;
 	}
-	htmlhelp(fe->hwnd, str, HH_DISPLAY_TOPIC, 0);
+	htmlhelp(fe->hwnd, str.c_str(), HH_DISPLAY_TOPIC, 0);
 	fe->help_running = true;
 	break;
 #endif /* NO_HTMLHELP */
@@ -1200,8 +1155,6 @@ static void start_help(frontend *fe, const char *topic)
 	assert(!"This shouldn't happen");
 	break;
     }
-
-    sfree(str);
 }
 
 /*
@@ -1212,7 +1165,7 @@ static void stop_help(frontend *fe)
     if (fe->help_running) {
 	switch (help_type) {
 	  case HLP:
-	    WinHelp(fe->hwnd, help_path, HELP_QUIT, 0);
+	    WinHelp(fe->hwnd, help_path.c_str(), HELP_QUIT, 0);
 	    break;
 	  case CHM:
 #ifndef NO_HTMLHELP
@@ -1296,7 +1249,7 @@ static bool check_window_resize(frontend *fe, int cx, int cy,
      * See if we actually got the window size we wanted, and adjust
      * the puzzle size if not.
      */
-    midend_size(fe->me, &x, &y, true, 1.0);
+    fe->me->size( &x, &y, true, 1.0);
     if (x != cx || y != cy) {
         /*
          * Resize the window, now we know what size we _really_
@@ -1315,7 +1268,7 @@ static bool check_window_resize(frontend *fe, int cx, int cy,
     *py = y;
 
     fe->puzz_scale =
-      (float)midend_tilesize(fe->me) / (float)fe->game->preferred_tilesize();
+      (float)fe->me->tilesize() / (float)fe->game->preferred_tilesize();
 
     return changed;
 }
@@ -1373,29 +1326,10 @@ static frontend *frontend_new(HINSTANCE inst)
     frontend *fe;
     const char *nogame = "Puzzles (no game selected)";
 
-    fe = snew(frontend);
+    fe = new frontend{};
 
     fe->inst = inst;
-
-    fe->game = NULL;
-    fe->me = NULL;
-
-    fe->timer = 0;
-    fe->hwnd = NULL;
-
-    fe->help_running = false;
-
     fe->drawstatus = NOTHING;
-    fe->dr = NULL;
-    fe->fontstart = 0;
-
-    fe->fonts = NULL;
-    fe->nfonts = fe->fontsize = 0;
-
-    fe->colours = NULL;
-    fe->brushes = NULL;
-    fe->pens = NULL;
-
     fe->puzz_scale = 1.0;
 
     fe->hwnd = CreateWindowEx(0, CLASSNAME, nogame,
@@ -1445,16 +1379,16 @@ static bool savefile_read(void *wctx, void *buf, int len)
  * permissible.
  */
 static midend *midend_for_new_game(frontend *fe, const game *cgame,
-                                   char *arg, bool maybe_game_id,
+                                   const char *arg, bool maybe_game_id,
                                    bool maybe_save_file, char **error)
 {
     midend *me = NULL;
 
     if (!arg) {
-        if (me) midend_free(me);
-        me = midend_new(fe, cgame, &win_drawing, fe);
+        if (me) delete me;
+        me = new puzzles::Midend(fe, cgame, fe);
         load_prefs(me);
-        midend_new_game(me);
+        me->new_game();
     } else {
         FILE *fp;
         const char *err_param, *err_load;
@@ -1492,10 +1426,10 @@ static midend *midend_for_new_game(frontend *fe, const game *cgame,
             loadgame = cgame;
 #endif
             if (!err_load) {
-                if (me) midend_free(me);
-                me = midend_new(fe, loadgame, &win_drawing, fe);
+                if (me) delete me;
+                me = new puzzles::Midend(fe, loadgame, fe);
                 load_prefs(me);
-                err_load = midend_deserialise(me, savefile_read, fp);
+                err_load = me->deserialise( savefile_read, fp);
             }
         } else {
             err_load = "Unable to open file";
@@ -1505,30 +1439,30 @@ static midend *midend_for_new_game(frontend *fe, const game *cgame,
             /*
              * See if arg is a game description.
              */
-            if (me) midend_free(me);
-            me = midend_new(fe, cgame, &win_drawing, fe);
+            if (me) delete me;
+            me = new puzzles::Midend(fe, cgame, fe);
             load_prefs(me);
-            err_param = midend_game_id(me, arg);
+            err_param = me->game_id( arg);
             if (!err_param) {
-                midend_new_game(me);
+                me->new_game();
             } else {
                 if (maybe_save_file) {
-                    *error = snewn(256 + strlen(arg) + strlen(err_param) +
-                                   strlen(err_load), char);
+                    *error = new char[256 + strlen(arg) + strlen(err_param) +
+                                      strlen(err_load)];
                     sprintf(*error, "Supplied argument \"%s\" is neither a"
                             " game ID (%s) nor a save file (%s)",
                             arg, err_param, err_load);
                 } else {
-                    *error = dupstr(err_param);
+                    *error = dup_cstr(err_param);
                 }
-                midend_free(me);
-                sfree(fe);
+                delete me;
+                delete fe;
                 return NULL;
             }
         } else if (err_load) {
-            *error = dupstr(err_load);
-            midend_free(me);
-            sfree(fe);
+            *error = dup_cstr(err_load);
+            delete me;
+            delete fe;
             return NULL;
         }
     }
@@ -1537,27 +1471,25 @@ static midend *midend_for_new_game(frontend *fe, const game *cgame,
 }
 
 static void populate_preset_menu(frontend *fe,
-                                 struct preset_menu *menu, HMENU winmenu)
+                                 puzzles::PresetMenu *menu, HMENU winmenu)
 {
-    int i;
-    for (i = 0; i < menu->n_entries; i++) {
-        struct preset_menu_entry *entry = &menu->entries[i];
+    for (auto &entry : menu->entries) {
         UINT_PTR id_or_sub;
         UINT flags = MF_ENABLED;
 
-        if (entry->params) {
+        if (entry.params) {
             id_or_sub = (UINT_PTR)(
-                IDM_PRESET_BASE + MENUITEM_STEP * entry->id);
+                IDM_PRESET_BASE + MENUITEM_STEP * entry.id);
 
-            fe->preset_menuitems[entry->id].which_menu = winmenu;
-            fe->preset_menuitems[entry->id].item_index =
+            fe->preset_menuitems[entry.id].which_menu = winmenu;
+            fe->preset_menuitems[entry.id].item_index =
                 GetMenuItemCount(winmenu);
         } else {
             HMENU winsubmenu = CreateMenu();
             id_or_sub = (UINT_PTR)winsubmenu;
             flags |= MF_POPUP;
 
-            populate_preset_menu(fe, entry->submenu, winsubmenu);
+            populate_preset_menu(fe, entry.submenu.get(), winsubmenu);
         }
 
         /*
@@ -1565,7 +1497,7 @@ static void populate_preset_menu(frontend *fe,
          * here.
          */
 
-        AppendMenu(winmenu, flags, id_or_sub, entry->title);
+        AppendMenu(winmenu, flags, id_or_sub, entry.title.c_str());
     }
 }
 
@@ -1583,26 +1515,22 @@ static int fe_set_midend(frontend *fe, midend *me)
     RECT r;
 
     if (fe->me) {
-        midend_free(fe->me);
+        delete fe->me;
         fe->preset_menu = NULL;
-        sfree(fe->preset_menuitems);
+        fe->preset_menuitems.clear();
     }
     fe->me = me;
-    fe->game = midend_which_game(fe->me);
+    fe->game = fe->me->which_game();
 
     {
 	int i, ncolours;
         float *colours;
 
-        colours = midend_colours(fe->me, &ncolours);
+        colours = fe->me->colours( &ncolours);
 
-        if (fe->colours) sfree(fe->colours);
-        if (fe->brushes) sfree(fe->brushes);
-        if (fe->pens) sfree(fe->pens);
-
-	fe->colours = snewn(ncolours, COLORREF);
-	fe->brushes = snewn(ncolours, HBRUSH);
-	fe->pens = snewn(ncolours, HPEN);
+	fe->colours.resize(static_cast<std::size_t>(ncolours));
+	fe->brushes.resize(static_cast<std::size_t>(ncolours));
+	fe->pens.resize(static_cast<std::size_t>(ncolours));
 
 	for (i = 0; i < ncolours; i++) {
 	    fe->colours[i] = RGB(255 * colours[i*3+0],
@@ -1611,12 +1539,12 @@ static int fe_set_midend(frontend *fe, midend *me)
 	    fe->brushes[i] = CreateSolidBrush(fe->colours[i]);
 	    fe->pens[i] = CreatePen(PS_SOLID, 1, fe->colours[i]);
 	}
-        sfree(colours);
+        delete[] colours;
     }
 
     if (fe->statusbar)
         DestroyWindow(fe->statusbar);
-    if (midend_wants_statusbar(fe->me)) {
+    if (fe->me->wants_statusbar()) {
 	fe->statusbar = CreateWindowEx(0, STATUSCLASSNAME,
 				       TEXT(DEFAULT_STATUSBAR_TEXT),
 				       WS_CHILD | WS_VISIBLE,
@@ -1626,7 +1554,7 @@ static int fe_set_midend(frontend *fe, midend *me)
         fe->statusbar = NULL;
 
     get_max_puzzle_size(fe, &x, &y);
-    midend_size(fe->me, &x, &y, false, 1.0);
+    fe->me->size( &x, &y, false, 1.0);
 
     r.left = r.top = 0;
     r.right = x;
@@ -1637,7 +1565,7 @@ static int fe_set_midend(frontend *fe, midend *me)
 
     if (fe->statusbar)
         DestroyWindow(fe->statusbar);
-    if (midend_wants_statusbar(fe->me)) {
+    if (fe->me->wants_statusbar()) {
 	RECT sr;
 	fe->statusbar = CreateWindowEx(0, STATUSCLASSNAME, TEXT("ooh"),
 				       WS_CHILD | WS_VISIBLE,
@@ -1673,16 +1601,10 @@ static int fe_set_midend(frontend *fe, midend *me)
 
         assert(!fe->preset_menu);
 
-        fe->preset_menu = midend_get_presets(
-            fe->me, &fe->n_preset_menuitems);
-        fe->preset_menuitems = snewn(fe->n_preset_menuitems,
-                                     struct preset_menuitemref);
-        {
-            int i;
-            for (i = 0; i < fe->n_preset_menuitems; i++)
-                fe->preset_menuitems[i].which_menu = NULL;
-        }
-	if (fe->preset_menu->n_entries > 0 || fe->game->can_configure()) {
+        fe->preset_menu = fe->me->get_presets( &fe->n_preset_menuitems);
+        fe->preset_menuitems.assign(static_cast<std::size_t>(fe->n_preset_menuitems),
+                                    preset_menuitemref{NULL, 0});
+	if (!fe->preset_menu->entries.empty() || fe->game->can_configure()) {
 	    HMENU sub = CreateMenu();
 
 	    AppendMenu(bar, MF_ENABLED|MF_POPUP, (UINT_PTR)sub, "&Type");
@@ -1743,14 +1665,11 @@ static int fe_set_midend(frontend *fe, midend *me)
 	AppendMenu(bar, MF_ENABLED|MF_POPUP, (UINT_PTR)menu, TEXT("&Help"));
 	AppendMenu(menu, MF_ENABLED, IDM_ABOUT, TEXT("&About"));
         if (help_type != NONE) {
-            char *item;
             AppendMenu(menu, MF_SEPARATOR, 0, 0);
             AppendMenu(menu, MF_ENABLED, IDM_HELPC, TEXT("&Contents"));
             assert(fe->game->name());
-            item = snewn(10+strlen(fe->game->name()), char); /*ick*/
-            sprintf(item, "&Help on %s", fe->game->name());
-            AppendMenu(menu, MF_ENABLED, IDM_GAMEHELP, item);
-            sfree(item);
+            std::string item = std::string("&Help on ") + fe->game->name();
+            AppendMenu(menu, MF_ENABLED, IDM_GAMEHELP, item.c_str());
         }
         DestroyMenu(oldmenu);
 	SetMenu(fe->hwnd, bar);
@@ -1773,7 +1692,7 @@ static void show_window(frontend *fe)
     update_type_menu_tick(fe);
     update_copy_menu_greying(fe);
 
-    midend_redraw(fe->me);
+    fe->me->redraw();
 }
 
 static int CALLBACK AboutDlgProc(HWND hwnd, UINT msg,
@@ -1806,36 +1725,36 @@ static config_item *frontend_get_config(frontend *fe, int which,
 					char **wintitle)
 {
     if (which < CFG_FRONTEND_SPECIFIC) {
-	return midend_get_config(fe->me, which, wintitle);
+	return fe->me->get_config( which, wintitle);
     } else if (which == CFG_PRINT) {
 	config_item *ret;
 	int i;
 
-	*wintitle = snewn(40 + strlen(fe->game->name()), char);
+	*wintitle = new char[40 + strlen(fe->game->name())];
 	sprintf(*wintitle, "%s print setup", fe->game->name());
 
-	ret = snewn(8, config_item);
+	ret = new config_item[8]{};
 
 	i = 0;
 
 	ret[i].name = "Number of puzzles to print";
 	ret[i].type = C_STRING;
-	ret[i].u.string.sval = dupstr("1");
+	ret[i].u.string.sval = dup_cstr("1");
 	i++;
 
 	ret[i].name = "Number of puzzles across the page";
 	ret[i].type = C_STRING;
-	ret[i].u.string.sval = dupstr("1");
+	ret[i].u.string.sval = dup_cstr("1");
 	i++;
 
 	ret[i].name = "Number of puzzles down the page";
 	ret[i].type = C_STRING;
-	ret[i].u.string.sval = dupstr("1");
+	ret[i].u.string.sval = dup_cstr("1");
 	i++;
 
 	ret[i].name = "Percentage of standard size";
 	ret[i].type = C_STRING;
-	ret[i].u.string.sval = dupstr("100.0");
+	ret[i].u.string.sval = dup_cstr("100.0");
 	i++;
 
 	ret[i].name = "Include currently shown puzzle";
@@ -1870,7 +1789,7 @@ static const char *frontend_set_config(
     frontend *fe, int which, config_item *cfg)
 {
     if (which < CFG_FRONTEND_SPECIFIC) {
-	return midend_set_config(fe->me, which, cfg);
+	return fe->me->set_config( which, cfg);
     } else if (which == CFG_PRINT) {
 	if ((fe->printcount = atoi(cfg[0].u.string.sval)) <= 0)
 	    return "Number of puzzles to print should be at least one";
@@ -1926,7 +1845,7 @@ static int CALLBACK ConfigDlgProc(HWND hwnd, UINT msg,
 	/*
 	 * First find the control whose id this is.
 	 */
-	for (i = fe->cfg, j = fe->cfgaux; i->type != C_END; i++, j++) {
+	for (i = fe->cfg, j = fe->cfgaux.data(); i->type != C_END; i++, j++) {
 	    if (j->ctlid == LOWORD(wParam))
 		break;
 	}
@@ -1937,8 +1856,8 @@ static int CALLBACK ConfigDlgProc(HWND hwnd, UINT msg,
 	    char buffer[4096];
 	    GetDlgItemText(fe->cfgbox, j->ctlid, buffer, lenof(buffer));
 	    buffer[lenof(buffer)-1] = '\0';
-	    sfree(i->u.string.sval);
-	    i->u.string.sval = dupstr(buffer);
+	    delete[] i->u.string.sval;
+	    i->u.string.sval = dup_cstr(buffer);
 	} else if (i->type == C_BOOLEAN && 
 		   (HIWORD(wParam) == BN_CLICKED ||
 		    HIWORD(wParam) == BN_DBLCLK)) {
@@ -2254,7 +2173,7 @@ static bool get_config(frontend *fe, int which)
 				    r.left, r.top,
 				    r.right-r.left, r.bottom-r.top,
 				    fe->hwnd, NULL, fe->inst, NULL);
-	sfree(title);
+	delete[] title;
     }
 
     SendMessage(fe->cfgbox, WM_SETFONT, (WPARAM)fe->cfgfont, false);
@@ -2267,11 +2186,11 @@ static bool get_config(frontend *fe, int which)
      */
     for (nctrls = 0, i = fe->cfg; i->type != C_END; i++)
 	nctrls++;
-    fe->cfgaux = snewn(nctrls, struct cfg_aux);
+    fe->cfgaux.resize(static_cast<std::size_t>(nctrls));
 
     id = 1000;
     y = height/2;
-    for (i = fe->cfg, j = fe->cfgaux; i->type != C_END; i++, j++) {
+    for (i = fe->cfg, j = fe->cfgaux.data(); i->type != C_END; i++, j++) {
 	switch (i->type) {
 	  case C_STRING:
 	    /*
@@ -2318,11 +2237,8 @@ static bool get_config(frontend *fe, int which)
 		while (*p) {
 		    q = p;
 		    while (*q && *q != c) q++;
-		    str = snewn(q-p+1, char);
-		    strncpy(str, p, q-p);
-		    str[q-p] = '\0';
-		    SendMessage(ctl, CB_ADDSTRING, 0, (LPARAM)str);
-		    sfree(str);
+		    std::string str(p, q);
+		    SendMessage(ctl, CB_ADDSTRING, 0, (LPARAM)str.c_str());
 		    if (*q) q++;
 		    p = q;
 		}
@@ -2361,7 +2277,7 @@ static bool get_config(frontend *fe, int which)
     DeleteObject(fe->cfgfont);
 
     free_cfg(fe->cfg);
-    sfree(fe->cfgaux);
+    fe->cfgaux.clear();
 
     return (fe->dlg_done == 2);
 }
@@ -2393,12 +2309,12 @@ static void new_game_size(frontend *fe, float scale)
     int x, y;
 
     get_max_puzzle_size(fe, &x, &y);
-    midend_size(fe->me, &x, &y, false, 1.0);
+    fe->me->size( &x, &y, false, 1.0);
 
     if (scale != 1.0) {
         x = (int)((float)x * fe->puzz_scale);
         y = (int)((float)y * fe->puzz_scale);
-        midend_size(fe->me, &x, &y, true, 1.0);
+        fe->me->size( &x, &y, true, 1.0);
     }
     fe->ymin = (fe->xmin * y) / x;
 
@@ -2425,7 +2341,7 @@ static void new_game_size(frontend *fe, float scale)
 
     new_bitmap(fe, x, y);
 
-    midend_redraw(fe->me);
+    fe->me->redraw();
 }
 
 /*
@@ -2465,7 +2381,7 @@ static void adjust_game_size(frontend *fe, RECT *proposed, bool isedge,
                             (cr.bottom - cr.top) + ydiff,
                             &nx, &ny, &wx, &wy)) {
         new_bitmap(fe, nx, ny);
-        midend_force_redraw(fe->me);
+        fe->me->force_redraw();
     } else {
         /* reset size to current window size */
         wx = wr.right - wr.left;
@@ -2486,7 +2402,7 @@ static void update_type_menu_tick(frontend *fe)
     if (fe->typemenu == INVALID_HANDLE_VALUE)
 	return;
 
-    n = midend_which_preset(fe->me);
+    n = fe->me->which_preset();
 
     for (i = 0; i < fe->n_preset_menuitems; i++) {
         if (fe->preset_menuitems[i].which_menu) {
@@ -2507,94 +2423,82 @@ static void update_type_menu_tick(frontend *fe)
     DrawMenuBar(fe->hwnd);
 }
 
-static char *prefs_dir(void)
+static std::optional<std::string> prefs_dir(void)
 {
-    const char *var;
-    if ((var = getenv("APPDATA")) != NULL) {
-        size_t size = strlen(var) + 80;
-        char *dir = snewn(size, char);
-        sprintf(dir, "%s\\Simon Tatham's Portable Puzzle Collection", var);
-        return dir;
-    }
-    return NULL;
+    if (const char *var = getenv("APPDATA"))
+        return std::string(var) + "\\Simon Tatham's Portable Puzzle Collection";
+    return std::nullopt;
 }
 
-static char *prefs_path_general(const game *game, const char *suffix)
+static std::optional<std::string> prefs_path_general(const game *game, const char *suffix)
 {
-    char *dir, *path;
-
-    dir = prefs_dir();
+    auto dir = prefs_dir();
     if (!dir)
-        return NULL;
+        return std::nullopt;
 
-    path = make_prefs_path(dir, "\\", game, suffix);
-
-    sfree(dir);
+    char *raw = make_prefs_path(dir->c_str(), "\\", game, suffix);
+    if (!raw)
+        return std::nullopt;
+    std::string path(raw);
+    delete[] raw;
     return path;
 }
 
-static char *prefs_path(const game *game)
+static std::optional<std::string> prefs_path(const game *game)
 {
     return prefs_path_general(game, ".conf");
 }
 
-static char *prefs_tmp_path(const game *game)
+static std::optional<std::string> prefs_tmp_path(const game *game)
 {
     return prefs_path_general(game, ".tmp");
 }
 
 static void load_prefs(midend *me)
 {
-    const game *game = midend_which_game(me);
-    char *path = prefs_path(game);
+    const game *game = me->which_game();
+    auto path = prefs_path(game);
     if (!path)
         return;
-    FILE *fp = fopen(path, "r");
+    FILE *fp = fopen(path->c_str(), "r");
     if (!fp)
         return;
-    const char *err = midend_load_prefs(me, savefile_read, fp);
+    const char *err = me->load_prefs( savefile_read, fp);
     fclose(fp);
     if (err)
         fprintf(stderr, "Unable to load preferences file %s:\n%s\n",
-                path, err);
-    sfree(path);
+                path->c_str(), err);
 }
 
-static char *save_prefs(midend *me)
+static std::optional<std::string> save_prefs(midend *me)
 {
-    const game *game = midend_which_game(me);
-    char *dir_path = prefs_dir();
-    char *file_path = prefs_path(game);
-    char *tmp_path = prefs_tmp_path(game);
+    const game *game = me->which_game();
+    auto dir_path = prefs_dir();
+    auto file_path = prefs_path(game);
+    auto tmp_path = prefs_tmp_path(game);
     HANDLE fh;
     FILE *fp;
     bool cleanup_dir = false, cleanup_tmpfile = false;
-    char *err = NULL;
+    std::optional<std::string> err;
 
     if (!dir_path || !file_path || !tmp_path) {
-        sprintf(err = snewn(256, char),
-                "Unable to save preferences:\n"
-                "Could not determine pathname for configuration files");
+        err = "Unable to save preferences:\n"
+              "Could not determine pathname for configuration files";
         goto out;
     }
 
-    if (!CreateDirectory(dir_path, NULL)) {
-        /* Ignore errors while trying to make the directory. It may
-         * well already exist, and even if we got some error code
-         * other than EEXIST, it's still worth at least _trying_ to
-         * make the file inside it, and see if that goes wrong. */
+    if (!CreateDirectory(dir_path->c_str(), NULL)) {
+        /* Ignore errors while trying to make the directory. */
     } else {
         cleanup_dir = true;
     }
 
-    fh = CreateFile(tmp_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+    fh = CreateFile(tmp_path->c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                     FILE_ATTRIBUTE_NORMAL, NULL);
     if (fh == INVALID_HANDLE_VALUE) {
-        char *os_err = geterrstr();
-        sprintf(err = snewn(256 + strlen(tmp_path) + strlen(os_err), char),
-                "Unable to save preferences:\n"
-                "Unable to create file '%s':\n%s", tmp_path, os_err);
-        sfree(os_err);
+        std::string os_err = geterrstr();
+        err = "Unable to save preferences:\nUnable to create file '" +
+              *tmp_path + "':\n" + os_err;
         goto out;
     } else {
         cleanup_tmpfile = true;
@@ -2602,24 +2506,18 @@ static char *save_prefs(midend *me)
 
     fp = _fdopen(_open_osfhandle((intptr_t)fh, 0), "w");
     SetLastError(0);
-    midend_save_prefs(me, savefile_write, fp);
+    me->save_prefs( savefile_write, fp);
     fclose(fp);
     if (GetLastError()) {
-        char *os_err = geterrstr();
-        sprintf(err = snewn(80 + strlen(tmp_path) + strlen(os_err), char),
-                "Unable to write file '%s':\n%s", tmp_path, os_err);
-        sfree(os_err);
+        std::string os_err = geterrstr();
+        err = "Unable to write file '" + *tmp_path + "':\n" + os_err;
         goto out;
     }
 
-    if (MoveFileEx(tmp_path, file_path, MOVEFILE_REPLACE_EXISTING) < 0) {
-        char *os_err = geterrstr();
-        sprintf(err = snewn(256 + strlen(tmp_path) + strlen(file_path) +
-                            strlen(os_err), char),
-                "Unable to save preferences:\n"
-                "Unable to rename '%s' to '%s':\n%s", tmp_path, file_path,
-                os_err);
-        sfree(os_err);
+    if (MoveFileEx(tmp_path->c_str(), file_path->c_str(), MOVEFILE_REPLACE_EXISTING) < 0) {
+        std::string os_err = geterrstr();
+        err = "Unable to save preferences:\nUnable to rename '" +
+              *tmp_path + "' to '" + *file_path + "':\n" + os_err;
         goto out;
     } else {
         cleanup_dir = false;
@@ -2627,28 +2525,25 @@ static char *save_prefs(midend *me)
     }
 
   out:
-    if (cleanup_tmpfile) {
-        if (!DeleteFile(tmp_path)) { /* can't do anything about this */ }
+    if (cleanup_tmpfile && tmp_path) {
+        if (!DeleteFile(tmp_path->c_str())) { /* can't do anything about this */ }
     }
-    if (cleanup_dir) {
-        if (!RemoveDirectory(dir_path)) { /* can't do anything about this */ }
+    if (cleanup_dir && dir_path) {
+        if (!RemoveDirectory(dir_path->c_str())) { /* can't do anything about this */ }
     }
-    sfree(dir_path);
-    sfree(file_path);
-    sfree(tmp_path);
     return err;
 }
 
 static void update_copy_menu_greying(frontend *fe)
 {
-    UINT enable = (midend_can_format_as_text_now(fe->me) ?
+    UINT enable = (fe->me->can_format_as_text_now() ?
 		   MF_ENABLED : MF_GRAYED);
     EnableMenuItem(fe->gamemenu, IDM_COPY, MF_BYCOMMAND | enable);
 }
 
 static void new_game_type(frontend *fe)
 {
-    midend_new_game(fe->me);
+    fe->me->new_game();
     new_game_size(fe, 1.0);
     update_type_menu_tick(fe);
     update_copy_menu_greying(fe);
@@ -2681,40 +2576,40 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	cmd = wParam & ~0xF;	       /* low 4 bits reserved to Windows */
 	switch (cmd) {
 	  case IDM_NEW:
-	    if (midend_process_key(fe->me, 0, 0, UI_NEWGAME) == PKR_QUIT)
+	    if (fe->me->process_key( 0, 0, UI_NEWGAME) == PKR_QUIT)
 		PostQuitMessage(0);
 	    break;
 	  case IDM_RESTART:
-	    midend_restart_game(fe->me);
+	    fe->me->restart_game();
 	    break;
 	  case IDM_UNDO:
-	    if (midend_process_key(fe->me, 0, 0, UI_UNDO) == PKR_QUIT)
+	    if (fe->me->process_key( 0, 0, UI_UNDO) == PKR_QUIT)
 		PostQuitMessage(0);
 	    break;
 	  case IDM_REDO:
-	    if (midend_process_key(fe->me, 0, 0, UI_REDO) == PKR_QUIT)
+	    if (fe->me->process_key( 0, 0, UI_REDO) == PKR_QUIT)
 		PostQuitMessage(0);
 	    break;
 	  case IDM_COPY:
 	    {
-		char *text = midend_text_format(fe->me);
+		char *text = fe->me->text_format();
 		if (text)
 		    write_clip(hwnd, text);
 		else
 		    MessageBeep(MB_ICONWARNING);
-		sfree(text);
+		delete[] text;
 	    }
 	    break;
 	  case IDM_SOLVE:
 	    {
-		const char *msg = midend_solve(fe->me);
+		const char *msg = fe->me->solve();
 		if (msg)
 		    MessageBox(hwnd, msg, "Unable to solve",
 			       MB_ICONERROR | MB_OK);
 	    }
 	    break;
 	  case IDM_QUIT:
-	    if (midend_process_key(fe->me, 0, 0, UI_QUIT) == PKR_QUIT)
+	    if (fe->me->process_key( 0, 0, UI_QUIT) == PKR_QUIT)
 		PostQuitMessage(0);
 	    break;
 	  case IDM_CONFIG:
@@ -2735,11 +2630,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	    break;
 	  case IDM_PREFS:
 	    if (get_config(fe, CFG_PREFS)) {
-                char *prefs_err = save_prefs(fe->me);
+                auto prefs_err = save_prefs(fe->me);
                 if (prefs_err) {
-                    MessageBox(fe->hwnd, prefs_err, "Error saving preferences",
+                    MessageBox(fe->hwnd, prefs_err->c_str(), "Error saving preferences",
                                MB_ICONERROR | MB_OK);
-                    sfree(prefs_err);
                 }
             }
 	    break;
@@ -2804,7 +2698,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 			    break;
 			}
 
-			midend_serialise(fe->me, savefile_write, fp);
+			fe->me->serialise( savefile_write, fp);
 
 			fclose(fp);
 		    } else {
@@ -2842,17 +2736,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
                                 err = err_w;
                                 rewind(fp); /* for the actual load */
                             }
-                            sfree(id_name);
+                            delete[] id_name;
                         }
 #endif
                         if (!err)
-                            err = midend_deserialise(me, savefile_read, fp);
+                            err = me->deserialise( savefile_read, fp);
 
 			fclose(fp);
 
 			if (err) {
 			    MessageBox(hwnd, err, "Error", MB_ICONERROR|MB_OK);
-                            sfree(err_w);
+                            delete[] err_w;
 			    break;
 			}
 
@@ -2881,18 +2775,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
                 char *error = NULL;
                 fe_set_midend(fe, midend_for_new_game(fe, gamelist[n], NULL,
                                                       false, false, &error));
-                sfree(error);
+                delete[] error;
                 break;
             }
 #endif
 
             n = (wParam - IDM_PRESET_BASE) / MENUITEM_STEP;
 	    if (wParam == IDM_PRESET_BASE + MENUITEM_STEP * n) {
-                game_params *preset = preset_menu_lookup_by_id(
-                    fe->preset_menu, n);
+                game_params *preset = fe->preset_menu->lookup_by_id(n);
 
 		if (preset) {
-		    midend_set_params(fe->me, preset);
+		    fe->me->set_params( preset);
 		    new_game_type(fe);
                     break;
 		}
@@ -3001,7 +2894,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	    }
 
 	    if (key != -1) {
-                if (midend_process_key(fe->me, 0, 0, key) == PKR_QUIT)
+                if (fe->me->process_key( 0, 0, key) == PKR_QUIT)
 		    PostQuitMessage(0);
 	    } else {
 		MSG m;
@@ -3031,7 +2924,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	    else
 		button = LEFT_BUTTON;
 
-	    if (midend_process_key(fe->me,
+	    if (fe->me->process_key(
                                    (signed short)LOWORD(lParam) - fe->bitmapPosition.left,
                                    (signed short)HIWORD(lParam) - fe->bitmapPosition.top,
 				    button) == PKR_QUIT)
@@ -3058,7 +2951,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	    else
 		button = LEFT_RELEASE;
 
-	    if (midend_process_key(fe->me,
+	    if (fe->me->process_key(
                                    (signed short)LOWORD(lParam) - fe->bitmapPosition.left,
                                    (signed short)HIWORD(lParam) - fe->bitmapPosition.top,
 				    button) == PKR_QUIT)
@@ -3078,7 +2971,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	    else
 		button = LEFT_DRAG;
 	    
-	    if (midend_process_key(fe->me,
+	    if (fe->me->process_key(
                                    (signed short)LOWORD(lParam) - fe->bitmapPosition.left,
                                    (signed short)HIWORD(lParam) - fe->bitmapPosition.top,
                                    button) == PKR_QUIT)
@@ -3095,7 +2988,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
                     (keystate[VK_CONTROL] & 0x80))
                     key = UI_REDO;
             }
-            if (midend_process_key(fe->me, 0, 0, key) == PKR_QUIT)
+            if (fe->me->process_key( 0, 0, key) == PKR_QUIT)
                 PostQuitMessage(0);
         }
 	return 0;
@@ -3103,7 +2996,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
 	if (fe->timer) {
 	    DWORD now = GetTickCount();
 	    float elapsed = (float) (now - fe->timer_last_tickcount) * 0.001F;
-	    midend_timer(fe->me, elapsed);
+	    fe->me->timer( elapsed);
 	    fe->timer_last_tickcount = now;
 	}
 	return 0;
@@ -3161,13 +3054,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
  * treat the rest as a raw string, you can. If you don't want to,
  * `argstart' can be safely left NULL.
  */
-void split_into_argv(char *cmdline, int *argc, char ***argv,
-		     char ***argstart)
+static std::vector<std::string> split_into_argv(const char *cmdline)
 {
-    char *p;
-    char *outputline, *q;
-    char **outputargv, **outputargstart;
-    int outputargc;
+    std::vector<std::string> args;
+    const char *p = cmdline;
 
     /*
      * These argument-breaking rules apply to Visual Studio 7, which
@@ -3274,93 +3164,50 @@ void split_into_argv(char *cmdline, int *argc, char ***argv,
      * First deal with the simplest of all special cases: if there
      * aren't any arguments, return 0,NULL,NULL.
      */
-    while (*cmdline && isspace(*cmdline)) cmdline++;
-    if (!*cmdline) {
-	if (argc) *argc = 0;
-	if (argv) *argv = NULL;
-	if (argstart) *argstart = NULL;
-	return;
-    }
-
-    /*
-     * This will guaranteeably be big enough; we can realloc it
-     * down later.
-     */
-    outputline = snewn(1+strlen(cmdline), char);
-    outputargv = snewn(strlen(cmdline)+1 / 2, char *);
-    outputargstart = snewn(strlen(cmdline)+1 / 2, char *);
-
-    p = cmdline; q = outputline; outputargc = 0;
+    while (*p && isspace(static_cast<unsigned char>(*p))) p++;
+    if (!*p)
+        return args;
 
     while (*p) {
-	bool quote;
+	bool quote = false;
 
 	/* Skip whitespace searching for start of argument. */
-	while (*p && isspace(*p)) p++;
+	while (*p && isspace(static_cast<unsigned char>(*p))) p++;
 	if (!*p) break;
 
-	/* We have an argument; start it. */
-	outputargv[outputargc] = q;
-	outputargstart[outputargc] = p;
-	outputargc++;
-	quote = false;
+	std::string arg;
 
 	/* Copy data into the argument until it's finished. */
 	while (*p) {
-	    if (!quote && isspace(*p))
+	    if (!quote && isspace(static_cast<unsigned char>(*p)))
 		break;		       /* argument is finished */
 
 	    if (*p == '"' || *p == '\\') {
-		/*
-		 * We have a sequence of zero or more backslashes
-		 * followed by a sequence of zero or more quotes.
-		 * Count up how many of each, and then deal with
-		 * them as appropriate.
-		 */
 		int i, slashes = 0, quotes = 0;
 		while (*p == '\\') slashes++, p++;
 		while (*p == '"') quotes++, p++;
 
 		if (!quotes) {
-		    /*
-		     * Special case: if there are no quotes,
-		     * slashes are not special at all, so just copy
-		     * n slashes to the output string.
-		     */
-		    while (slashes--) *q++ = '\\';
+		    arg.append(static_cast<std::size_t>(slashes), '\\');
 		} else {
-		    /* Slashes annihilate in pairs. */
-		    while (slashes >= 2) slashes -= 2, *q++ = '\\';
-
-		    /* One remaining slash takes out the first quote. */
-		    if (slashes) quotes--, *q++ = '"';
+		    while (slashes >= 2) { slashes -= 2; arg.push_back('\\'); }
+		    if (slashes) { quotes--; arg.push_back('"'); }
 
 		    if (quotes > 0) {
-			/* Outside a quote segment, a quote starts one. */
-			if (!quote) quotes--, quote = true;
-
-			/* Now we produce (n+1)/3 literal quotes... */
-			for (i = 3; i <= quotes+1; i += 3) *q++ = '"';
-
-			/* ... and end in a quote segment iff 3 divides n. */
+			if (!quote) { quotes--; quote = true; }
+			for (i = 3; i <= quotes+1; i += 3) arg.push_back('"');
 			quote = (quotes % 3 == 0);
 		    }
 		}
 	    } else {
-		*q++ = *p++;
+		arg.push_back(*p++);
 	    }
 	}
 
-	/* At the end of an argument, just append a trailing NUL. */
-	*q++ = '\0';
+	args.push_back(std::move(arg));
     }
 
-    outputargv = sresize(outputargv, outputargc, char *);
-    outputargstart = sresize(outputargstart, outputargc, char *);
-
-    if (argc) *argc = outputargc;
-    if (argv) *argv = outputargv; else sfree(outputargv);
-    if (argstart) *argstart = outputargstart; else sfree(outputargstart);
+    return args;
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
@@ -3370,10 +3217,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     const game *gg;
     frontend *fe;
     midend *me;
-    int argc;
-    char **argv;
 
-    split_into_argv(cmdline, &argc, &argv, NULL);
+    auto args = split_into_argv(cmdline);
+    std::size_t argi = 0;
 
     InitCommonControls();
 
@@ -3403,11 +3249,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
 #ifdef COMBINED
     gg = gamelist[0];
-    if (argc > 0) {
+    if (argi < args.size()) {
         int i;
         for (i = 0; i < gamecount; i++) {
 	    const char *p = gamelist[i]->name();
-	    char *q = argv[0];
+	    const char *q = args[argi].c_str();
 	    while (*p && *q) {
 		if (isspace((unsigned char)*p)) {
 		    while (*q && isspace((unsigned char)*q))
@@ -3422,8 +3268,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 	    }
 	    if (!*p) {
                 gg = gamelist[i];
-                --argc;
-                ++argv;
+                ++argi;
                 break;
             }
         }
@@ -3433,7 +3278,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 #endif
 
     fe = frontend_new(inst);
-    me = midend_for_new_game(fe, gg, argc > 0 ? argv[0] : NULL,
+    me = midend_for_new_game(fe, gg, argi < args.size() ? args[argi].c_str() : NULL,
                              true, true, &error);
     if (!me) {
 	char buf[128];
@@ -3443,7 +3288,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 	sprintf(buf, "%.100s Error", gg->name());
 #endif
 	MessageBox(NULL, error, buf, MB_OK|MB_ICONERROR);
-        sfree(error);
+        delete[] error;
 	return 1;
     }
     fe_set_midend(fe, me);

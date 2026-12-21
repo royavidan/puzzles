@@ -29,7 +29,7 @@ function(build_platform_extras)
     MACOSX_PACKAGE_LOCATION Resources)
 
   add_executable(puzzles MACOSX_BUNDLE
-    ${PUZZLES_PLATFORM_DIR}/osx/osx.m ${PUZZLES_CORE_DIR}/list.cpp ${puzzle_sources}
+    ${PUZZLES_PLATFORM_DIR}/osx/osx.mm ${PUZZLES_CORE_DIR}/list.cpp ${puzzle_sources}
     ${resources})
 
   set_target_properties(puzzles PROPERTIES

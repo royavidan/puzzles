@@ -4,9 +4,9 @@
  * Implementation of 'Futoshiki', a puzzle featured in the Guardian.
  */
 
-#include "latin.h"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
+#include "puzzles/latin.hpp"
 
 #include <algorithm>
 #include <array>
@@ -113,6 +113,8 @@ struct Params : Cloneable<Params, GameParams> {
     Params(int order_, int diff_, Mode mode_) : order(order_), diff(diff_), mode(mode_) {}
 };
 
+struct SolverCtx;
+
 struct State : Cloneable<State, GameState> {
     int order = 0;
     bool completed = false;
@@ -128,6 +130,20 @@ struct State : Cloneable<State, GameState> {
     unsigned char hint(int x, int y, int n) const noexcept {
         return hints[static_cast<std::size_t>((x * order + y) * order + n)];
     }
+
+    std::string format_state_text() const;
+#ifdef STANDALONE_SOLVER
+    void game_debug() const;
+#endif
+    SolverCtx *new_ctx();
+    int solver_state(int maxdiff);
+    std::unique_ptr<State> solver_hint(int *diff_r, int mindiff, int maxdiff) const;
+    bool gg_place_clue(int ccode, const digit *latin, bool checkonly);
+    bool gg_remove_clue(int ccode, bool checkonly);
+    int gg_best_clue(const std::vector<int> &scratch, const digit *latin);
+    int game_assemble(const std::vector<int> &scratch, const digit *latin, int difficulty);
+    void game_strip(const std::vector<int> &scratch, const digit *latin, int difficulty);
+    void add_adjacent_flags(const digit *latin);
 };
 
 struct UI : GameUI {
@@ -176,10 +192,6 @@ struct SolverLink {
 struct SolverCtx {
     State *state = nullptr;
     std::vector<SolverLink> links;
-};
-
-struct SfreeDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
 };
 
 #ifdef STANDALONE_SOLVER
@@ -322,22 +334,24 @@ int c2n(int c, int order) noexcept {
     return -1;
 }
 
-std::string format_state_text(const State &st) {
+} // namespace
+
+std::string State::format_state_text() const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>((st.order * 2) * (st.order * 2 - 1)));
+    ret.reserve(static_cast<std::size_t>((order * 2) * (order * 2 - 1)));
 
-    for (int y = 0; y < st.order; ++y) {
-        for (int x = 0; x < st.order; ++x) {
-            digit n = st.nums(x, y);
-            ret.push_back(n > 0 ? n2c(n, st.order) : '.');
+    for (int y = 0; y < order; ++y) {
+        for (int x = 0; x < order; ++x) {
+            digit n = nums(x, y);
+            ret.push_back(n > 0 ? n2c(n, order) : '.');
 
-            if (x < st.order - 1) {
-                if (st.mode == MODE_ADJACENT) {
-                    ret.push_back((st.flags(x, y) & F_ADJ_RIGHT) ? '|' : ' ');
+            if (x < order - 1) {
+                if (mode == MODE_ADJACENT) {
+                    ret.push_back((flags(x, y) & F_ADJ_RIGHT) ? '|' : ' ');
                 } else {
-                    if (st.flags(x, y) & F_ADJ_RIGHT)
+                    if (flags(x, y) & F_ADJ_RIGHT)
                         ret.push_back('>');
-                    else if (st.flags(x + 1, y) & F_ADJ_LEFT)
+                    else if (flags(x + 1, y) & F_ADJ_LEFT)
                         ret.push_back('<');
                     else
                         ret.push_back(' ');
@@ -346,20 +360,20 @@ std::string format_state_text(const State &st) {
         }
         ret.push_back('\n');
 
-        if (y < st.order - 1) {
-            for (int x = 0; x < st.order; ++x) {
-                if (st.mode == MODE_ADJACENT) {
-                    ret.push_back((st.flags(x, y) & F_ADJ_DOWN) ? '-' : ' ');
+        if (y < order - 1) {
+            for (int x = 0; x < order; ++x) {
+                if (mode == MODE_ADJACENT) {
+                    ret.push_back((flags(x, y) & F_ADJ_DOWN) ? '-' : ' ');
                 } else {
-                    if (st.flags(x, y) & F_ADJ_DOWN)
+                    if (flags(x, y) & F_ADJ_DOWN)
                         ret.push_back('v');
-                    else if (st.flags(x, y + 1) & F_ADJ_UP)
+                    else if (flags(x, y + 1) & F_ADJ_UP)
                         ret.push_back('^');
                     else
                         ret.push_back(' ');
                 }
 
-                if (x < st.order - 1)
+                if (x < order - 1)
                     ret.push_back(' ');
             }
             ret.push_back('\n');
@@ -369,23 +383,23 @@ std::string format_state_text(const State &st) {
 }
 
 #ifdef STANDALONE_SOLVER
-void game_debug(const State &st) {
-    std::string dbg = format_state_text(st);
+void State::game_debug() const {
+    std::string dbg = format_state_text();
     std::fputs(dbg.c_str(), stdout);
 }
 #endif
 
-SolverCtx *new_ctx(State *state) {
+SolverCtx *State::new_ctx() {
     auto *ctx = new SolverCtx();
-    ctx->state = state;
+    ctx->state = this;
 
-    if (state->mode == MODE_ADJACENT)
+    if (mode == MODE_ADJACENT)
         return ctx;
 
-    int o = state->order;
+    int o = order;
     for (int x = 0; x < o; ++x) {
         for (int y = 0; y < o; ++y) {
-            unsigned int f = state->flags(x, y);
+            unsigned int f = flags(x, y);
             for (int i = 0; i < 4; ++i) {
                 if (f & kAdjThan[i].f)
                     ctx->links.push_back({1, x, y, x + kAdjThan[i].dx, y + kAdjThan[i].dy});
@@ -395,21 +409,23 @@ SolverCtx *new_ctx(State *state) {
     return ctx;
 }
 
+namespace {
+
 void *clone_ctx(void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
-    return new_ctx(ctx->state);
+    return ctx->state->new_ctx();
 }
 
 void free_ctx(void *vctx) {
     delete static_cast<SolverCtx *>(vctx);
 }
 
-void solver_nminmax(struct latin_solver *solver, int x, int y,
+void solver_nminmax(LatinSolver *solver, int x, int y,
                     int *min_r, int *max_r, unsigned char **ns_r) {
     int o = solver->o, min = o, max = 0;
     assert(x >= 0 && y >= 0 && x < o && y < o);
 
-    unsigned char *ns = solver->cube + cubepos(x, y, 1);
+    unsigned char *ns = solver->cube.data() + cubepos(x, y, 1);
 
     if (grid(x, y) > 0) {
         min = max = grid(x, y) - 1;
@@ -426,7 +442,7 @@ void solver_nminmax(struct latin_solver *solver, int x, int y,
     if (ns_r) *ns_r = ns;
 }
 
-int solver_links(struct latin_solver *solver, void *vctx) {
+int solver_links(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int nchanged = 0;
 
@@ -470,7 +486,7 @@ int solver_links(struct latin_solver *solver, void *vctx) {
     return nchanged;
 }
 
-int solver_adjacent(struct latin_solver *solver, void *vctx) {
+int solver_adjacent(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int nchanged = 0, o = solver->o;
 
@@ -509,7 +525,7 @@ int solver_adjacent(struct latin_solver *solver, void *vctx) {
     return nchanged;
 }
 
-int solver_adjacent_set(struct latin_solver *solver, void *vctx) {
+int solver_adjacent_set(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int o = solver->o, nchanged = 0;
     std::vector<int> scratch(static_cast<std::size_t>(o));
@@ -558,14 +574,14 @@ int solver_adjacent_set(struct latin_solver *solver, void *vctx) {
     return nchanged;
 }
 
-int solver_easy(struct latin_solver *solver, void *vctx) {
+int solver_easy(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     if (ctx->state->mode == MODE_ADJACENT)
         return solver_adjacent(solver, vctx);
     return solver_links(solver, vctx);
 }
 
-int solver_set(struct latin_solver *solver, void *vctx) {
+int solver_set(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     if (ctx->state->mode == MODE_ADJACENT)
         return solver_adjacent_set(solver, vctx);
@@ -580,7 +596,7 @@ constexpr usersolver_t kUnequalSolvers[DIFFCOUNT] = {
     nullptr,
 };
 
-bool unequal_valid(struct latin_solver *solver, void *vctx) {
+bool unequal_valid(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     if (ctx->state->mode == MODE_ADJACENT) {
         int o = solver->o;
@@ -638,26 +654,26 @@ bool unequal_valid(struct latin_solver *solver, void *vctx) {
     return true;
 }
 
-int solver_state(State &state, int maxdiff) {
-    SolverCtx *ctx = new_ctx(&state);
-    struct latin_solver solver{};
+} // namespace
+
+int State::solver_state(int maxdiff) {
+    SolverCtx *ctx = new_ctx();
+    LatinSolver solver;
     int diff;
 
-    if (latin_solver_alloc(&solver, state.nums.data(), state.order)) {
-        diff = latin_solver_main(&solver, maxdiff,
-                                 DIFF_LATIN, DIFF_SET, DIFF_EXTREME,
-                                 DIFF_EXTREME, DIFF_RECURSIVE,
-                                 kUnequalSolvers, unequal_valid, ctx,
-                                 clone_ctx, free_ctx);
+    if (solver.init(nums.data(), order)) {
+        diff = solver.solve(maxdiff,
+                            DIFF_LATIN, DIFF_SET, DIFF_EXTREME,
+                            DIFF_EXTREME, DIFF_RECURSIVE,
+                            kUnequalSolvers, unequal_valid, ctx,
+                            clone_ctx, free_ctx);
     } else {
         diff = DIFF_IMPOSSIBLE;
     }
 
-    std::memcpy(state.hints.data(), solver.cube,
-                static_cast<std::size_t>(state.order * state.order * state.order));
+    std::copy_n(solver.cube.data(), order * order * order, hints.data());
 
     free_ctx(ctx);
-    latin_solver_free(&solver);
 
     if (diff == DIFF_IMPOSSIBLE) return -1;
     if (diff == DIFF_UNFINISHED) return 0;
@@ -665,19 +681,21 @@ int solver_state(State &state, int maxdiff) {
     return 1;
 }
 
-std::unique_ptr<State> solver_hint(const State &state, int *diff_r,
-                                   int mindiff, int maxdiff) {
-    auto ret = std::make_unique<State>(state);
+std::unique_ptr<State> State::solver_hint(int *diff_r,
+                                          int mindiff, int maxdiff) const {
+    auto ret = std::make_unique<State>(*this);
     int diff = mindiff, r = 0;
 
     for (; diff <= maxdiff; ++diff) {
-        r = solver_state(*ret, diff);
+        r = ret->solver_state(diff);
         if (r != 0) break;
     }
 
     if (diff_r) *diff_r = (r > 0) ? diff : -1;
     return ret;
 }
+
+namespace {
 
 std::string latin_desc(const digit *sq, int order) {
     int o2 = order * order;
@@ -689,68 +707,70 @@ std::string latin_desc(const digit *sq, int order) {
     return soln;
 }
 
-bool gg_place_clue(State &state, int ccode, const digit *latin, bool checkonly) {
-    int loc = ccode / 5, which = ccode % 5;
-    int x = loc % state.order, y = loc / state.order;
+} // namespace
 
-    assert(loc < state.order * state.order);
+bool State::gg_place_clue(int ccode, const digit *latin, bool checkonly) {
+    int loc = ccode / 5, which = ccode % 5;
+    int x = loc % order, y = loc / order;
+
+    assert(loc < order * order);
 
     if (which == 4) {
-        if (state.nums[loc] != 0) {
+        if (nums[loc] != 0) {
 #ifdef STANDALONE_SOLVER
-            if (state.nums[loc] != latin[loc]) {
+            if (nums[loc] != latin[loc]) {
                 std::printf("inconsistency for (%d,%d): state %d latin %d\n",
-                            x + 1, y + 1, state.nums[loc], latin[loc]);
+                            x + 1, y + 1, nums[loc], latin[loc]);
             }
 #endif
-            assert(state.nums[loc] == latin[loc]);
+            assert(nums[loc] == latin[loc]);
             return false;
         }
         if (!checkonly)
-            state.nums[loc] = latin[loc];
+            nums[loc] = latin[loc];
     } else {
-        if (state.mode == MODE_ADJACENT)
+        if (mode == MODE_ADJACENT)
             return false;
-        if (state.flags[loc] & kAdjThan[which].f)
+        if (flags[loc] & kAdjThan[which].f)
             return false;
 
         int lx = x + kAdjThan[which].dx;
         int ly = y + kAdjThan[which].dy;
-        if (lx < 0 || ly < 0 || lx >= state.order || ly >= state.order)
+        if (lx < 0 || ly < 0 || lx >= order || ly >= order)
             return false;
 
-        int lloc = loc + kAdjThan[which].dx + kAdjThan[which].dy * state.order;
+        int lloc = loc + kAdjThan[which].dx + kAdjThan[which].dy * order;
         if (latin[loc] <= latin[lloc])
             return false;
 
         if (!checkonly)
-            state.flags[loc] |= kAdjThan[which].f;
+            flags[loc] |= kAdjThan[which].f;
     }
     return true;
 }
 
-bool gg_remove_clue(State &state, int ccode, bool checkonly) {
+bool State::gg_remove_clue(int ccode, bool checkonly) {
     int loc = ccode / 5, which = ccode % 5;
 #ifdef STANDALONE_SOLVER
-    int x = loc % state.order, y = loc / state.order;
+    int x = loc % order, y = loc / order;
 #endif
 
-    assert(loc < state.order * state.order);
+    assert(loc < order * order);
 
     if (which == 4) {
-        if (state.nums[loc] == 0) return false;
+        if (nums[loc] == 0) return false;
         if (!checkonly) {
 #ifdef STANDALONE_SOLVER
             if (solver_show_working)
                 std::printf("gg_remove_clue: removing %d at (%d,%d)",
-                            state.nums[loc], x + 1, y + 1);
+                            nums[loc], x + 1, y + 1);
 #endif
-            state.nums[loc] = 0;
+            nums[loc] = 0;
         }
     } else {
-        if (state.mode == MODE_ADJACENT)
+        if (mode == MODE_ADJACENT)
             return false;
-        if (!(state.flags[loc] & kAdjThan[which].f))
+        if (!(flags[loc] & kAdjThan[which].f))
             return false;
         if (!checkonly) {
 #ifdef STANDALONE_SOLVER
@@ -758,33 +778,33 @@ bool gg_remove_clue(State &state, int ccode, bool checkonly) {
                 std::printf("gg_remove_clue: removing %c at (%d,%d)",
                             kAdjThan[which].c, x + 1, y + 1);
 #endif
-            state.flags[loc] &= ~kAdjThan[which].f;
+            flags[loc] &= ~kAdjThan[which].f;
         }
     }
     return true;
 }
 
-int gg_best_clue(State &state, const std::vector<int> &scratch, const digit *latin) {
-    int ls = state.order * state.order * 5;
+int State::gg_best_clue(const std::vector<int> &scratch, const digit *latin) {
+    int ls = order * order * 5;
     int maxposs = 0, minclues = 5, best = -1;
 
 #ifdef STANDALONE_SOLVER
     if (solver_show_working) {
-        game_debug(state);
-        latin_solver_debug(state.hints.data(), state.order);
+        game_debug();
+        LatinSolver::debug_cube(hints.data(), order);
     }
 #endif
 
     for (int i = ls; i-- > 0;) {
-        if (!gg_place_clue(state, scratch[i], latin, true)) continue;
+        if (!gg_place_clue(scratch[i], latin, true)) continue;
 
         int loc = scratch[i] / 5;
         int nposs = 0, nclues = 0;
-        for (int j = 0; j < state.order; ++j)
-            if (state.hints[static_cast<std::size_t>(loc * state.order + j)])
+        for (int j = 0; j < order; ++j)
+            if (hints[static_cast<std::size_t>(loc * order + j)])
                 ++nposs;
         for (int j = 0; j < 4; ++j)
-            if (state.flags[loc] & kAdjThan[j].f)
+            if (flags[loc] & kAdjThan[j].f)
                 ++nclues;
 
         if (nposs > maxposs || (nposs == maxposs && nclues < minclues)) {
@@ -793,7 +813,7 @@ int gg_best_clue(State &state, const std::vector<int> &scratch, const digit *lat
             minclues = nclues;
 #ifdef STANDALONE_SOLVER
             if (solver_show_working) {
-                int x = loc % state.order, y = loc / state.order;
+                int x = loc % order, y = loc / order;
                 std::printf("gg_best_clue: b%d (%d,%d) new best [%d poss, %d clues].\n",
                             best, x + 1, y + 1, nposs, nclues);
             }
@@ -804,31 +824,31 @@ int gg_best_clue(State &state, const std::vector<int> &scratch, const digit *lat
     return best;
 }
 
-int game_assemble(State &st, const std::vector<int> &scratch, const digit *latin,
-                  int difficulty) {
-    auto copy = std::make_unique<State>(st);
+int State::game_assemble(const std::vector<int> &scratch, const digit *latin,
+                         int difficulty) {
+    auto copy = std::make_unique<State>(*this);
 
     if (difficulty >= DIFF_RECURSIVE)
         difficulty = DIFF_RECURSIVE - 1;
 
 #ifdef STANDALONE_SOLVER
     if (solver_show_working) {
-        game_debug(st);
-        latin_solver_debug(st.hints.data(), st.order);
+        game_debug();
+        LatinSolver::debug_cube(hints.data(), order);
     }
 #endif
 
     while (true) {
         ++gg_solved;
-        if (solver_state(*copy, difficulty) == 1) break;
+        if (copy->solver_state(difficulty) == 1) break;
 
-        int best = gg_best_clue(*copy, scratch, latin);
-        gg_place_clue(st, scratch[best], latin, false);
-        gg_place_clue(*copy, scratch[best], latin, false);
+        int best = copy->gg_best_clue(scratch, latin);
+        gg_place_clue(scratch[best], latin, false);
+        copy->gg_place_clue(scratch[best], latin, false);
     }
 #ifdef STANDALONE_SOLVER
     if (solver_show_working) {
-        std::string dbg = format_state_text(st);
+        std::string dbg = format_state_text();
         std::printf("game_assemble: done, %d solver iterations:\n%s\n",
                     gg_solved, dbg.c_str());
     }
@@ -836,19 +856,19 @@ int game_assemble(State &st, const std::vector<int> &scratch, const digit *latin
     return 0;
 }
 
-void game_strip(State &st, const std::vector<int> &scratch, const digit *latin,
-                int difficulty) {
-    int o = st.order, o2 = o * o, lscratch = o2 * 5;
-    auto copy = blank_game(st.order, st.mode);
+void State::game_strip(const std::vector<int> &scratch, const digit *latin,
+                       int difficulty) {
+    int o = order, o2 = o * o, lscratch = o2 * 5;
+    auto copy = blank_game(order, mode);
 
     for (int i = 0; i < lscratch; ++i) {
-        if (!gg_remove_clue(st, scratch[i], false)) continue;
+        if (!gg_remove_clue(scratch[i], false)) continue;
 
-        copy->nums = st.nums;
-        copy->flags = st.flags;
+        copy->nums = nums;
+        copy->flags = flags;
         ++gg_solved;
-        if (solver_state(*copy, difficulty) != 1) {
-            bool ret = gg_place_clue(st, scratch[i], latin, false);
+        if (copy->solver_state(difficulty) != 1) {
+            bool ret = gg_place_clue(scratch[i], latin, false);
             assert(ret);
             (void)ret;
         } else {
@@ -860,21 +880,23 @@ void game_strip(State &st, const std::vector<int> &scratch, const digit *latin,
     }
 }
 
-void add_adjacent_flags(State &state, const digit *latin) {
-    int o = state.order;
+void State::add_adjacent_flags(const digit *latin) {
+    int o = order;
     for (int y = 0; y < o; ++y) {
         for (int x = 0; x < o; ++x) {
             if (x < o - 1 && std::abs(latin[y * o + x] - latin[y * o + x + 1]) == 1) {
-                state.flags(x, y) |= F_ADJ_RIGHT;
-                state.flags(x + 1, y) |= F_ADJ_LEFT;
+                flags(x, y) |= F_ADJ_RIGHT;
+                flags(x + 1, y) |= F_ADJ_LEFT;
             }
             if (y < o - 1 && std::abs(latin[y * o + x] - latin[(y + 1) * o + x]) == 1) {
-                state.flags(x, y) |= F_ADJ_DOWN;
-                state.flags(x, y + 1) |= F_ADJ_UP;
+                flags(x, y) |= F_ADJ_DOWN;
+                flags(x, y + 1) |= F_ADJ_UP;
             }
         }
     }
 }
+
+namespace {
 
 std::unique_ptr<State> load_game(const Params &params, std::string_view desc,
                                  const char **why_r) {
@@ -1239,7 +1261,7 @@ public:
         for (int i = 0; i < lscratch; ++i)
             scratch[i] = (i % o2) * 5 + 4 - (i / o2);
 
-        std::unique_ptr<digit, SfreeDeleter> sq;
+        std::vector<digit> sq;
 
         while (true) {
 #ifdef STANDALONE_SOLVER
@@ -1247,8 +1269,8 @@ public:
                 std::printf("new_game_desc: generating %s puzzle, ntries so far %d\n",
                             kDiffNames[params.diff], ntries);
 #endif
-            sq.reset(latin_generate(params.order, rs.raw()));
-            latin_debug(sq.get(), params.order);
+            sq = latin_generate_vec(params.order, rs.raw());
+            latin_debug(sq.data(), params.order);
 
             rs.shuffle(std::span<int>(scratch.data(), static_cast<std::size_t>(lscratch / 5)));
             rs.shuffle(std::span<int>(scratch.data() + lscratch / 5,
@@ -1258,16 +1280,16 @@ public:
             state->flags.fill(0);
 
             if (state->mode == MODE_ADJACENT)
-                add_adjacent_flags(*state, sq.get());
+                state->add_adjacent_flags(sq.data());
 
             gg_solved = 0;
-            if (game_assemble(*state, scratch, sq.get(), params.diff) < 0)
+            if (state->game_assemble(scratch, sq.data(), params.diff) < 0)
                 continue;
-            game_strip(*state, scratch, sq.get(), params.diff);
+            state->game_strip(scratch, sq.data(), params.diff);
 
             if (params.diff > 0) {
                 auto copy = std::make_unique<State>(*state);
-                int nsol = solver_state(*copy, params.diff - 1);
+                int nsol = copy->solver_state(params.diff - 1);
                 if (nsol > 0) {
 #ifdef STANDALONE_SOLVER
                     if (solver_show_working)
@@ -1307,7 +1329,7 @@ public:
                 ret.push_back(',');
             }
         }
-        aux = latin_desc(sq.get(), params.order);
+        aux = latin_desc(sq.data(), params.order);
         return ret;
     }
 
@@ -1339,14 +1361,14 @@ public:
             if (!(solved->flags[r] & F_IMMUTABLE))
                 solved->nums[r] = 0;
         }
-        int r = solver_state(*solved, DIFFCOUNT - 1);
+        int r = solved->solver_state(DIFFCOUNT - 1);
         if (r > 0)
             return latin_desc(solved->nums.data(), solved->order);
         return std::nullopt;
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::vector<KeyLabel> request_keys(const GameParams &gp) const override {
@@ -1588,7 +1610,7 @@ public:
             std::fill(ret->hints.begin(), ret->hints.end(), static_cast<unsigned char>(1));
             return ret;
         } else if (move[0] == 'H') {
-            auto ret = solver_hint(st, nullptr, DIFF_EASY, DIFF_EASY);
+            auto ret = st.solver_hint(nullptr, DIFF_EASY, DIFF_EASY);
             check_complete(ret->nums.data(), *ret, true);
             return ret;
         } else if (move[0] == 'F' &&
@@ -1738,14 +1760,14 @@ public:
 
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         int o = st.order;
 
         DrawState ds;
         ds.tilesize = tilesize;
         ds.order = o;
 
-        print_line_width(dr.raw(), 2 * tilesize / 40);
+        dr.print_line_width( 2 * tilesize / 40);
 
         for (int y = 0; y < o; ++y) {
             for (int x = 0; x < o; ++x) {
@@ -1796,15 +1818,15 @@ int solve_puzzle(const puzzles::unequal_game::UnequalGame &game,
     using namespace puzzles::unequal_game;
     auto gs = game.new_game(nullptr, p, desc);
     auto &st = static_cast<State &>(*gs);
-    SolverCtx *ctx = new_ctx(&st);
-    struct latin_solver solver{};
+    SolverCtx *ctx = st.new_ctx();
+    puzzles::LatinSolver solver;
     int diff;
 
     solver_show_working = debug;
-    game_debug(st);
+    st.game_debug();
 
-    if (latin_solver_alloc(&solver, st.nums.data(), st.order)) {
-        diff = latin_solver_main(&solver, DIFF_RECURSIVE,
+    if (solver.init(st.nums.data(), st.order)) {
+        diff = solver.solve(DIFF_RECURSIVE,
                                  DIFF_LATIN, DIFF_SET, DIFF_EXTREME,
                                  DIFF_EXTREME, DIFF_RECURSIVE,
                                  kUnequalSolvers, unequal_valid, ctx,
@@ -1814,11 +1836,10 @@ int solve_puzzle(const puzzles::unequal_game::UnequalGame &game,
     }
 
     free_ctx(ctx);
-    latin_solver_free(&solver);
 
     if (debug) pdiff(diff);
 
-    game_debug(st);
+    st.game_debug();
     return diff;
 }
 
@@ -1862,7 +1883,7 @@ void soak_puzzles(const puzzles::unequal_game::UnequalGame &game,
         std::optional<std::string> aux;
         std::string desc = game.new_desc(p, rs, aux, false);
         auto gs = game.new_game(nullptr, p, desc);
-        solver_state(static_cast<State &>(*gs), DIFF_RECURSIVE);
+        static_cast<State &>(*gs).solver_state(DIFF_RECURSIVE);
 
         ++n;
         if (realdiff != p.diff) ++neasy;
@@ -1898,9 +1919,9 @@ int main(int argc, const char *argv[]) {
 
     while (--argc > 0) {
         const char *p = *++argv;
-        if (std::strcmp(p, "--soak") == 0) {
+        if (std::string_view(p) == "--soak") {
             do_soak = 1;
-        } else if (std::strcmp(p, "--seed") == 0) {
+        } else if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
@@ -1912,10 +1933,8 @@ int main(int argc, const char *argv[]) {
         }
     }
 
-    std::unique_ptr<random_state, decltype(&random_free)> rs_owner(
-        random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t)),
-        &random_free);
-    puzzles::Random rs(rs_owner.get());
+    puzzles::RandomState rs_owner(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::Random rs(rs_owner);
 
     if (do_soak == 1) {
         if (argc != 1) usage_exit("only one argument for --soak");

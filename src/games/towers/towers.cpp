@@ -4,7 +4,7 @@
 
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 
 #undef cubepos
 #undef cube
@@ -180,12 +180,12 @@ struct SolverCtx {
     std::vector<int> dscratch;
 };
 
-int solver_easy(struct latin_solver *solver, void *vctx) {
+int solver_easy(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int w = ctx->w;
     int ret = 0;
 #ifdef STANDALONE_SOLVER
-    char prefix[256];
+    std::string prefix;
 #endif
 
     if (!ctx->started) {
@@ -209,7 +209,7 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
                                     w, pos % w + 1, pos / w + 1);
                     }
 #endif
-                    latin_solver_place(solver, pos % w, pos / w, w);
+                    solver->place(pos % w, pos / w, w);
                     ret = 1;
                 } else {
                     ret = -1;
@@ -243,10 +243,11 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
         if (clue == n + 1 && furthest > 1) {
 #ifdef STANDALONE_SOLVER
             if (solver_show_working)
-                std::snprintf(prefix, sizeof(prefix), "%*sclue %s %d is nearly filled:\n",
-                              solver_recurse_depth * 4, "", kCluePosNames[c / w], c % w + 1);
+                prefix = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                         "clue " + kCluePosNames[c / w] + " " + std::to_string(c % w + 1) +
+                         " is nearly filled:\n";
             else
-                prefix[0] = '\0';
+                prefix.clear();
 #endif
             int j = furthest - 1;
             for (int i = 1; i <= w && j > 0; ++i) {
@@ -257,9 +258,9 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
 #ifdef STANDALONE_SOLVER
                     if (solver_show_working) {
                         std::printf("%s%*s  ruling out %d at (%d,%d)\n",
-                                    prefix, solver_recurse_depth * 4, "",
+                                    prefix.c_str(), solver_recurse_depth * 4, "",
                                     i, start % w + 1, start / w + 1);
-                        prefix[0] = '\0';
+                        prefix.clear();
                     }
 #endif
                     solver->cube[cstart * w + i - 1] = 0;
@@ -271,10 +272,11 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
 
 #ifdef STANDALONE_SOLVER
         if (solver_show_working)
-            std::snprintf(prefix, sizeof(prefix), "%*slower bounds for clue %s %d:\n",
-                          solver_recurse_depth * 4, "", kCluePosNames[c / w], c % w + 1);
+            prefix = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                     "lower bounds for clue " + kCluePosNames[c / w] + " " +
+                     std::to_string(c % w + 1) + ":\n";
         else
-            prefix[0] = '\0';
+            prefix.clear();
 #endif
         int i = 0;
         for (int nv = w; nv > 0; --nv) {
@@ -291,9 +293,9 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
                     if (solver_show_working) {
                         int pos = start + j * step;
                         std::printf("%s%*s  ruling out %d at (%d,%d)\n",
-                                    prefix, solver_recurse_depth * 4, "",
+                                    prefix.c_str(), solver_recurse_depth * 4, "",
                                     nv, pos % w + 1, pos / w + 1);
-                        prefix[0] = '\0';
+                        prefix.clear();
                     }
 #endif
                     solver->cube[(cstart + j * cstep) * w + nv - 1] = 0;
@@ -307,11 +309,11 @@ int solver_easy(struct latin_solver *solver, void *vctx) {
     return ret;
 }
 
-int solver_hard(struct latin_solver *solver, void *vctx) {
+int solver_hard(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int w = ctx->w;
 #ifdef STANDALONE_SOLVER
-    char prefix[256];
+    std::string prefix;
 #endif
 
     for (int c = 0; c < 4 * w; ++c) {
@@ -376,10 +378,11 @@ int solver_hard(struct latin_solver *solver, void *vctx) {
 
 #ifdef STANDALONE_SOLVER
         if (solver_show_working)
-            std::snprintf(prefix, sizeof(prefix), "%*sexhaustive analysis of clue %s %d:\n",
-                          solver_recurse_depth * 4, "", kCluePosNames[c / w], c % w + 1);
+            prefix = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                     "exhaustive analysis of clue " + kCluePosNames[c / w] + " " +
+                     std::to_string(c % w + 1) + ":\n";
         else
-            prefix[0] = '\0';
+            prefix.clear();
 #endif
         int ret = 0;
         for (int k = 0; k < w; ++k) {
@@ -389,9 +392,9 @@ int solver_hard(struct latin_solver *solver, void *vctx) {
 #ifdef STANDALONE_SOLVER
                     if (solver_show_working) {
                         std::printf("%s%*s  ruling out %d at (%d,%d)\n",
-                                    prefix, solver_recurse_depth * 4, "",
+                                    prefix.c_str(), solver_recurse_depth * 4, "",
                                     j, pos / w + 1, pos % w + 1);
-                        prefix[0] = '\0';
+                        prefix.clear();
                     }
 #endif
                     solver->cube[pos * w + j - 1] = 0;
@@ -409,7 +412,7 @@ constexpr usersolver_t kTowersSolvers[DIFFCOUNT] = {
     solver_easy, solver_hard, nullptr, nullptr
 };
 
-bool towers_valid(struct latin_solver *solver, void *vctx) {
+bool towers_valid(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int w = ctx->w;
     for (int c = 0; c < 4 * w; ++c) {
@@ -445,7 +448,7 @@ int run_solver(int w, const int *clues, digit *soln, int maxdiff) {
     ctx.iscratch.assign(static_cast<std::size_t>(w), 0L);
     ctx.dscratch.assign(static_cast<std::size_t>(w + 1), 0);
 
-    return latin_solver(soln, w, maxdiff,
+    return LatinSolver::solve_grid(soln, w, maxdiff,
                         DIFF_EASY, DIFF_HARD, DIFF_EXTREME,
                         DIFF_EXTREME, DIFF_UNREASONABLE,
                         kTowersSolvers, towers_valid, &ctx, nullptr, nullptr);
@@ -666,10 +669,6 @@ void draw_tile(Drawing dr, const DrawState &ds, const UI &ui,
     }
 }
 
-struct CDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
-};
-
 } // namespace
 
 class TowersGame final : public Game {
@@ -770,10 +769,7 @@ public:
         std::vector<int> order(static_cast<std::size_t>(std::max(4 * w, a)));
 
         while (true) {
-            {
-                std::unique_ptr<digit, CDeleter> raw(latin_generate(w, rs.raw()));
-                std::memcpy(grid.data(), raw.get(), static_cast<std::size_t>(a));
-            }
+            grid = latin_generate_vec(w, rs.raw());
 
             for (int i = 0; i < 4 * w; ++i) {
                 int start = 0, step = 0;
@@ -1434,19 +1430,19 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
         int w = st.par.w;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         int border = DrawState::border_for(tilesize);
 
-        print_line_width(dr.raw(), 3 * tilesize / 40);
+        dr.print_line_width( 3 * tilesize / 40);
         dr.rect_outline(border, border, w * tilesize, w * tilesize, ink);
 
         for (int x = 1; x < w; ++x) {
-            print_line_width(dr.raw(), tilesize / 40);
+            dr.print_line_width( tilesize / 40);
             dr.line(border + x * tilesize, border,
                     border + x * tilesize, border + w * tilesize, ink);
         }
         for (int y = 1; y < w; ++y) {
-            print_line_width(dr.raw(), tilesize / 40);
+            dr.print_line_width( tilesize / 40);
             dr.line(border, border + y * tilesize,
                     border + w * tilesize, border + y * tilesize, ink);
         }
@@ -1493,9 +1489,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             really_show_working = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

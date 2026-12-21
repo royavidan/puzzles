@@ -4,9 +4,10 @@
 
 #include "puzzles/dsf.hpp"
 #include "puzzles/game.hpp"
+#include "puzzles/grid.hpp"
 #include "puzzles/grid2d.hpp"
+#include "puzzles/tdq.hpp"
 
-#include "grid.h"
 #include "loopgen.h"
 
 #include <algorithm>
@@ -125,6 +126,8 @@ struct SharedState {
     Grid2D<char> clues;
 };
 
+struct UI;
+
 struct State : Cloneable<State, GameState> {
     std::shared_ptr<const SharedState> shared;
     Grid2D<char> lines;
@@ -142,6 +145,17 @@ struct State : Cloneable<State, GameState> {
         errors.fill(kBlank);
         marks.fill(kBlank);
     }
+
+    bool dsf_update_completion(int ax, int ay, int dir, DisjointSet &dsf) const;
+    bool check_completion(bool mark);
+    std::string solve_for_diff(const Grid2D<char> &old_lines,
+                               const Grid2D<char> &new_lines) const;
+    void interpret_ui_drag(const UI &ui,
+                           bool &clearing, int i, int &sx, int &sy,
+                           int &dx, int &dy, int &dir,
+                           int &oldstate, int &newstate) const;
+    void update_ui_drag(UI &ui, int gx, int gy) const;
+    MoveResult mark_in_direction(int x, int y, int dir, bool primary) const;
 };
 
 struct UI : GameUI {
@@ -210,20 +224,6 @@ constexpr int count_bits(int l) noexcept {
 constexpr int key_direction(int btn) noexcept {
     return (btn == CURSOR_DOWN) ? D : (btn == CURSOR_UP) ? U : (btn == CURSOR_LEFT) ? L : R;
 }
-
-struct TdqDeleter {
-    void operator()(tdq *q) const noexcept {
-        if (q) tdq_free(q);
-    }
-};
-using TdqPtr = std::unique_ptr<tdq, TdqDeleter>;
-
-struct GridDeleter {
-    void operator()(grid *g) const noexcept {
-        if (g) grid_free(g);
-    }
-};
-using GridPtr = std::unique_ptr<grid, GridDeleter>;
 
 /* ----------------------------------------------------------------------
  * Solver.
@@ -618,16 +618,16 @@ struct LoopgenBiasCtx {
     struct Boundary {
         int colour = FACE_WHITE;
         std::vector<bool> edges;
-        TdqPtr edges_todo;
+        std::optional<TodoQueue> edges_todo;
         std::vector<char> vertextypes;
         std::vector<int> neighbour[2];
-        TdqPtr vertextypes_todo;
+        std::optional<TodoQueue> vertextypes_todo;
         std::vector<char> blackclues;
-        TdqPtr blackclues_todo;
+        std::optional<TodoQueue> blackclues_todo;
     };
     std::array<Boundary, 2> boundaries;
     std::vector<char> faces;
-    TdqPtr faces_todo;
+    std::optional<TodoQueue> faces_todo;
     int score = 0;
     grid *g = nullptr;
 };
@@ -636,9 +636,9 @@ int pearl_loopgen_bias(void *vctx, char *board, int face) {
     auto *ctx = static_cast<LoopgenBiasCtx *>(vctx);
     grid *g = ctx->g;
 
-    tdq_add(ctx->faces_todo.get(), face);
+    ctx->faces_todo->add(face);
     int j = 0;
-    while ((j = tdq_remove(ctx->faces_todo.get())) >= 0) {
+    while ((j = ctx->faces_todo->remove()) >= 0) {
         int oldface = ctx->faces[j];
         int newface = board[j];
         ctx->faces[j] = static_cast<char>(newface);
@@ -647,14 +647,14 @@ int pearl_loopgen_bias(void *vctx, char *board, int face) {
             if (oldface == c || newface == c) {
                 grid_face *f = g->faces[face];
                 for (int k = 0; k < f->order; ++k)
-                    tdq_add(b.edges_todo.get(), f->edges[k]->index);
+                    b.edges_todo->add(f->edges[k]->index);
             }
         }
     }
 
     for (auto &b : ctx->boundaries) {
         int c = b.colour;
-        while ((j = tdq_remove(b.edges_todo.get())) >= 0) {
+        while ((j = b.edges_todo->remove()) >= 0) {
             grid_edge *e = g->edges[j];
             int fc1 = e->face1 ? board[e->face1->index] : FACE_BLACK;
             int fc2 = e->face2 ? board[e->face2->index] : FACE_BLACK;
@@ -662,12 +662,12 @@ int pearl_loopgen_bias(void *vctx, char *board, int face) {
             bool newedge = (fc1 == c) ^ (fc2 == c);
             if (oldedge != newedge) {
                 b.edges[j] = newedge;
-                tdq_add(b.vertextypes_todo.get(), e->dot1->index);
-                tdq_add(b.vertextypes_todo.get(), e->dot2->index);
+                b.vertextypes_todo->add(e->dot1->index);
+                b.vertextypes_todo->add(e->dot2->index);
             }
         }
 
-        while ((j = tdq_remove(b.vertextypes_todo.get())) >= 0) {
+        while ((j = b.vertextypes_todo->remove()) >= 0) {
             grid_dot *d = g->dots[j];
             int neighbours[2] = {0, 0};
             int type = 0, n = 0;
@@ -685,21 +685,21 @@ int pearl_loopgen_bias(void *vctx, char *board, int face) {
 
             if (type != b.vertextypes[j]) {
                 if (b.vertextypes[j]) {
-                    tdq_add(b.blackclues_todo.get(), b.neighbour[0][j]);
-                    tdq_add(b.blackclues_todo.get(), b.neighbour[1][j]);
+                    b.blackclues_todo->add(b.neighbour[0][j]);
+                    b.blackclues_todo->add(b.neighbour[1][j]);
                 }
-                tdq_add(b.blackclues_todo.get(), j);
+                b.blackclues_todo->add(j);
                 b.vertextypes[j] = static_cast<char>(type);
                 if (b.vertextypes[j]) {
                     b.neighbour[0][j] = neighbours[0];
                     b.neighbour[1][j] = neighbours[1];
-                    tdq_add(b.blackclues_todo.get(), b.neighbour[0][j]);
-                    tdq_add(b.blackclues_todo.get(), b.neighbour[1][j]);
+                    b.blackclues_todo->add(b.neighbour[0][j]);
+                    b.blackclues_todo->add(b.neighbour[1][j]);
                 }
             }
         }
 
-        while ((j = tdq_remove(b.blackclues_todo.get())) >= 0) {
+        while ((j = b.blackclues_todo->remove()) >= 0) {
             ctx->score -= b.blackclues[j];
             b.blackclues[j] = ((b.vertextypes[j] & 0x10) &&
                                !((b.vertextypes[b.neighbour[0][j]] |
@@ -715,26 +715,26 @@ int pearl_loopgen_bias(void *vctx, char *board, int face) {
 void pearl_loopgen(int w, int h, char *lines, Random rs, grid *g) {
     std::vector<char> board(static_cast<std::size_t>(g->num_faces));
     int s = g->tilesize;
-    std::memset(lines, 0, static_cast<std::size_t>(w * h));
+    std::fill_n(lines, w * h, char{0});
 
     LoopgenBiasCtx biasctx;
     biasctx.g = g;
     biasctx.faces.assign(static_cast<std::size_t>(g->num_faces), FACE_GREY);
-    biasctx.faces_todo.reset(tdq_new(g->num_faces));
-    tdq_fill(biasctx.faces_todo.get());
+    biasctx.faces_todo.emplace(g->num_faces);
+    biasctx.faces_todo->fill();
 
     for (auto &b : biasctx.boundaries) {
         b.edges.assign(static_cast<std::size_t>(g->num_edges), false);
-        b.edges_todo.reset(tdq_new(g->num_edges));
-        tdq_fill(b.edges_todo.get());
+        b.edges_todo.emplace(g->num_edges);
+        b.edges_todo->fill();
         b.vertextypes.assign(static_cast<std::size_t>(g->num_dots), 0);
         b.neighbour[0].assign(static_cast<std::size_t>(g->num_dots), 0);
         b.neighbour[1].assign(static_cast<std::size_t>(g->num_dots), 0);
-        b.vertextypes_todo.reset(tdq_new(g->num_dots));
-        tdq_fill(b.vertextypes_todo.get());
+        b.vertextypes_todo.emplace(g->num_dots);
+        b.vertextypes_todo->fill();
         b.blackclues.assign(static_cast<std::size_t>(g->num_dots), 0);
-        b.blackclues_todo.reset(tdq_new(g->num_dots));
-        tdq_fill(b.blackclues_todo.get());
+        b.blackclues_todo.emplace(g->num_dots);
+        b.blackclues_todo->fill();
     }
     biasctx.boundaries[0].colour = FACE_WHITE;
     biasctx.boundaries[1].colour = FACE_BLACK;
@@ -770,7 +770,7 @@ void pearl_loopgen(int w, int h, char *lines, Random rs, grid *g) {
 int new_clues(const Params &params, Random rs, char *clues, char *grid_out) {
     int w = params.w, h = params.h, diff = params.difficulty;
     int ngen = 0;
-    GridPtr g(grid_new(GRID_SQUARE, w - 1, h - 1, nullptr));
+    auto g = Grid::create(GRID_SQUARE, w - 1, h - 1, nullptr);
 
     if (w == 5 && h == 5 && diff > DIFF_EASY)
         diff = DIFF_EASY;
@@ -865,42 +865,44 @@ int new_clues(const Params &params, Random rs, char *clues, char *grid_out) {
     return ngen;
 }
 
+} // namespace
+
 /* ----------------------------------------------------------------------
  * Completion check & helpers.
  */
 
-bool dsf_update_completion(const State &st, int ax, int ay, int dir, DisjointSet &dsf) {
-    int w = st.shared->w;
+bool State::dsf_update_completion(int ax, int ay, int dir, DisjointSet &dsf) const {
+    int w = shared->w;
     int ac = ay * w + ax;
-    if (!(st.lines[ac] & dir)) return true;
+    if (!(lines[ac] & dir)) return true;
 
     int bx = ax + dx_of(dir), by = ay + dy_of(dir);
-    if (!st.in_grid(bx, by)) return false;
+    if (!in_grid(bx, by)) return false;
 
     int bc = by * w + bx;
-    if (!(st.lines[bc] & flip_dir(dir))) return false;
+    if (!(lines[bc] & flip_dir(dir))) return false;
 
     dsf.merge(ac, bc);
     return true;
 }
 
-bool check_completion(State &st, bool mark) {
-    int w = st.shared->w, h = st.shared->h;
+bool State::check_completion(bool mark) {
+    int w = shared->w, h = shared->h;
     bool had_error = false;
     enum { COMP_NONE, COMP_LOOP, COMP_PATH, COMP_SILLY, COMP_EMPTY };
 
-    if (mark) st.errors.fill(0);
+    if (mark) errors.fill(0);
 
     auto record_error = [&](int x, int y, int e) {
         had_error = true;
-        if (mark) st.errors(x, y) |= static_cast<char>(e);
+        if (mark) errors(x, y) |= static_cast<char>(e);
     };
 
     DisjointSet dsf(w * h);
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (!dsf_update_completion(st, x, y, R, dsf) ||
-                !dsf_update_completion(st, x, y, D, dsf))
+            if (!dsf_update_completion(x, y, R, dsf) ||
+                !dsf_update_completion(x, y, D, dsf))
                 return false;
         }
     }
@@ -912,7 +914,7 @@ bool check_completion(State &st, bool mark) {
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            int type = st.lines(x, y);
+            int type = lines(x, y);
             int degree = count_bits(type);
             int comp = dsf.canonify(y * w + x);
             if (degree > 2) {
@@ -954,23 +956,23 @@ bool check_completion(State &st, bool mark) {
             int comp = dsf.canonify(i);
             if ((component_state[comp] == COMP_PATH && -1 != largest_comp) ||
                 (component_state[comp] == COMP_LOOP && comp != largest_comp))
-                record_error(i % w, i / w, st.lines[i]);
+                record_error(i % w, i / w, lines[i]);
         }
     }
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            int type = st.lines(x, y);
-            char clue = st.shared->clues(x, y);
+            int type = lines(x, y);
+            char clue = shared->clues(x, y);
             if (clue == kCorner) {
                 if ((bLR | bUD) & (1 << type))
                     record_error(x, y, kErrorClue);
                 for (int d = 1; d <= 8; d += d) {
                     if (!(type & d)) continue;
                     int xx = x + dx_of(d), yy = y + dy_of(d);
-                    if (!st.in_grid(xx, yy)) {
+                    if (!in_grid(xx, yy)) {
                         record_error(x, y, d);
-                    } else if ((bLU | bLD | bRU | bRD) & (1 << st.lines(xx, yy))) {
+                    } else if ((bLU | bLD | bRU | bRD) & (1 << lines(xx, yy))) {
                         record_error(x, y, kErrorClue);
                     }
                 }
@@ -981,9 +983,9 @@ bool check_completion(State &st, bool mark) {
                 for (int d = 1; d <= 8; d += d) {
                     if (!(type & d)) continue;
                     int xx = x + dx_of(d), yy = y + dy_of(d);
-                    if (!st.in_grid(xx, yy)) {
+                    if (!in_grid(xx, yy)) {
                         record_error(x, y, d);
-                    } else if ((bLR | bUD) & (1 << st.lines(xx, yy))) {
+                    } else if ((bLR | bUD) & (1 << lines(xx, yy))) {
                         ++straights_touched;
                     }
                 }
@@ -996,20 +998,20 @@ bool check_completion(State &st, bool mark) {
     if (nloop == 1 && nsilly == 0 && npath == 0) {
         for (int x = 0; x < w; ++x) {
             for (int y = 0; y < h; ++y) {
-                if (st.lines(x, y) == kBlank && st.shared->clues(x, y) != kNoClue)
+                if (lines(x, y) == kBlank && shared->clues(x, y) != kNoClue)
                     record_error(x, y, kErrorClue);
             }
         }
         if (!had_error)
-            st.completed = true;
+            completed = true;
     }
 
     return true;
 }
 
-std::string solve_for_diff(const State &st, const Grid2D<char> &old_lines,
-                           const Grid2D<char> &new_lines) {
-    int w = st.shared->w, h = st.shared->h;
+std::string State::solve_for_diff(const Grid2D<char> &old_lines,
+                                  const Grid2D<char> &new_lines) const {
+    int w = shared->w, h = shared->h;
     std::string move = "S";
     for (int i = 0; i < w * h; ++i) {
         if (old_lines[i] != new_lines[i]) {
@@ -1019,6 +1021,8 @@ std::string solve_for_diff(const State &st, const Grid2D<char> &old_lines,
     }
     return move;
 }
+
+namespace {
 
 void legacy_prefs_override(UI &ui_out) {
     static bool initialised = false;
@@ -1034,18 +1038,20 @@ void legacy_prefs_override(UI &ui_out) {
         ui_out.gui_style = static_cast<GuiStyle>(gui_style);
 }
 
-void interpret_ui_drag(const State &st, const UI &ui,
-                       bool &clearing, int i, int &sx, int &sy,
-                       int &dx, int &dy, int &dir,
-                       int &oldstate, int &newstate) {
-    int w = st.shared->w;
+} // namespace
+
+void State::interpret_ui_drag(const UI &ui,
+                              bool &clearing, int i, int &sx, int &sy,
+                              int &dx, int &dy, int &dir,
+                              int &oldstate, int &newstate) const {
+    int w = shared->w;
     int sp = ui.dragcoords[i], dp = ui.dragcoords[i + 1];
     sy = sp / w;
     sx = sp % w;
     dy = dp / w;
     dx = dp % w;
     dir = (dy > sy ? D : dy < sy ? U : dx > sx ? R : L);
-    oldstate = st.lines[sp] & dir;
+    oldstate = lines[sp] & dir;
     if (oldstate) {
         newstate = clearing ? 0 : dir;
     } else {
@@ -1054,9 +1060,9 @@ void interpret_ui_drag(const State &st, const UI &ui,
     }
 }
 
-void update_ui_drag(const State &st, UI &ui, int gx, int gy) {
-    int w = st.shared->w;
-    if (!st.in_grid(gx, gy) || ui.ndragcoords < 0) return;
+void State::update_ui_drag(UI &ui, int gx, int gy) const {
+    int w = shared->w;
+    if (!in_grid(gx, gy) || ui.ndragcoords < 0) return;
 
     int pos = gy * w + gx;
     int lastpos = ui.dragcoords[ui.ndragcoords > 0 ? ui.ndragcoords - 1 : 0];
@@ -1075,16 +1081,16 @@ void update_ui_drag(const State &st, UI &ui, int gx, int gy) {
     if (pos == ui.dragcoords[0]) {
         ui.dragcoords[ui.ndragcoords] = pos;
         bool clearing = true;
-        int lines = st.lines[pos] & (L | R | U | D);
+        int cur_lines = lines[pos] & (L | R | U | D);
         for (int i = 0; i < ui.ndragcoords; ++i) {
             int sx = 0, sy = 0, dx = 0, dy = 0, dir = 0, oldstate = 0, newstate = 0;
-            interpret_ui_drag(st, ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
+            interpret_ui_drag(ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
             if (sx == gx && sy == gy)
-                lines ^= (oldstate ^ newstate);
+                cur_lines ^= (oldstate ^ newstate);
             if (dx == gx && dy == gy)
-                lines ^= (flip_dir(oldstate) ^ flip_dir(newstate));
+                cur_lines ^= (flip_dir(oldstate) ^ flip_dir(newstate));
         }
-        if (count_bits(lines) > 2) {
+        if (count_bits(cur_lines) > 2) {
             ui.ndragcoords = 1;
             return;
         }
@@ -1097,7 +1103,7 @@ void update_ui_drag(const State &st, UI &ui, int gx, int gy) {
         int dy = (gy < oy ? -1 : gy > oy ? +1 : 0);
         int dir = (dy > 0 ? D : dy < 0 ? U : dx > 0 ? R : L);
         while (ox != gx || oy != gy) {
-            if (st.marks(ox, oy) & dir) break;
+            if (marks(ox, oy) & dir) break;
             ox += dx;
             oy += dy;
             ui.dragcoords[ui.ndragcoords++] = oy * w + ox;
@@ -1105,15 +1111,15 @@ void update_ui_drag(const State &st, UI &ui, int gx, int gy) {
     }
 }
 
-MoveResult mark_in_direction(const State &st, int x, int y, int dir, bool primary) {
+MoveResult State::mark_in_direction(int x, int y, int dir, bool primary) const {
     int x2 = x + dx_of(dir), y2 = y + dy_of(dir);
     int dir2 = flip_dir(dir);
     char ch = primary ? 'F' : 'M';
 
-    if (!st.in_grid(x, y) || !st.in_grid(x2, y2))
+    if (!in_grid(x, y) || !in_grid(x2, y2))
         return MoveResult::ui_update();
 
-    const auto &other = primary ? st.marks : st.lines;
+    const auto &other = primary ? marks : lines;
     if ((other(x, y) & dir) || (other(x2, y2) & dir2))
         return MoveResult::ui_update();
 
@@ -1121,6 +1127,8 @@ MoveResult mark_in_direction(const State &st, int x, int y, int dir, bool primar
         std::string(1, ch) + std::to_string(dir) + "," + std::to_string(x) + "," + std::to_string(y) +
         ";" + std::string(1, ch) + std::to_string(dir2) + "," + std::to_string(x2) + "," + std::to_string(y2));
 }
+
+namespace {
 
 void draw_lines_specific(Drawing dr, const DrawState &ds, const UI *ui,
                          int x, int y, unsigned int lflags, unsigned int shift, int c) {
@@ -1410,7 +1418,7 @@ public:
             if (error) *error = "Unable to find solution";
             return std::nullopt;
         }
-        return solve_for_diff(solved, curr.lines, solved.lines);
+        return solved.solve_for_diff(curr.lines, solved.lines);
     }
 
     std::string text_format(const GameState &gs) const override {
@@ -1426,7 +1434,7 @@ public:
                 int cell = r * ch * gw + c * cw;
                 board[cell] = "+BW"[static_cast<unsigned char>(st.shared->clues[i])];
                 if (c < w - 1 && ((st.lines[i] & R) || (st.lines[i + 1] & L)))
-                    std::memset(&board[cell + 1], '-', cw - 1);
+                    std::fill_n(board.begin() + cell + 1, cw - 1, '-');
                 if (r < h - 1 && ((st.lines[i] & D) || (st.lines[i + w] & U)))
                     for (int j = 1; j < ch; ++j) board[cell + j * gw] = '|';
                 if (c < w - 1 && ((st.marks[i] & R) || (st.marks[i + 1] & L)))
@@ -1502,7 +1510,7 @@ public:
         }
 
         if (button == LEFT_DRAG && ui.ndragcoords >= 0) {
-            update_ui_drag(st, ui, gx, gy);
+            st.update_ui_drag(ui, gx, gy);
             return MoveResult::ui_update();
         }
 
@@ -1514,15 +1522,15 @@ public:
             } else if (control || shift) {
                 if (ui.ndragcoords > 0) return MoveResult::no_effect();
                 ui.ndragcoords = -1;
-                MoveResult move = mark_in_direction(st, ui.curx, ui.cury,
-                                                    key_direction(button), control);
+                MoveResult move = st.mark_in_direction(ui.curx, ui.cury,
+                                                       key_direction(button), control);
                 if (control && !shift && move.kind == MoveResult::Kind::Move)
                     move_cursor(button, &ui.curx, &ui.cury, w, h, false, nullptr);
                 return move;
             } else {
                 move_cursor(button, &ui.curx, &ui.cury, w, h, false, nullptr);
                 if (ui.ndragcoords >= 0)
-                    update_ui_drag(st, ui, ui.curx, ui.cury);
+                    st.update_ui_drag(ui, ui.curx, ui.cury);
             }
             return MoveResult::ui_update();
         }
@@ -1564,7 +1572,7 @@ public:
                 bool clearing = true;
                 for (int i = 0; i < ui.ndragcoords - 1; ++i) {
                     int sx = 0, sy = 0, dx = 0, dy = 0, dir = 0, oldstate = 0, newstate = 0;
-                    interpret_ui_drag(st, ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
+                    st.interpret_ui_drag(ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
                     if (oldstate != newstate) {
                         if (!buf.empty()) buf.push_back(';');
                         buf += "F" + std::to_string(dir) + "," + std::to_string(sx) + "," +
@@ -1590,7 +1598,7 @@ public:
                 int direction = (std::abs(x - cx) < std::abs(y - cy))
                     ? ((y < cy) ? U : D)
                     : ((x < cx) ? L : R);
-                return mark_in_direction(st, gx, gy, direction, button == LEFT_RELEASE);
+                return st.mark_in_direction(gx, gy, direction, button == LEFT_RELEASE);
             }
         }
 
@@ -1633,7 +1641,7 @@ public:
                     return nullptr;
 
                 move += n;
-            } else if (std::strcmp(move, "H") == 0) {
+            } else if (std::string_view(move) == "H") {
                 pearl_solve(w, h, ret->shared->clues.data(), ret->lines.data(), DIFFCOUNT, true);
                 for (int i = 0; i < w * h; ++i)
                     ret->marks[i] &= static_cast<char>(~ret->lines[i]);
@@ -1646,7 +1654,7 @@ public:
             else if (*move) return nullptr;
         }
 
-        if (!check_completion(*ret, true)) return nullptr;
+        if (!ret->check_completion(true)) return nullptr;
         return ret;
     }
 
@@ -1720,7 +1728,7 @@ public:
             bool clearing = true;
             for (int i = 0; i < ui->ndragcoords - 1; ++i) {
                 int sx = 0, sy = 0, dx = 0, dy = 0, dir = 0, oldstate = 0, newstate = 0;
-                interpret_ui_drag(st, *ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
+                st.interpret_ui_drag(*ui, clearing, i, sx, sy, dx, dy, dir, oldstate, newstate);
                 ds.draglines(sx, sy) ^= static_cast<char>(oldstate ^ newstate);
                 ds.draglines(dx, dy) ^= static_cast<char>(flip_dir(oldstate) ^ flip_dir(newstate));
             }
@@ -1780,8 +1788,8 @@ public:
         const auto &st = static_cast<const State &>(gs);
         const auto *ui = static_cast<const UI *>(gui);
         int w = st.shared->w, h = st.shared->h;
-        int black = print_mono_colour(dr.raw(), 0);
-        int white = print_mono_colour(dr.raw(), 1);
+        int black = dr.print_mono_colour( 0);
+        int white = dr.print_mono_colour( 1);
 
         DrawState ds;
         ds.w = w;
@@ -1796,8 +1804,8 @@ public:
             for (int y = 0; y <= h; ++y)
                 dr.line(ds.coord(0, ui), ds.coord(y, ui), ds.coord(w, ui), ds.coord(y, ui), black);
         } else {
-            print_line_width(dr.raw(), ts / 40);
-            print_line_dotted(dr.raw(), true);
+            dr.print_line_width( ts / 40);
+            dr.print_line_dotted( true);
             for (int x = 0; x < w; ++x) {
                 for (int y = 0; y < h; ++y) {
                     int cx = ds.coord(x, ui) + ds.halfsz;
@@ -1809,7 +1817,7 @@ public:
                         dr.line(cx, cy + tilesize / 5, cx, cy + tilesize - tilesize / 5, black);
                 }
             }
-            print_line_dotted(dr.raw(), false);
+            dr.print_line_dotted( false);
         }
 
         for (int x = 0; x < w; ++x) {
@@ -1900,7 +1908,7 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *arg = *++argv;
-        if (std::strcmp(arg, "-e") == 0 || std::strcmp(arg, "--seed") == 0) {
+        if (std::string_view(arg) == "-e" || std::string_view(arg) == "--seed") {
             seed = std::atoi(*++argv);
             --argc;
         } else if (*arg == '-') {
@@ -1912,7 +1920,7 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
     auto gp = game.default_params();
     auto &p = static_cast<Params &>(*gp);
 
@@ -1934,7 +1942,6 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    random_free(rs);
     return 0;
 }
 
@@ -1951,9 +1958,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *arg = *++argv;
-        if (std::strcmp(arg, "-v") == 0) {
+        if (std::string_view(arg) == "-v") {
             really_show_working = true;
-        } else if (std::strcmp(arg, "-g") == 0) {
+        } else if (std::string_view(arg) == "-g") {
             grade = true;
         } else if (*arg == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", argv[0], arg);

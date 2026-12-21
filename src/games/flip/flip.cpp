@@ -5,7 +5,6 @@
 
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "tree234.h"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace puzzles::flip_game {
@@ -115,62 +116,56 @@ struct Sq {
     int ominosize;
 };
 
-int cmp_fields(int a, int b) { return (a < b) ? -1 : (a > b ? 1 : 0); }
-
-int sqcmp_pick(void *av, void *bv) {
-    auto *a = static_cast<Sq *>(av), *b = static_cast<Sq *>(bv);
-    for (int d : {cmp_fields(a->coverage, b->coverage), cmp_fields(a->ominosize, b->ominosize),
-                  cmp_fields(a->cy, b->cy), cmp_fields(a->cx, b->cx),
-                  cmp_fields(a->y, b->y), cmp_fields(a->x, b->x)})
-        if (d != 0) return d;
-    return 0;
-}
-
-int sqcmp_cov(void *av, void *bv) {
-    auto *a = static_cast<Sq *>(av), *b = static_cast<Sq *>(bv);
-    for (int d : {cmp_fields(a->coverage, b->coverage), cmp_fields(a->y, b->y),
-                  cmp_fields(a->x, b->x), cmp_fields(a->ominosize, b->ominosize),
-                  cmp_fields(a->cy, b->cy), cmp_fields(a->cx, b->cx)})
-        if (d != 0) return d;
-    return 0;
-}
-
-int sqcmp_osize(void *av, void *bv) {
-    auto *a = static_cast<Sq *>(av), *b = static_cast<Sq *>(bv);
-    for (int d : {cmp_fields(a->ominosize, b->ominosize), cmp_fields(a->cy, b->cy),
-                  cmp_fields(a->cx, b->cx), cmp_fields(a->coverage, b->coverage),
-                  cmp_fields(a->y, b->y), cmp_fields(a->x, b->x)})
-        if (d != 0) return d;
-    return 0;
-}
-
-struct TreeDeleter {
-    void operator()(tree234 *t) const { if (t) freetree234(t); }
+struct SqCmpPick {
+    bool operator()(const Sq &a, const Sq &b) const noexcept {
+        return std::tie(a.coverage, a.ominosize, a.cy, a.cx, a.y, a.x) <
+               std::tie(b.coverage, b.ominosize, b.cy, b.cx, b.y, b.x);
+    }
 };
-using UniqueTree = std::unique_ptr<tree234, TreeDeleter>;
 
-void addsq(tree234 *t, int w, int h, int cx, int cy, int x, int y,
+struct SqCmpCov {
+    bool operator()(const Sq &a, const Sq &b) const noexcept {
+        return std::tie(a.coverage, a.y, a.x, a.ominosize, a.cy, a.cx) <
+               std::tie(b.coverage, b.y, b.x, b.ominosize, b.cy, b.cx);
+    }
+};
+
+struct SqCmpOsize {
+    bool operator()(const Sq &a, const Sq &b) const noexcept {
+        return std::tie(a.ominosize, a.cy, a.cx, a.coverage, a.y, a.x) <
+               std::tie(b.ominosize, b.cy, b.cx, b.coverage, b.y, b.x);
+    }
+};
+
+using PickSet = std::set<Sq, SqCmpPick>;
+using CovSet = std::set<Sq, SqCmpCov>;
+using OsizeSet = std::set<Sq, SqCmpOsize>;
+
+void addsq(PickSet &pick, CovSet &cov, OsizeSet &osize,
+           int w, int h, int cx, int cy, int x, int y,
            const std::vector<unsigned char> &matrix) {
     int wh = w * h;
     if (x < 0 || x >= w || y < 0 || y >= h) return;
     if (std::abs(x - cx) > 1 || std::abs(y - cy) > 1) return;
     if (matrix[(cy * w + cx) * wh + y * w + x]) return;
 
-    auto sq = std::make_unique<Sq>(Sq{cx, cy, x, y, 0, 0});
+    Sq sq{cx, cy, x, y, 0, 0};
     for (int i = 0; i < wh; ++i) {
-        if (matrix[i * wh + y * w + x]) sq->coverage++;
-        if (matrix[(cy * w + cx) * wh + i]) sq->ominosize++;
+        if (matrix[i * wh + y * w + x]) sq.coverage++;
+        if (matrix[(cy * w + cx) * wh + i]) sq.ominosize++;
     }
-    if (add234(t, sq.get()) == sq.get())
-        sq.release(); // owned by tree until removed
+    pick.insert(sq);
+    cov.insert(sq);
+    osize.insert(sq);
 }
 
-void addneighbours(tree234 *t, int w, int h, int cx, int cy, int x, int y,
+void addneighbours(PickSet &pick, CovSet &cov, OsizeSet &osize,
+                   int w, int h, int cx, int cy, int x, int y,
                    const std::vector<unsigned char> &matrix) {
-    addsq(t, w, h, cx, cy, x - 1, y, matrix);
-    addsq(t, w, h, cx, cy, x + 1, y, matrix);
-    addsq(t, w, h, cx, cy, x, y - 1, matrix);
-    addsq(t, w, h, cx, cy, x, y + 1, matrix);
+    addsq(pick, cov, osize, w, h, cx, cy, x - 1, y, matrix);
+    addsq(pick, cov, osize, w, h, cx, cy, x + 1, y, matrix);
+    addsq(pick, cov, osize, w, h, cx, cy, x, y - 1, matrix);
+    addsq(pick, cov, osize, w, h, cx, cy, x, y + 1, matrix);
 }
 
 void rowxor(unsigned char *row1, const unsigned char *row2, int len) {
@@ -340,9 +335,9 @@ public:
             }
         } else {
             while (true) {
-                UniqueTree pick(newtree234(sqcmp_pick));
-                UniqueTree cov(newtree234(sqcmp_cov));
-                UniqueTree osize(newtree234(sqcmp_osize));
+                PickSet pick;
+                CovSet cov;
+                OsizeSet osize;
 
                 std::fill(matrix.begin(), matrix.end(), 0);
                 for (int i = 0; i < wh; ++i)
@@ -350,63 +345,65 @@ public:
 
                 for (int i = 0; i < wh; ++i) {
                     int ix = i % w, iy = i / w;
-                    addneighbours(pick.get(), w, h, ix, iy, ix, iy, matrix);
-                    addneighbours(cov.get(), w, h, ix, iy, ix, iy, matrix);
-                    addneighbours(osize.get(), w, h, ix, iy, ix, iy, matrix);
+                    addneighbours(pick, cov, osize, w, h, ix, iy, ix, iy, matrix);
                 }
 
                 int limit = 4 * wh - 2 * (w + h);
                 while (limit-- > 0) {
-                    auto *sq = static_cast<Sq *>(index234(pick.get(), 0));
-                    Sq sqlocal = *sq;
+                    assert(!pick.empty());
+                    Sq sqlocal = *pick.begin();
                     sqlocal.cx = sqlocal.cy = sqlocal.x = sqlocal.y = wh;
-                    int k = 0;
-                    sq = static_cast<Sq *>(findrelpos234(pick.get(), &sqlocal, nullptr, REL234_LT, &k));
-                    assert(sq != nullptr);
+                    auto end_it = pick.lower_bound(sqlocal);
+                    int count = static_cast<int>(std::distance(pick.begin(), end_it));
+                    assert(count > 0);
 
-                    k = static_cast<int>(rs.upto(static_cast<unsigned long>(k + 1)));
-                    std::unique_ptr<Sq> picked(static_cast<Sq *>(delpos234(pick.get(), k)));
-                    del234(cov.get(), picked.get());
-                    del234(osize.get(), picked.get());
+                    int k = static_cast<int>(rs.upto(static_cast<unsigned long>(count)));
+                    auto picked_it = std::next(pick.begin(), k);
+                    Sq picked = *picked_it;
+                    pick.erase(picked_it);
+                    cov.erase(picked);
+                    osize.erase(picked);
 
-                    matrix[(picked->cy * w + picked->cx) * wh + (picked->y * w + picked->x)] = 1;
+                    matrix[(picked.cy * w + picked.cx) * wh + (picked.y * w + picked.x)] = 1;
 
-                    sqlocal = *picked;
+                    sqlocal = picked;
                     sqlocal.cx = sqlocal.cy = sqlocal.ominosize = -1;
-                    Sq *sq2 = nullptr;
-                    while ((sq2 = static_cast<Sq *>(findrel234(cov.get(), &sqlocal, nullptr, REL234_GT))) != nullptr &&
-                           sq2->coverage == picked->coverage &&
-                           sq2->x == picked->x && sq2->y == picked->y) {
-                        del234(pick.get(), sq2);
-                        del234(cov.get(), sq2);
-                        del234(osize.get(), sq2);
-                        sq2->coverage++;
-                        add234(pick.get(), sq2);
-                        add234(cov.get(), sq2);
-                        add234(osize.get(), sq2);
+                    while (true) {
+                        auto it = cov.upper_bound(sqlocal);
+                        if (it == cov.end() ||
+                            it->coverage != picked.coverage ||
+                            it->x != picked.x || it->y != picked.y)
+                            break;
+                        Sq sq2 = *it;
+                        pick.erase(sq2);
+                        cov.erase(it);
+                        osize.erase(sq2);
+                        sq2.coverage++;
+                        pick.insert(sq2);
+                        cov.insert(sq2);
+                        osize.insert(sq2);
                     }
 
-                    sqlocal = *picked;
+                    sqlocal = picked;
                     sqlocal.x = sqlocal.y = sqlocal.coverage = -1;
-                    while ((sq2 = static_cast<Sq *>(findrel234(osize.get(), &sqlocal, nullptr, REL234_GT))) != nullptr &&
-                           sq2->ominosize == picked->ominosize &&
-                           sq2->cx == picked->cx && sq2->cy == picked->cy) {
-                        del234(pick.get(), sq2);
-                        del234(cov.get(), sq2);
-                        del234(osize.get(), sq2);
-                        sq2->ominosize++;
-                        add234(pick.get(), sq2);
-                        add234(cov.get(), sq2);
-                        add234(osize.get(), sq2);
+                    while (true) {
+                        auto it = osize.upper_bound(sqlocal);
+                        if (it == osize.end() ||
+                            it->ominosize != picked.ominosize ||
+                            it->cx != picked.cx || it->cy != picked.cy)
+                            break;
+                        Sq sq2 = *it;
+                        pick.erase(sq2);
+                        cov.erase(sq2);
+                        osize.erase(it);
+                        sq2.ominosize++;
+                        pick.insert(sq2);
+                        cov.insert(sq2);
+                        osize.insert(sq2);
                     }
 
-                    addneighbours(pick.get(), w, h, picked->cx, picked->cy, picked->x, picked->y, matrix);
-                    addneighbours(cov.get(), w, h, picked->cx, picked->cy, picked->x, picked->y, matrix);
-                    addneighbours(osize.get(), w, h, picked->cx, picked->cy, picked->x, picked->y, matrix);
+                    addneighbours(pick, cov, osize, w, h, picked.cx, picked.cy, picked.x, picked.y, matrix);
                 }
-
-                while (auto *rem = static_cast<Sq *>(delpos234(pick.get(), 0)))
-                    delete rem;
 
                 bool duplicate_row = false;
                 for (int i = 0; i < wh && !duplicate_row; ++i)

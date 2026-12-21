@@ -366,7 +366,7 @@ int tents_solve(int w, int h, const Grid2D<char> &grid, const std::vector<int> &
             char *trow = sc.trows.data();
             char *trow1 = trow + len;
             char *trow2 = trow + 2 * len;
-            std::memset(mrow, MAGIC, static_cast<std::size_t>(3 * len));
+            std::fill_n(mrow, 3 * len, static_cast<char>(MAGIC));
 
             while (true) {
                 bool valid = true;
@@ -379,8 +379,8 @@ int tents_solve(int w, int h, const Grid2D<char> &grid, const std::vector<int> &
                 }
 
                 if (valid) {
-                    std::memset(trow, MAGIC, static_cast<std::size_t>(len));
-                    std::memset(trow + len, BLANK, static_cast<std::size_t>(2 * len));
+                    std::fill_n(trow, len, static_cast<char>(MAGIC));
+                    std::fill_n(trow + len, 2 * len, static_cast<char>(BLANK));
                     for (int j = 0; j < n; ++j) {
                         trow[sc.locs[j]] = sc.place[j];
                         if (sc.place[j] == TENT) {
@@ -694,7 +694,7 @@ void int_redraw(Drawing dr, DrawState &ds, const State &st,
 
     if (printing || !ds.started) {
         if (printing)
-            print_line_width(dr.raw(), ts / 64);
+            dr.print_line_width( ts / 64);
 
         for (int y = 0; y <= h; ++y)
             dr.line(ds.coord(0), ds.coord(y), ds.coord(w), ds.coord(y), COL_GRID);
@@ -1154,9 +1154,9 @@ public:
                     switch (st.grid(c, r)) {
                         case BLANK:   board[center] = '.'; break;
                         case TREE:    board[center] = 'T'; break;
-                        case TENT:    std::memcpy(&board[center - 1], "//\\", 3); break;
+                        case TENT:    board.replace(static_cast<std::size_t>(center - 1), 3, "//\\"); break;
                         case NONTENT: break;
-                        default:      std::memcpy(&board[center - 1], "wtf", 3); break;
+                        default:      board.replace(static_cast<std::size_t>(center - 1), 3, "wtf"); break;
                     }
                 }
 
@@ -1170,7 +1170,7 @@ public:
                 }
 
                 board[cell] = '+';
-                std::memset(&board[cell + 1], '-', static_cast<std::size_t>(cw - 1));
+                std::fill_n(board.begin() + cell + 1, cw - 1, '-');
                 for (int i = 1; i < ch; ++i)
                     board[cell + i * gw] = '|';
             }
@@ -1181,7 +1181,7 @@ public:
             }
         }
 
-        std::memset(&board[len - gw], '-', static_cast<std::size_t>(gw - 2 - cw));
+        std::fill_n(board.begin() + (len - gw), gw - 2 - cw, '-');
         for (int c = 0; c <= w; ++c)
             board[len - gw + cw * c] = '+';
 
@@ -1530,12 +1530,12 @@ public:
         DrawState ads;
         ads.tilesize = tilesize;
 
-        int c = print_mono_colour(dr.raw(), 1); assert(c == COL_BACKGROUND);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_GRID);
-        c = print_mono_colour(dr.raw(), 1); assert(c == COL_GRASS);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_TREETRUNK);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_TREELEAF);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_TENT);
+        int c = dr.print_mono_colour( 1); assert(c == COL_BACKGROUND);
+        c = dr.print_mono_colour( 0); assert(c == COL_GRID);
+        c = dr.print_mono_colour( 1); assert(c == COL_GRASS);
+        c = dr.print_mono_colour( 0); assert(c == COL_TREETRUNK);
+        c = dr.print_mono_colour( 0); assert(c == COL_TREELEAF);
+        c = dr.print_mono_colour( 0); assert(c == COL_TENT);
         (void)c;
 
         int_redraw(dr, ads, st, nullptr, 0.0f, true);
@@ -1558,9 +1558,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             really_verbose = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

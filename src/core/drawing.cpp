@@ -15,7 +15,7 @@
 
 #include "puzzles.h"
 
-namespace {
+namespace puzzles {
 
 struct PrintColour {
     int hatch;
@@ -24,70 +24,75 @@ struct PrintColour {
     float grey;
 };
 
-struct DrawingInternal {
-    struct drawing pub;
+struct DrawingState::Impl {
+    DrawingBackend *backend = nullptr;
+    midend *me = nullptr;
     std::vector<PrintColour> colours;
     float scale = 1.0f;
-    midend *me = nullptr;
     std::optional<std::string> laststatus;
+
+    int add_print_colour(float r, float g, float b,
+                         float grey, int hatch, int hatch_when) {
+        int idx = static_cast<int>(colours.size());
+        colours.push_back({hatch, hatch_when, r, g, b, grey});
+        return idx;
+    }
 };
 
-inline DrawingInternal *as_internal(drawing *dr) {
-    return reinterpret_cast<DrawingInternal *>(dr);
+DrawingState::DrawingState(DrawingBackend *backend, midend *me)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->backend = backend;
+    impl_->me = me;
 }
 
-constexpr int kDrawingApiVersion = 1;
+DrawingState::~DrawingState() = default;
 
-int add_print_colour(drawing *dr, float r, float g, float b,
-                     float grey, int hatch, int hatch_when) {
-    auto *dri = as_internal(dr);
-    int idx = static_cast<int>(dri->colours.size());
-    dri->colours.push_back({hatch, hatch_when, r, g, b, grey});
-    return idx;
+void DrawingState::draw_text(int x, int y, int fonttype, int fontsize,
+                             int align, int colour, const char *text) {
+    impl_->backend->draw_text(x, y, fonttype, fontsize, align, colour, text);
 }
 
-} // namespace
-
-extern "C" {
-
-drawing *drawing_new(const drawing_api *api, midend *me, void *handle) {
-    if (api->version != kDrawingApiVersion) {
-        fatal("Drawing API version mismatch: expected: %d, actual: %d\n",
-              kDrawingApiVersion, api->version);
-        return nullptr;
+void DrawingState::draw_text_outline(int x, int y, int fonttype, int fontsize,
+                                     int align, int text_colour, int outline_colour,
+                                     const char *text) {
+    if (outline_colour > -1) {
+        draw_text(x - 1, y, fonttype, fontsize, align, outline_colour, text);
+        draw_text(x + 1, y, fonttype, fontsize, align, outline_colour, text);
+        draw_text(x, y - 1, fonttype, fontsize, align, outline_colour, text);
+        draw_text(x, y + 1, fonttype, fontsize, align, outline_colour, text);
     }
-    auto *dri = new DrawingInternal{};
-    dri->pub.api = api;
-    dri->pub.handle = handle;
-    dri->me = me;
-    return &dri->pub;
+    draw_text(x, y, fonttype, fontsize, align, text_colour, text);
 }
 
-void drawing_free(drawing *dr) {
-    delete as_internal(dr);
+void DrawingState::draw_rect(int x, int y, int w, int h, int colour) {
+    impl_->backend->draw_rect(x, y, w, h, colour);
 }
 
-void draw_text(drawing *dr, int x, int y, int fonttype, int fontsize,
-               int align, int colour, const char *text) {
-    as_internal(dr)->pub.api->draw_text(dr, x, y, fonttype, fontsize, align, colour, text);
+void DrawingState::draw_rect_outline(int x, int y, int w, int h, int colour) {
+    int coords[8] = {x, y, x, y + h - 1, x + w - 1, y + h - 1, x + w - 1, y};
+    draw_polygon(coords, 4, -1, colour);
 }
 
-void draw_rect(drawing *dr, int x, int y, int w, int h, int colour) {
-    as_internal(dr)->pub.api->draw_rect(dr, x, y, w, h, colour);
+void DrawingState::draw_rect_corners(int cx, int cy, int r, int col) {
+    draw_line(cx - r, cy - r, cx - r, cy - r / 2, col);
+    draw_line(cx - r, cy - r, cx - r / 2, cy - r, col);
+    draw_line(cx - r, cy + r, cx - r, cy + r / 2, col);
+    draw_line(cx - r, cy + r, cx - r / 2, cy + r, col);
+    draw_line(cx + r, cy - r, cx + r, cy - r / 2, col);
+    draw_line(cx + r, cy - r, cx + r / 2, cy - r, col);
+    draw_line(cx + r, cy + r, cx + r, cy + r / 2, col);
+    draw_line(cx + r, cy + r, cx + r / 2, cy + r, col);
 }
 
-void draw_line(drawing *dr, int x1, int y1, int x2, int y2, int colour) {
-    as_internal(dr)->pub.api->draw_line(dr, x1, y1, x2, y2, colour);
+void DrawingState::draw_line(int x1, int y1, int x2, int y2, int colour) {
+    impl_->backend->draw_line(x1, y1, x2, y2, colour);
 }
 
-void draw_thick_line(drawing *dr, float thickness,
-                     float x1, float y1, float x2, float y2, int colour) {
-    auto *dri = as_internal(dr);
+void DrawingState::draw_thick_line(float thickness, float x1, float y1,
+                                   float x2, float y2, int colour) {
     if (thickness < 1.0f)
         thickness = 1.0f;
-    if (dri->pub.api->draw_thick_line) {
-        dri->pub.api->draw_thick_line(dr, thickness, x1, y1, x2, y2, colour);
-    } else {
+    if (!impl_->backend->draw_thick_line(thickness, x1, y1, x2, y2, colour)) {
         float len = std::sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
         float tvhatx = (x2 - x1) / len * (thickness / 2.0f - 0.2f);
         float tvhaty = (y2 - y1) / len * (thickness / 2.0f - 0.2f);
@@ -97,124 +102,123 @@ void draw_thick_line(drawing *dr, float thickness,
             static_cast<int>(x2 + tvhaty), static_cast<int>(y2 - tvhatx),
             static_cast<int>(x1 + tvhaty), static_cast<int>(y1 - tvhatx),
         };
-        dri->pub.api->draw_polygon(dr, p, 4, colour, colour);
+        draw_polygon(p, 4, colour, colour);
     }
 }
 
-void draw_polygon(drawing *dr, const int *coords, int npoints,
-                  int fillcolour, int outlinecolour) {
-    as_internal(dr)->pub.api->draw_polygon(dr, coords, npoints, fillcolour, outlinecolour);
+void DrawingState::draw_polygon(const int *coords, int npoints,
+                                int fillcolour, int outlinecolour) {
+#ifdef USE_DRAW_POLYGON_FALLBACK
+    draw_polygon_fallback(coords, npoints, fillcolour, outlinecolour);
+#else
+    impl_->backend->draw_polygon(coords, npoints, fillcolour, outlinecolour);
+#endif
 }
 
-void draw_circle(drawing *dr, int cx, int cy, int radius,
-                 int fillcolour, int outlinecolour) {
-    as_internal(dr)->pub.api->draw_circle(dr, cx, cy, radius, fillcolour, outlinecolour);
+void DrawingState::draw_circle(int cx, int cy, int radius,
+                               int fillcolour, int outlinecolour) {
+    impl_->backend->draw_circle(cx, cy, radius, fillcolour, outlinecolour);
 }
 
-void draw_update(drawing *dr, int x, int y, int w, int h) {
-    auto *dri = as_internal(dr);
-    if (dri->pub.api->draw_update)
-        dri->pub.api->draw_update(dr, x, y, w, h);
+void DrawingState::draw_update(int x, int y, int w, int h) {
+    impl_->backend->draw_update(x, y, w, h);
 }
 
-void clip(drawing *dr, int x, int y, int w, int h) {
-    as_internal(dr)->pub.api->clip(dr, x, y, w, h);
+void DrawingState::clip(int x, int y, int w, int h) {
+    impl_->backend->clip(x, y, w, h);
 }
 
-void unclip(drawing *dr) {
-    as_internal(dr)->pub.api->unclip(dr);
+void DrawingState::unclip() {
+    impl_->backend->unclip();
 }
 
-void start_draw(drawing *dr) {
-    as_internal(dr)->pub.api->start_draw(dr);
+void DrawingState::start_draw() {
+    impl_->backend->start_draw();
 }
 
-void end_draw(drawing *dr) {
-    as_internal(dr)->pub.api->end_draw(dr);
+void DrawingState::end_draw() {
+    impl_->backend->end_draw();
 }
 
-char *text_fallback(drawing *dr, const char *const *strings, int nstrings) {
-    auto *dri = as_internal(dr);
-    if (dr && dri->pub.api->text_fallback)
-        return dri->pub.api->text_fallback(dr, strings, nstrings);
+char *DrawingState::text_fallback(const char *const *strings, int nstrings) {
+    if (impl_->backend) {
+        if (char *res = impl_->backend->text_fallback(strings, nstrings))
+            return res;
+    }
 
     for (int i = 0; i < nstrings; ++i) {
         const char *p = strings[i];
         while (*p && !(static_cast<unsigned char>(*p) & 0x80))
             ++p;
         if (!*p)
-            return dupstr(strings[i]);
+            return dup_cstr(strings[i]);
     }
     assert(!"Should never get here");
     return nullptr;
 }
 
-void status_bar(drawing *dr, const char *text) {
-    auto *dri = as_internal(dr);
-    if (!dri->pub.api->status_bar)
+void DrawingState::status_bar(const char *text) {
+    if (!impl_->backend->has_status_bar())
         return;
 
-    assert(dri->me);
-    char *rewritten = midend_rewrite_statusbar(dri->me, text);
-    if (!dri->laststatus || *dri->laststatus != rewritten) {
-        dri->pub.api->status_bar(dr, rewritten);
-        dri->laststatus = rewritten;
+    assert(impl_->me);
+    char *rewritten = impl_->me->rewrite_statusbar(text);
+    if (!impl_->laststatus || *impl_->laststatus != rewritten) {
+        impl_->backend->status_bar(rewritten);
+        impl_->laststatus = rewritten;
     }
-    sfree(rewritten);
+    delete[] rewritten;
 }
 
-blitter *blitter_new(drawing *dr, int w, int h) {
-    return as_internal(dr)->pub.api->blitter_new(dr, w, h);
+blitter *DrawingState::blitter_new(int w, int h) {
+    return impl_->backend->blitter_new(w, h);
 }
 
-void blitter_free(drawing *dr, blitter *bl) {
-    as_internal(dr)->pub.api->blitter_free(dr, bl);
+void DrawingState::blitter_free(blitter *bl) {
+    impl_->backend->blitter_free(bl);
 }
 
-void blitter_save(drawing *dr, blitter *bl, int x, int y) {
-    as_internal(dr)->pub.api->blitter_save(dr, bl, x, y);
+void DrawingState::blitter_save(blitter *bl, int x, int y) {
+    impl_->backend->blitter_save(bl, x, y);
 }
 
-void blitter_load(drawing *dr, blitter *bl, int x, int y) {
-    as_internal(dr)->pub.api->blitter_load(dr, bl, x, y);
+void DrawingState::blitter_load(blitter *bl, int x, int y) {
+    impl_->backend->blitter_load(bl, x, y);
 }
 
-void print_begin_doc(drawing *dr, int pages) {
-    as_internal(dr)->pub.api->begin_doc(dr, pages);
+void DrawingState::print_begin_doc(int pages) {
+    impl_->backend->begin_doc(pages);
 }
 
-void print_begin_page(drawing *dr, int number) {
-    as_internal(dr)->pub.api->begin_page(dr, number);
+void DrawingState::print_begin_page(int number) {
+    impl_->backend->begin_page(number);
 }
 
-void print_begin_puzzle(drawing *dr, float xm, float xc,
-                        float ym, float yc, int pw, int ph, float wmm,
-                        float scale) {
-    auto *dri = as_internal(dr);
-    dri->scale = scale;
-    dri->colours.clear();
-    dri->pub.api->begin_puzzle(dr, xm, xc, ym, yc, pw, ph, wmm);
+void DrawingState::print_begin_puzzle(float xm, float xc,
+                                      float ym, float yc, int pw, int ph,
+                                      float wmm, float scale) {
+    impl_->scale = scale;
+    impl_->colours.clear();
+    impl_->backend->begin_puzzle(xm, xc, ym, yc, pw, ph, wmm);
 }
 
-void print_end_puzzle(drawing *dr) {
-    auto *dri = as_internal(dr);
-    dri->pub.api->end_puzzle(dr);
-    dri->scale = 1.0f;
+void DrawingState::print_end_puzzle() {
+    impl_->backend->end_puzzle();
+    impl_->scale = 1.0f;
 }
 
-void print_end_page(drawing *dr, int number) {
-    as_internal(dr)->pub.api->end_page(dr, number);
+void DrawingState::print_end_page(int number) {
+    impl_->backend->end_page(number);
 }
 
-void print_end_doc(drawing *dr) {
-    as_internal(dr)->pub.api->end_doc(dr);
+void DrawingState::print_end_doc() {
+    impl_->backend->end_doc();
 }
 
-void print_get_colour(drawing *dr, int colour, bool printing_in_colour,
-                      int *hatch, float *r, float *g, float *b) {
-    auto *dri = as_internal(dr);
-    assert(colour >= 0 && colour < static_cast<int>(dri->colours.size()));
-    const auto &c = dri->colours[static_cast<std::size_t>(colour)];
+void DrawingState::print_get_colour(int colour, bool printing_in_colour,
+                                    int *hatch, float *r, float *g, float *b) const {
+    assert(colour >= 0 && colour < static_cast<int>(impl_->colours.size()));
+    const auto &c = impl_->colours[static_cast<std::size_t>(colour)];
     if (c.hatch_when == 2 || (c.hatch_when == 1 && !printing_in_colour)) {
         *hatch = c.hatch;
     } else {
@@ -229,38 +233,37 @@ void print_get_colour(drawing *dr, int colour, bool printing_in_colour,
     }
 }
 
-int print_mono_colour(drawing *dr, int grey) {
+int DrawingState::print_mono_colour(int grey) {
     float g = static_cast<float>(grey);
-    return add_print_colour(dr, g, g, g, g, -1, 0);
+    return impl_->add_print_colour(g, g, g, g, -1, 0);
 }
 
-int print_grey_colour(drawing *dr, float grey) {
-    return add_print_colour(dr, grey, grey, grey, grey, -1, 0);
+int DrawingState::print_grey_colour(float grey) {
+    return impl_->add_print_colour(grey, grey, grey, grey, -1, 0);
 }
 
-int print_hatched_colour(drawing *dr, int hatch) {
-    return add_print_colour(dr, 0, 0, 0, 0, hatch, 2);
+int DrawingState::print_hatched_colour(int hatch) {
+    return impl_->add_print_colour(0, 0, 0, 0, hatch, 2);
 }
 
-int print_rgb_mono_colour(drawing *dr, float r, float g, float b, int grey) {
-    return add_print_colour(dr, r, g, b, static_cast<float>(grey), -1, 0);
+int DrawingState::print_rgb_mono_colour(float r, float g, float b, int grey) {
+    return impl_->add_print_colour(r, g, b, static_cast<float>(grey), -1, 0);
 }
 
-int print_rgb_grey_colour(drawing *dr, float r, float g, float b, float grey) {
-    return add_print_colour(dr, r, g, b, grey, -1, 0);
+int DrawingState::print_rgb_grey_colour(float r, float g, float b, float grey) {
+    return impl_->add_print_colour(r, g, b, grey, -1, 0);
 }
 
-int print_rgb_hatched_colour(drawing *dr, float r, float g, float b, int hatch) {
-    return add_print_colour(dr, r, g, b, 0, hatch, 1);
+int DrawingState::print_rgb_hatched_colour(float r, float g, float b, int hatch) {
+    return impl_->add_print_colour(r, g, b, 0, hatch, 1);
 }
 
-void print_line_width(drawing *dr, int width) {
-    auto *dri = as_internal(dr);
-    dri->pub.api->line_width(dr, std::sqrt(dri->scale) * static_cast<float>(width));
+void DrawingState::print_line_width(int width) {
+    impl_->backend->line_width(std::sqrt(impl_->scale) * static_cast<float>(width));
 }
 
-void print_line_dotted(drawing *dr, bool dotted) {
-    as_internal(dr)->pub.api->line_dotted(dr, dotted);
+void DrawingState::print_line_dotted(bool dotted) {
+    impl_->backend->line_dotted(dotted);
 }
 
-} // extern "C"
+} // namespace puzzles

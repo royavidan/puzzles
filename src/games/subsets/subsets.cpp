@@ -125,6 +125,20 @@ struct State : Cloneable<State, GameState> {
 
     bool completed = false;
     bool cheated = false;
+
+    const char *attempt_load_game(std::string_view desc);
+    ValidateStatus subsets_validate(std::vector<unsigned int> *flags,
+                                    std::vector<int> *counts_in) const;
+    void subsets_sync_cube(std::vector<bool> &cube) const;
+    void subsets_cube_single_count(const std::vector<int> &counts,
+                                   std::vector<bool> &cube) const;
+    int subsets_solve_apply_arrows();
+    int subsets_solve_single_position(const std::vector<int> &counts,
+                                      const std::vector<bool> &cube);
+    int subsets_bits_from_cube(const std::vector<bool> &cube);
+    int subsets_solve_apply_arrows_advanced(std::vector<bool> &cube) const;
+    int subsets_disjoint(std::vector<bool> &cube) const;
+    ValidateStatus subsets_solve_game();
 };
 
 struct UI : GameUI {
@@ -158,7 +172,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (bl)
-            blitter_free(dr, bl);
+            dr->blitter_free( bl);
     }
 
     int from_coord(int x) const noexcept {
@@ -180,8 +194,20 @@ std::unique_ptr<State> blank_game(const Params &p) {
     return st;
 }
 
-const char *attempt_load_game(State &state, std::string_view desc) {
-    int w = state.w, h = state.h, n = state.n;
+std::unique_ptr<State> load_game(const Params &params, std::string_view desc,
+                                 const char **failure) {
+    auto state = blank_game(params);
+    if (const char *result = state->attempt_load_game(desc)) {
+        if (failure)
+            *failure = result;
+        return nullptr;
+    }
+    return state;
+}
+
+} // namespace
+
+const char *State::attempt_load_game(std::string_view desc) {
     int area = w * h;
     int i = 0;
     std::size_t pos = 0;
@@ -199,9 +225,9 @@ const char *attempt_load_game(State &state, std::string_view desc) {
             if (num > all_bits(n))
                 return "Out-of-range number in game description";
 
-            state.known[i] = num;
-            state.mask[i] = num;
-            state.immutable[i] = all_bits(n);
+            known[i] = num;
+            mask[i] = num;
+            immutable[i] = all_bits(n);
         } else if (desc[pos] == '_') {
             ++pos;
         } else {
@@ -211,10 +237,10 @@ const char *attempt_load_game(State &state, std::string_view desc) {
         while (pos < desc.size() &&
                (desc[pos] == 'U' || desc[pos] == 'R' || desc[pos] == 'D' || desc[pos] == 'L')) {
             switch (desc[pos]) {
-                case 'U': state.clues[i] |= F_ADJ_UP; break;
-                case 'R': state.clues[i] |= F_ADJ_RIGHT; break;
-                case 'D': state.clues[i] |= F_ADJ_DOWN; break;
-                case 'L': state.clues[i] |= F_ADJ_LEFT; break;
+                case 'U': clues[i] |= F_ADJ_UP; break;
+                case 'R': clues[i] |= F_ADJ_RIGHT; break;
+                case 'D': clues[i] |= F_ADJ_DOWN; break;
+                case 'L': clues[i] |= F_ADJ_LEFT; break;
                 default: return "Expecting flag URDL in game description";
             }
             ++pos;
@@ -231,12 +257,12 @@ const char *attempt_load_game(State &state, std::string_view desc) {
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             for (const auto &adj : kAdjThan) {
-                if (state.clues(x, y) & adj.f) {
+                if (clues(x, y) & adj.f) {
                     int nx = x + adj.dx;
                     int ny = y + adj.dy;
-                    if (!state.clues.in_bounds(nx, ny))
+                    if (!clues.in_bounds(nx, ny))
                         return "Flags go off grid";
-                    if (state.clues(nx, ny) & adj.fo)
+                    if (clues(nx, ny) & adj.fo)
                         return "Flags contradicting each other";
                 }
             }
@@ -246,29 +272,15 @@ const char *attempt_load_game(State &state, std::string_view desc) {
     return nullptr;
 }
 
-std::unique_ptr<State> load_game(const Params &params, std::string_view desc,
-                                 const char **failure) {
-    auto state = blank_game(params);
-    if (const char *result = attempt_load_game(*state, desc)) {
-        if (failure)
-            *failure = result;
-        return nullptr;
-    }
-    return state;
-}
-
-ValidateStatus subsets_validate(const State &state,
-                                std::vector<unsigned int> *flags,
-                                std::vector<int> *counts_in) {
-    int w = state.w;
-    int h = state.h;
+ValidateStatus State::subsets_validate(std::vector<unsigned int> *flags,
+                                       std::vector<int> *counts_in) const {
     int area = w * h;
     bool hascounts = (counts_in != nullptr);
 
     ValidateStatus ret = STATUS_COMPLETE;
 
     for (int i = 0; i < area; ++i) {
-        if (state.known[i] != state.mask[i]) {
+        if (known[i] != mask[i]) {
             if (!flags && !hascounts)
                 return STATUS_UNFINISHED;
             ret = STATUS_UNFINISHED;
@@ -284,9 +296,9 @@ ValidateStatus subsets_validate(const State &state,
 
     /* Validate counts */
     for (int i = 0; i < area; ++i) {
-        if (state.known[i] == state.mask[i]) {
-            counts[state.known[i]]++;
-            if (counts[state.known[i]] > 1)
+        if (known[i] == mask[i]) {
+            counts[known[i]]++;
+            if (counts[known[i]] > 1)
                 ret = STATUS_INVALID;
             if (!flags && ret == STATUS_INVALID)
                 break;
@@ -300,7 +312,7 @@ ValidateStatus subsets_validate(const State &state,
                 break;
 
             int i = y * w + x;
-            if (state.known[i] != state.mask[i])
+            if (known[i] != mask[i])
                 continue;
 
             for (const auto &adj : kAdjThan) {
@@ -310,23 +322,23 @@ ValidateStatus subsets_validate(const State &state,
                     continue;
 
                 int i2 = y2 * w + x2;
-                if (state.known[i2] != state.mask[i2])
+                if (known[i2] != mask[i2])
                     continue;
 
                 /* Validate disjoint pairs only once */
-                if (!(state.clues[i] & adj.f) && (x2 < x || y2 < y))
+                if (!(clues[i] & adj.f) && (x2 < x || y2 < y))
                     continue;
 
-                unsigned int intersect = state.known[i] & state.known[i2];
+                unsigned int intersect = known[i] & known[i2];
 
-                if (state.clues[i] & adj.f) {
-                    if (intersect != state.known[i2]) {
+                if (clues[i] & adj.f) {
+                    if (intersect != known[i2]) {
                         ret = STATUS_INVALID;
                         if (flags)
                             (*flags)[static_cast<std::size_t>(i)] |= adj.f;
                     }
-                } else if (!(state.clues[i2] & adj.fo)) {
-                    if (intersect == state.known[i2] || intersect == state.known[i]) {
+                } else if (!(clues[i2] & adj.fo)) {
+                    if (intersect == known[i2] || intersect == known[i]) {
                         ret = STATUS_INVALID;
                         if (flags)
                             (*flags)[static_cast<std::size_t>(i)] |= adj.f;
@@ -343,9 +355,9 @@ ValidateStatus subsets_validate(const State &state,
  * Solver *
  * ****** */
 
-void subsets_sync_cube(const State &state, std::vector<bool> &cube) {
-    const int s = state.w * state.h;
-    const int n2 = 1 << state.n;
+void State::subsets_sync_cube(std::vector<bool> &cube) const {
+    const int s = w * h;
+    const int n2 = 1 << n;
 
     for (int i = 0; i < s; ++i) {
         for (int nj = 0; nj < n2; ++nj) {
@@ -353,11 +365,11 @@ void subsets_sync_cube(const State &state, std::vector<bool> &cube) {
                 continue;
 
             unsigned int u = static_cast<unsigned int>(nj);
-            if ((state.mask[i] & u) != u) {
+            if ((mask[i] & u) != u) {
                 solver_printf("\x1B[0;36mRemoving possibility %d from space %d due to missing mask\x1B[0m\n", nj, i);
                 cube[static_cast<std::size_t>(i * n2 + nj)] = false;
             }
-            if ((state.known[i] & u) != state.known[i]) {
+            if ((known[i] & u) != known[i]) {
                 solver_printf("\x1B[0;36mRemoving possibility %d from space %d due to confirmed bits\x1B[0m\n", nj, i);
                 cube[static_cast<std::size_t>(i * n2 + nj)] = false;
             }
@@ -365,17 +377,17 @@ void subsets_sync_cube(const State &state, std::vector<bool> &cube) {
     }
 }
 
-void subsets_cube_single_count(const State &state, const std::vector<int> &counts,
-                               std::vector<bool> &cube) {
-    const int s = state.w * state.h;
-    const int n2 = 1 << state.n;
+void State::subsets_cube_single_count(const std::vector<int> &counts,
+                                      std::vector<bool> &cube) const {
+    const int s = w * h;
+    const int n2 = 1 << n;
 
     for (int ni = 0; ni < n2; ++ni) {
         if (counts[static_cast<std::size_t>(ni)] != 1)
             continue;
 
         for (int j = 0; j < s; ++j) {
-            if (state.mask[j] == state.known[j])
+            if (mask[j] == known[j])
                 continue;
             if (!cube[static_cast<std::size_t>(j * n2 + ni)])
                 continue;
@@ -386,28 +398,27 @@ void subsets_cube_single_count(const State &state, const std::vector<int> &count
     }
 }
 
-int subsets_solve_apply_arrows(State &state) {
-    const int w = state.w, h = state.h;
+int State::subsets_solve_apply_arrows() {
     int ret = 0;
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
             for (const auto &adj : kAdjThan) {
-                if (!(state.clues[i1] & adj.f))
+                if (!(clues[i1] & adj.f))
                     continue;
                 int i2 = i1 + (adj.dy * w) + adj.dx;
 
-                unsigned int prev = state.known[i1];
-                state.known[i1] |= state.known[i2];
-                if (prev != state.known[i1]) {
+                unsigned int prev = known[i1];
+                known[i1] |= known[i2];
+                if (prev != known[i1]) {
                     solver_printf("\x1B[0;33mArrow pointing to %d confirms bits at %d\x1B[0m\n", i2, i1);
                     ++ret;
                 }
 
-                prev = state.mask[i2];
-                state.mask[i2] &= state.mask[i1];
-                if (prev != state.mask[i2]) {
+                prev = mask[i2];
+                mask[i2] &= mask[i1];
+                if (prev != mask[i2]) {
                     solver_printf("\x1B[0;33mArrow pointing from %d removes bits at %d\x1B[0m\n", i1, i2);
                     ++ret;
                 }
@@ -418,10 +429,10 @@ int subsets_solve_apply_arrows(State &state) {
     return ret;
 }
 
-int subsets_solve_single_position(State &state, const std::vector<int> &counts,
-                                  const std::vector<bool> &cube) {
-    const int s = state.w * state.h;
-    const int n2 = 1 << state.n;
+int State::subsets_solve_single_position(const std::vector<int> &counts,
+                                         const std::vector<bool> &cube) {
+    const int s = w * h;
+    const int n2 = 1 << n;
     int ret = 0;
 
     for (int nj = 0; nj < n2; ++nj) {
@@ -439,16 +450,16 @@ int subsets_solve_single_position(State &state, const std::vector<int> &counts,
             continue;
 
         solver_printf("\x1B[0;33mSpace %d must be %d\x1B[0m\n", found, nj);
-        state.known[found] = static_cast<unsigned int>(nj);
-        state.mask[found] = static_cast<unsigned int>(nj);
+        known[found] = static_cast<unsigned int>(nj);
+        mask[found] = static_cast<unsigned int>(nj);
         ++ret;
     }
     return ret;
 }
 
-int subsets_bits_from_cube(State &state, const std::vector<bool> &cube) {
-    const int s = state.w * state.h;
-    const int n2 = 1 << state.n;
+int State::subsets_bits_from_cube(const std::vector<bool> &cube) {
+    const int s = w * h;
+    const int n2 = 1 << n;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
@@ -463,16 +474,16 @@ int subsets_bits_from_cube(State &state, const std::vector<bool> &cube) {
             }
         }
 
-        unsigned int prev = state.known[i];
-        state.known[i] |= newknown;
-        if (prev != state.known[i]) {
+        unsigned int prev = known[i];
+        known[i] |= newknown;
+        if (prev != known[i]) {
             solver_printf("\x1B[0;33mPossibilities at %d confirms bits\x1B[0m\n", i);
             ++ret;
         }
 
-        prev = state.mask[i];
-        state.mask[i] &= newmask;
-        if (prev != state.mask[i]) {
+        prev = mask[i];
+        mask[i] &= newmask;
+        if (prev != mask[i]) {
             solver_printf("\x1B[0;33mPossibilities at %d removes bits\x1B[0m\n", i);
             ++ret;
         }
@@ -480,15 +491,15 @@ int subsets_bits_from_cube(State &state, const std::vector<bool> &cube) {
     return ret;
 }
 
-int subsets_solve_apply_arrows_advanced(const State &state, std::vector<bool> &cube) {
-    const int w = state.w, h = state.h, n2 = 1 << state.n;
+int State::subsets_solve_apply_arrows_advanced(std::vector<bool> &cube) const {
+    const int n2 = 1 << n;
     int ret = 0;
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
             for (const auto &adj : kAdjThan) {
-                if (!(state.clues[i1] & adj.f))
+                if (!(clues[i1] & adj.f))
                     continue;
                 int i2 = i1 + (adj.dy * w) + adj.dx;
 
@@ -516,15 +527,15 @@ int subsets_solve_apply_arrows_advanced(const State &state, std::vector<bool> &c
     return ret;
 }
 
-int subsets_disjoint(const State &state, std::vector<bool> &cube) {
-    const int w = state.w, h = state.h, n2 = 1 << state.n;
+int State::subsets_disjoint(std::vector<bool> &cube) const {
+    const int n2 = 1 << n;
     int ret = 0;
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
             for (const auto &adj : kAdjThan) {
-                if (state.clues[i1] & adj.f)
+                if (clues[i1] & adj.f)
                     continue;
 
                 int x2 = x + adj.dx;
@@ -533,10 +544,10 @@ int subsets_disjoint(const State &state, std::vector<bool> &cube) {
                     continue;
 
                 int i2 = i1 + (adj.dy * w) + adj.dx;
-                if (state.clues[i2] & adj.fo)
+                if (clues[i2] & adj.fo)
                     continue;
 
-                if (state.known[i1] != state.mask[i1]) {
+                if (known[i1] != mask[i1]) {
                     /* Remove the minimum and maximum sets */
                     if (cube[static_cast<std::size_t>(i1 * n2)] ||
                         cube[static_cast<std::size_t>(i1 * n2 + (n2 - 1))]) {
@@ -545,15 +556,15 @@ int subsets_disjoint(const State &state, std::vector<bool> &cube) {
                         cube[static_cast<std::size_t>(i1 * n2 + (n2 - 1))] = false;
                         ++ret;
                     }
-                } else if (state.known[i2] != state.mask[i2]) {
+                } else if (known[i2] != mask[i2]) {
                     /* Rule out every set in i2 that is not disjoint with the set at i1 */
                     for (int opt = 0; opt < n2; ++opt) {
                         if (!cube[static_cast<std::size_t>(i2 * n2 + opt)])
                             continue;
 
                         unsigned int uopt = static_cast<unsigned int>(opt);
-                        if ((state.known[i1] & uopt) != uopt &&
-                            (state.known[i1] & uopt) != state.known[i1])
+                        if ((known[i1] & uopt) != uopt &&
+                            (known[i1] & uopt) != known[i1])
                             continue;
 
                         solver_printf("\x1B[0;33mRemoving possibility %d from %d because it overlaps the set at %d \x1B[0m\n", opt, i2, i1);
@@ -568,34 +579,33 @@ int subsets_disjoint(const State &state, std::vector<bool> &cube) {
     return ret;
 }
 
-ValidateStatus subsets_solve_game(State &state) {
-    const int s = state.w * state.h;
-    const int n = state.n;
+ValidateStatus State::subsets_solve_game() {
+    const int s = w * h;
     const int n2 = 1 << n;
     std::vector<int> counts(static_cast<std::size_t>(s), 0);
     std::vector<bool> cube(static_cast<std::size_t>(s * n2), true);
 
     for (int i = 0; i < s; ++i) {
-        if (state.immutable[i])
+        if (immutable[i])
             continue;
-        state.known[i] = 0u;
-        state.mask[i] = all_bits(n);
+        known[i] = 0u;
+        mask[i] = all_bits(n);
     }
 
     ValidateStatus ret = STATUS_UNFINISHED;
-    while ((ret = subsets_validate(state, nullptr, &counts)) == STATUS_UNFINISHED) {
-        subsets_sync_cube(state, cube);
-        subsets_cube_single_count(state, counts, cube);
+    while ((ret = subsets_validate(nullptr, &counts)) == STATUS_UNFINISHED) {
+        subsets_sync_cube(cube);
+        subsets_cube_single_count(counts, cube);
 
-        if (subsets_solve_apply_arrows(state))
+        if (subsets_solve_apply_arrows())
             continue;
-        if (subsets_disjoint(state, cube))
+        if (subsets_disjoint(cube))
             continue;
-        if (subsets_bits_from_cube(state, cube))
+        if (subsets_bits_from_cube(cube))
             continue;
-        if (subsets_solve_single_position(state, counts, cube))
+        if (subsets_solve_single_position(counts, cube))
             continue;
-        if (subsets_solve_apply_arrows_advanced(state, cube))
+        if (subsets_solve_apply_arrows_advanced(cube))
             continue;
 
         break;
@@ -603,8 +613,6 @@ ValidateStatus subsets_solve_game(State &state) {
 
     return ret;
 }
-
-} // namespace
 
 class SubsetsGame final : public Game {
 public:
@@ -698,7 +706,7 @@ public:
             state->immutable[i] = 0u;
 
             State solved = *state;
-            if (subsets_solve_game(solved) != STATUS_COMPLETE)
+            if (solved.subsets_solve_game() != STATUS_COMPLETE)
                 state->immutable[i] = 1u;
         }
 
@@ -745,7 +753,7 @@ public:
     std::optional<std::string> solve(const GameState &orig, const GameState &,
                                      const char *, const char **error) const override {
         State solved = static_cast<const State &>(orig);
-        ValidateStatus result = subsets_solve_game(solved);
+        ValidateStatus result = solved.subsets_solve_game();
 
         if (result == STATUS_INVALID) {
             if (error) *error = "Puzzle is invalid.";
@@ -968,7 +976,7 @@ public:
                 break;
         }
 
-        if (subsets_validate(*ret, nullptr, nullptr) == STATUS_COMPLETE)
+        if (ret->subsets_validate(nullptr, nullptr) == STATUS_COMPLETE)
             ret->completed = true;
 
         return ret;
@@ -990,7 +998,7 @@ public:
         ds.bls = ds.blr * 2;
         assert(!ds.bl);
         ds.dr = dr.raw();
-        ds.bl = blitter_new(dr.raw(), ds.bls, ds.bls);
+        ds.bl = dr.blitter_new( ds.bls, ds.bls);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -1017,7 +1025,7 @@ public:
         ds->oldflags.assign(s, 0u);
         ds->oldknown.assign(s, 0u);
         ds->oldmask.assign(s, 0u);
-        subsets_validate(state, &ds->flags, &ds->counts);
+        state.subsets_validate(&ds->flags, &ds->counts);
         return ds;
     }
 
@@ -1044,10 +1052,10 @@ public:
             flash = (static_cast<int>(flashtime / kFlashFrame) & 1) != 0;
 
         if (oldstate != &state)
-            subsets_validate(state, &ds.flags, &ds.counts);
+            state.subsets_validate(&ds.flags, &ds.counts);
 
         if (ds.bl_on) {
-            blitter_load(dr.raw(), ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
+            dr.blitter_load( ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
             dr.update(ds.blx - ds.blr, ds.bly - ds.blr, ds.bls, ds.bls);
             ds.bl_on = false;
         }
@@ -1212,7 +1220,7 @@ public:
             ds.blx = ((ui.cx + 1) * tilesize) - 1;
             ds.bly = ((ui.cy + 1) * tilesize) - 1;
 
-            blitter_save(dr.raw(), ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
+            dr.blitter_save( ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
             ds.bl_on = true;
 
             dr.rect_corners(ds.blx, ds.bly, ds.blr - 1, COL_CURSOR);
@@ -1276,12 +1284,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1305,14 +1313,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::optional<std::string> aux;
         std::printf("Generating puzzle with parameters %s\n", game.encode_params(*params, true).c_str());
         std::string desc_gen = game.new_desc(*params, puzzles::Random(rs), aux, false);
         std::printf("Game ID: %s", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");
@@ -1324,7 +1331,7 @@ int main(int argc, char *argv[]) {
         auto solved = input->clone();
         auto &solved_st = static_cast<State &>(*solved);
 
-        ValidateStatus errcode = subsets_solve_game(solved_st);
+        ValidateStatus errcode = solved_st.subsets_solve_game();
 
         if (errcode == STATUS_INVALID)
             std::printf("Puzzle is INVALID.\n");

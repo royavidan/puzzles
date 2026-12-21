@@ -16,7 +16,7 @@
 
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 
 #undef grid
 #undef gridpos
@@ -163,24 +163,14 @@ struct DrawState : GameDrawState {
 
 namespace {
 
-struct SFreeDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
-};
-
-std::string fallback_symbol(Drawing dr, std::span<const char *const> candidates) {
-    std::unique_ptr<char, SFreeDeleter> raw(
-        text_fallback(dr.raw(), candidates.data(), static_cast<int>(candidates.size())));
-    return raw ? std::string(raw.get()) : std::string();
-}
-
 MathraxSymbols load_symbols(Drawing dr) {
     static constexpr std::array<const char *, 2> kMinusSigns = { "\xE2\x88\x92", "-" };
     static constexpr std::array<const char *, 2> kTimesSigns = { "\xC3\x97", "*" };
     static constexpr std::array<const char *, 2> kDivideSigns = { "\xC3\xB7", "/" };
     return {
-        fallback_symbol(dr, kMinusSigns),
-        fallback_symbol(dr, kTimesSigns),
-        fallback_symbol(dr, kDivideSigns),
+        dr.text_fallback(kMinusSigns),
+        dr.text_fallback(kTimesSigns),
+        dr.text_fallback(kDivideSigns),
     };
 }
 
@@ -300,7 +290,7 @@ void free_ctx(void *vctx) {
     delete static_cast<SolverCtx *>(vctx);
 }
 
-int mathrax_solver_apply_options(struct latin_solver *solver, SolverCtx *ctx, int diff) {
+int mathrax_solver_apply_options(LatinSolver *solver, SolverCtx *ctx, int diff) {
     int o = solver->o;
     int ret = 0;
     bool simple = (diff == DIFF_EASY);
@@ -340,19 +330,19 @@ int mathrax_solver_apply_options(struct latin_solver *solver, SolverCtx *ctx, in
     return ret;
 }
 
-bool mathrax_valid(struct latin_solver *, void *) {
+bool mathrax_valid(LatinSolver *, void *) {
     return true;
 }
 
-int mathrax_solver_easy(struct latin_solver *solver, void *vctx) {
+int mathrax_solver_easy(LatinSolver *solver, void *vctx) {
     return mathrax_solver_apply_options(solver, static_cast<SolverCtx *>(vctx), DIFF_EASY);
 }
 
-int mathrax_solver_normal(struct latin_solver *solver, void *vctx) {
+int mathrax_solver_normal(LatinSolver *solver, void *vctx) {
     return mathrax_solver_apply_options(solver, static_cast<SolverCtx *>(vctx), DIFF_NORMAL);
 }
 
-int mathrax_solver_tricky(struct latin_solver *solver, void *vctx) {
+int mathrax_solver_tricky(LatinSolver *solver, void *vctx) {
     return mathrax_solver_apply_options(solver, static_cast<SolverCtx *>(vctx), DIFF_TRICKY);
 }
 
@@ -363,15 +353,14 @@ const usersolver_t kMathraxSolvers[] = {
 int mathrax_solve(State &state, int maxdiff) {
     int o = state.o;
     auto ctx = std::make_unique<SolverCtx>(state);
-    struct latin_solver solver{};
+    LatinSolver solver;
 
-    latin_solver_alloc(&solver, state.grid.data(), o);
-    int diff = latin_solver_main(&solver, maxdiff,
+    solver.init(state.grid.data(), o);
+    int diff = solver.solve(maxdiff,
                                  DIFF_EASY, DIFF_NORMAL, DIFF_TRICKY,
                                  DIFF_TRICKY, DIFF_RECURSIVE,
                                  kMathraxSolvers, mathrax_valid, ctx.get(),
                                  clone_ctx, free_ctx);
-    latin_solver_free(&solver);
 
     if (diff == DIFF_IMPOSSIBLE) return -1;
     if (diff == DIFF_UNFINISHED) return 0;
@@ -687,8 +676,8 @@ public:
 
         State state(o);
         {
-            std::unique_ptr<digit, SFreeDeleter> gen(latin_generate(o, rs.raw()));
-            std::copy_n(gen.get(), s, state.grid.data());
+            auto gen = latin_generate_vec(o, rs.raw());
+            std::copy_n(gen.data(), s, state.grid.data());
         }
 
         for (int y = 0; y < co; ++y) {
@@ -1151,8 +1140,8 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int o = state.o;
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_grey_colour(dr.raw(), 1.0f);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_grey_colour( 1.0f);
         MathraxSymbols symbols = load_symbols(dr);
 
         for (int x = 0; x <= o; ++x)

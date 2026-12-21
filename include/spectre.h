@@ -1,9 +1,16 @@
 #ifndef PUZZLES_SPECTRE_H
 #define PUZZLES_SPECTRE_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <cstddef>
+#include <vector>
+
+#include "puzzles.h"
+
+typedef void (*spectre_tile_callback_fn)(void *ctx, const int *coords);
+
+#define SPECTRE_NVERTICES 14
+
+bool spectre_valid_hex_letter(char c);
 
 struct SpectrePatchParams {
     /*
@@ -26,55 +33,13 @@ struct SpectrePatchParams {
      * 'final_hex' is one of the letters GDJLXPSFY.
      * spectre_valid_hex_letter() will check that.
      */
-    int orientation;
-    size_t ncoords;
-    unsigned char *coords;
-    char final_hex;
+    int orientation = 0;
+    std::vector<unsigned char> coords;
+    char final_hex = 0;
+
+    void randomise(int w, int h, random_state *rs);
+    const char *validate() const;
+    void generate(int w, int h, spectre_tile_callback_fn cb, void *cbctx) const;
 };
 
-bool spectre_valid_hex_letter(char c);
-
-/*
- * Fill in SpectrePatchParams with a randomly selected set of
- * coordinates, in enough detail to generate a patch of tiling filling
- * a w x h area. The unit of measurement is 1/(2*sqrt(2)) of a Spectre
- * edge, i.e. such that a single Spectre edge at 45 degrees would
- * correspond to the vector (2,2).
- *
- * The 'coords' field of the structure will be filled in with a new
- * dynamically allocated array. Any previous pointer in that field
- * will be overwritten.
- */
-void spectre_tiling_randomise(struct SpectrePatchParams *params, int w, int h,
-                              random_state *rs);
-
-/*
- * Validate a SpectrePatchParams to ensure it contains no illegal
- * coordinates. Returns NULL if it's acceptable, or an error string if
- * not.
- */
-const char *spectre_tiling_params_invalid(
-    const struct SpectrePatchParams *params);
-
-/*
- * Generate the actual set of Spectre tiles from a SpectrePatchParams,
- * passing each one to a callback. The callback receives the vertices
- * of each point, in the form of an array of 4*14 integers. Each
- * vertex is represented by four consecutive integers in this array,
- * with the first two giving the x coordinate and the last two the y
- * coordinate. Each pair of integers a,b represent a single coordinate
- * whose value is a + b*sqrt(3). The unit of measurement is as above.
- */
-typedef void (*spectre_tile_callback_fn)(void *ctx, const int *coords);
-
-#define SPECTRE_NVERTICES 14
-
-void spectre_tiling_generate(
-    const struct SpectrePatchParams *params, int w, int h,
-    spectre_tile_callback_fn cb, void *cbctx);
-
-
-#ifdef __cplusplus
-}
-#endif
 #endif

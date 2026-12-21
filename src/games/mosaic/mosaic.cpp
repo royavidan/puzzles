@@ -729,9 +729,9 @@ public:
                 ++bits;
             }
             curr_ret <<= (8 - bits);
-            char hex[4];
-            std::snprintf(hex, sizeof(hex), "%02x", curr_ret);
-            ret += hex;
+            static constexpr char kHex[] = "0123456789abcdef";
+            ret.push_back(kHex[(curr_ret >> 4) & 0xFu]);
+            ret.push_back(kHex[curr_ret & 0xFu]);
         }
         return ret;
     }

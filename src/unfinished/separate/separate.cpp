@@ -234,18 +234,17 @@ std::vector<unsigned char> generate(int w, int h, int k, Random rs) {
     int m = 0;
 
     do {
-        std::unique_ptr<DSF, decltype(&dsf_free)> dsf(
-            divvy_rectangle(w, h, k, rs.raw()), &dsf_free);
+        DisjointSet dsf = divvy_rectangle(w, h, k, rs.raw());
 
         for (int i = 0, j = 0; i < wh; ++i) {
-            if (dsf_canonify(dsf.get(), i) == i) {
+            if (dsf.canonify(i) == i) {
                 sc.tmp[i] = j;
                 permutation[j * k + k - 1] = 0;
                 ++j;
             }
         }
         for (int i = 0; i < wh; ++i) {
-            int j = sc.tmp[dsf_canonify(dsf.get(), i)];
+            int j = sc.tmp[dsf.canonify(i)];
             int idx = permutation[j * k + k - 1]++;
             permutation[j * k + idx] = i;
         }

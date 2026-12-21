@@ -11,8 +11,8 @@
 		3701DC0B16E730ED00896D7D /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3701DC0A16E730ED00896D7D /* Foundation.framework */; };
 		3701DC0D16E730ED00896D7D /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3701DC0C16E730ED00896D7D /* CoreGraphics.framework */; };
 		3701DC1316E730ED00896D7D /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = 3701DC1116E730ED00896D7D /* InfoPlist.strings */; };
-		3701DC1516E730ED00896D7D /* ios.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC1416E730ED00896D7D /* ios.m */; };
-		3701DC1916E730ED00896D7D /* AppDelegate.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC1816E730ED00896D7D /* AppDelegate.m */; };
+		3701DC1516E730ED00896D7D /* ios.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC1416E730ED00896D7D /* ios.mm */; };
+		3701DC1916E730ED00896D7D /* AppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC1816E730ED00896D7D /* AppDelegate.mm */; };
 		3701DC6716E734A800896D7D /* blackbox.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC2F16E734A800896D7D /* blackbox.c */; };
 		3701DC6816E734A800896D7D /* bridges.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC3016E734A800896D7D /* bridges.c */; };
 		3701DC6916E734A800896D7D /* combi.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC3116E734A800896D7D /* combi.c */; };
@@ -67,9 +67,9 @@
 		3701DC9B16E734A800896D7D /* unruly.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC6416E734A800896D7D /* unruly.c */; };
 		3701DC9C16E734A800896D7D /* untangle.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DC6516E734A800896D7D /* untangle.c */; };
 		3701DCA516E7391800896D7D /* printing.c in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCA416E7391800896D7D /* printing.c */; };
-		3701DCA816E85D5D00896D7D /* GameView.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCA716E85D5D00896D7D /* GameView.m */; };
-		3701DCAB16E9D93F00896D7D /* GameListViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCAA16E9D93F00896D7D /* GameListViewController.m */; };
-		3701DCAE16E9DBC100896D7D /* GameViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCAD16E9DBC100896D7D /* GameViewController.m */; };
+		3701DCA816E85D5D00896D7D /* GameView.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCA716E85D5D00896D7D /* GameView.mm */; };
+		3701DCAB16E9D93F00896D7D /* GameListViewController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCAA16E9D93F00896D7D /* GameListViewController.mm */; };
+		3701DCAE16E9DBC100896D7D /* GameViewController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DCAD16E9DBC100896D7D /* GameViewController.mm */; };
 		3701DD0616EB171800896D7D /* blackbox-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DCE216EB171800896D7D /* blackbox-96d24.png */; };
 		3701DD0716EB171800896D7D /* bridges-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DCE316EB171800896D7D /* bridges-96d24.png */; };
 		3701DD0816EB171800896D7D /* cube-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DCE416EB171800896D7D /* cube-96d24.png */; };
@@ -106,11 +106,11 @@
 		3701DD2716EB171800896D7D /* unequal-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD0316EB171800896D7D /* unequal-96d24.png */; };
 		3701DD2816EB171800896D7D /* unruly-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD0416EB171800896D7D /* unruly-96d24.png */; };
 		3701DD2916EB171800896D7D /* untangle-96d24.png in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD0516EB171800896D7D /* untangle-96d24.png */; };
-		3701DD2F16EDBC9F00896D7D /* GameTypeController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD2E16EDBC9E00896D7D /* GameTypeController.m */; };
-		3701DD3216EDC7F200896D7D /* GameSettingsController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3116EDC7F200896D7D /* GameSettingsController.m */; };
-		3701DD3516EEEC9A00896D7D /* GameSettingsChoiceController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.m */; };
+		3701DD2F16EDBC9F00896D7D /* GameTypeController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD2E16EDBC9E00896D7D /* GameTypeController.mm */; };
+		3701DD3216EDC7F200896D7D /* GameSettingsController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3116EDC7F200896D7D /* GameSettingsController.mm */; };
+		3701DD3516EEEC9A00896D7D /* GameSettingsChoiceController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.mm */; };
 		3701DD3716F12AE000896D7D /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3701DD3616F12ADF00896D7D /* AudioToolbox.framework */; };
-		3701DD3A16F3959400896D7D /* GameHelpController.m in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3916F3959300896D7D /* GameHelpController.m */; };
+		3701DD3A16F3959400896D7D /* GameHelpController.mm in Sources */ = {isa = PBXBuildFile; fileRef = 3701DD3916F3959300896D7D /* GameHelpController.mm */; };
 		3701DD6516F3997400896D7D /* blackbox.html in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD3C16F3997300896D7D /* blackbox.html */; };
 		3701DD6616F3997400896D7D /* bridges.html in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD3D16F3997300896D7D /* bridges.html */; };
 		3701DD6716F3997400896D7D /* common.html in Resources */ = {isa = PBXBuildFile; fileRef = 3701DD3E16F3997300896D7D /* common.html */; };
@@ -289,10 +289,10 @@
 		3701DC0C16E730ED00896D7D /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		3701DC1016E730ED00896D7D /* Puzzles-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ios/Puzzles-Info.plist"; sourceTree = SOURCE_ROOT; };
 		3701DC1216E730ED00896D7D /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = ios/en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
-		3701DC1416E730ED00896D7D /* ios.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ios/ios.m; sourceTree = SOURCE_ROOT; };
+		3701DC1416E730ED00896D7D /* ios.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/ios.mm; sourceTree = SOURCE_ROOT; };
 		3701DC1616E730ED00896D7D /* Puzzles-Prefix.pch */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "ios/Puzzles-Prefix.pch"; sourceTree = SOURCE_ROOT; };
 		3701DC1716E730ED00896D7D /* AppDelegate.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ios/AppDelegate.h; sourceTree = SOURCE_ROOT; };
-		3701DC1816E730ED00896D7D /* AppDelegate.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ios/AppDelegate.m; sourceTree = SOURCE_ROOT; };
+		3701DC1816E730ED00896D7D /* AppDelegate.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/AppDelegate.mm; sourceTree = SOURCE_ROOT; };
 		3701DC2F16E734A800896D7D /* blackbox.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = src/games/blackbox/blackbox.c; sourceTree = SOURCE_ROOT; };
 		3701DC3016E734A800896D7D /* bridges.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = src/games/bridges/bridges.c; sourceTree = SOURCE_ROOT; };
 		3701DC3116E734A800896D7D /* combi.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = src/core/combi.c; sourceTree = SOURCE_ROOT; };
@@ -354,11 +354,11 @@
 		3701DCA316E7355500896D7D /* loopgen.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = include/loopgen.h; sourceTree = SOURCE_ROOT; };
 		3701DCA416E7391800896D7D /* printing.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = src/core/printing.c; sourceTree = SOURCE_ROOT; };
 		3701DCA616E85D5D00896D7D /* GameView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameView.h; sourceTree = SOURCE_ROOT; };
-		3701DCA716E85D5D00896D7D /* GameView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameView.m; sourceTree = SOURCE_ROOT; };
+		3701DCA716E85D5D00896D7D /* GameView.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameView.mm; sourceTree = SOURCE_ROOT; };
 		3701DCA916E9D93E00896D7D /* GameListViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameListViewController.h; sourceTree = SOURCE_ROOT; };
-		3701DCAA16E9D93F00896D7D /* GameListViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameListViewController.m; sourceTree = SOURCE_ROOT; };
+		3701DCAA16E9D93F00896D7D /* GameListViewController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameListViewController.mm; sourceTree = SOURCE_ROOT; };
 		3701DCAC16E9DBC000896D7D /* GameViewController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameViewController.h; sourceTree = SOURCE_ROOT; };
-		3701DCAD16E9DBC100896D7D /* GameViewController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameViewController.m; sourceTree = SOURCE_ROOT; };
+		3701DCAD16E9DBC100896D7D /* GameViewController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameViewController.mm; sourceTree = SOURCE_ROOT; };
 		3701DCE216EB171800896D7D /* blackbox-96d24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "blackbox-96d24.png"; path = "icons/blackbox-96d24.png"; sourceTree = "<group>"; };
 		3701DCE316EB171800896D7D /* bridges-96d24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "bridges-96d24.png"; path = "icons/bridges-96d24.png"; sourceTree = "<group>"; };
 		3701DCE416EB171800896D7D /* cube-96d24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "cube-96d24.png"; path = "icons/cube-96d24.png"; sourceTree = "<group>"; };
@@ -396,14 +396,14 @@
 		3701DD0416EB171800896D7D /* unruly-96d24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "unruly-96d24.png"; path = "icons/unruly-96d24.png"; sourceTree = "<group>"; };
 		3701DD0516EB171800896D7D /* untangle-96d24.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "untangle-96d24.png"; path = "icons/untangle-96d24.png"; sourceTree = "<group>"; };
 		3701DD2D16EDBC9E00896D7D /* GameTypeController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameTypeController.h; sourceTree = SOURCE_ROOT; };
-		3701DD2E16EDBC9E00896D7D /* GameTypeController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameTypeController.m; sourceTree = SOURCE_ROOT; };
+		3701DD2E16EDBC9E00896D7D /* GameTypeController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameTypeController.mm; sourceTree = SOURCE_ROOT; };
 		3701DD3016EDC7F100896D7D /* GameSettingsController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameSettingsController.h; sourceTree = SOURCE_ROOT; };
-		3701DD3116EDC7F200896D7D /* GameSettingsController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameSettingsController.m; sourceTree = SOURCE_ROOT; };
+		3701DD3116EDC7F200896D7D /* GameSettingsController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameSettingsController.mm; sourceTree = SOURCE_ROOT; };
 		3701DD3316EEEC9800896D7D /* GameSettingsChoiceController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameSettingsChoiceController.h; sourceTree = SOURCE_ROOT; };
-		3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameSettingsChoiceController.m; sourceTree = SOURCE_ROOT; };
+		3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameSettingsChoiceController.mm; sourceTree = SOURCE_ROOT; };
 		3701DD3616F12ADF00896D7D /* AudioToolbox.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AudioToolbox.framework; path = System/Library/Frameworks/AudioToolbox.framework; sourceTree = SDKROOT; };
 		3701DD3816F3959100896D7D /* GameHelpController.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ios/GameHelpController.h; sourceTree = SOURCE_ROOT; };
-		3701DD3916F3959300896D7D /* GameHelpController.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = ios/GameHelpController.m; sourceTree = SOURCE_ROOT; };
+		3701DD3916F3959300896D7D /* GameHelpController.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = ios/GameHelpController.mm; sourceTree = SOURCE_ROOT; };
 		3701DD3C16F3997300896D7D /* blackbox.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = docs/html/blackbox.html; sourceTree = "<group>"; };
 		3701DD3D16F3997300896D7D /* bridges.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = docs/html/bridges.html; sourceTree = "<group>"; };
 		3701DD3E16F3997300896D7D /* common.html */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.html; path = docs/html/common.html; sourceTree = "<group>"; };
@@ -636,22 +636,22 @@
 			isa = PBXGroup;
 			children = (
 				3701DC1716E730ED00896D7D /* AppDelegate.h */,
-				3701DC1816E730ED00896D7D /* AppDelegate.m */,
+				3701DC1816E730ED00896D7D /* AppDelegate.mm */,
 				3701DCA916E9D93E00896D7D /* GameListViewController.h */,
-				3701DCAA16E9D93F00896D7D /* GameListViewController.m */,
+				3701DCAA16E9D93F00896D7D /* GameListViewController.mm */,
 				3701DCAC16E9DBC000896D7D /* GameViewController.h */,
-				3701DCAD16E9DBC100896D7D /* GameViewController.m */,
+				3701DCAD16E9DBC100896D7D /* GameViewController.mm */,
 				F148CEBD2629315100CA17E1 /* generated-games.h */,
 				3701DCA616E85D5D00896D7D /* GameView.h */,
-				3701DCA716E85D5D00896D7D /* GameView.m */,
+				3701DCA716E85D5D00896D7D /* GameView.mm */,
 				3701DD2D16EDBC9E00896D7D /* GameTypeController.h */,
-				3701DD2E16EDBC9E00896D7D /* GameTypeController.m */,
+				3701DD2E16EDBC9E00896D7D /* GameTypeController.mm */,
 				3701DD3016EDC7F100896D7D /* GameSettingsController.h */,
-				3701DD3116EDC7F200896D7D /* GameSettingsController.m */,
+				3701DD3116EDC7F200896D7D /* GameSettingsController.mm */,
 				3701DD3316EEEC9800896D7D /* GameSettingsChoiceController.h */,
-				3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.m */,
+				3701DD3416EEEC9900896D7D /* GameSettingsChoiceController.mm */,
 				3701DD3816F3959100896D7D /* GameHelpController.h */,
-				3701DD3916F3959300896D7D /* GameHelpController.m */,
+				3701DD3916F3959300896D7D /* GameHelpController.mm */,
 				3701DC2E16E7330700896D7D /* Core */,
 				37F367882513250000E35EFD /* Images.xcassets */,
 				3701DC0F16E730ED00896D7D /* Supporting Files */,
@@ -664,7 +664,7 @@
 			children = (
 				3701DC1016E730ED00896D7D /* Puzzles-Info.plist */,
 				3701DC1116E730ED00896D7D /* InfoPlist.strings */,
-				3701DC1416E730ED00896D7D /* ios.m */,
+				3701DC1416E730ED00896D7D /* ios.mm */,
 				3701DC1616E730ED00896D7D /* Puzzles-Prefix.pch */,
 				37DDFDC016F78FE2007B6287 /* inprogress.png */,
 				3782E85E16FEBFA20040B261 /* inprogress@2x.png */,
@@ -1228,8 +1228,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				3701DC1516E730ED00896D7D /* ios.m in Sources */,
-				3701DC1916E730ED00896D7D /* AppDelegate.m in Sources */,
+				3701DC1516E730ED00896D7D /* ios.mm in Sources */,
+				3701DC1916E730ED00896D7D /* AppDelegate.mm in Sources */,
 				3701DC6716E734A800896D7D /* blackbox.c in Sources */,
 				3701DC6816E734A800896D7D /* bridges.c in Sources */,
 				F1EFAA9A1DE3A09C008C6D7F /* palisade.c in Sources */,
@@ -1301,13 +1301,13 @@
 				3701DC9B16E734A800896D7D /* unruly.c in Sources */,
 				3701DC9C16E734A800896D7D /* untangle.c in Sources */,
 				3701DCA516E7391800896D7D /* printing.c in Sources */,
-				3701DCA816E85D5D00896D7D /* GameView.m in Sources */,
-				3701DCAB16E9D93F00896D7D /* GameListViewController.m in Sources */,
-				3701DCAE16E9DBC100896D7D /* GameViewController.m in Sources */,
-				3701DD2F16EDBC9F00896D7D /* GameTypeController.m in Sources */,
-				3701DD3216EDC7F200896D7D /* GameSettingsController.m in Sources */,
-				3701DD3516EEEC9A00896D7D /* GameSettingsChoiceController.m in Sources */,
-				3701DD3A16F3959400896D7D /* GameHelpController.m in Sources */,
+				3701DCA816E85D5D00896D7D /* GameView.mm in Sources */,
+				3701DCAB16E9D93F00896D7D /* GameListViewController.mm in Sources */,
+				3701DCAE16E9DBC100896D7D /* GameViewController.mm in Sources */,
+				3701DD2F16EDBC9F00896D7D /* GameTypeController.mm in Sources */,
+				3701DD3216EDC7F200896D7D /* GameSettingsController.mm in Sources */,
+				3701DD3516EEEC9A00896D7D /* GameSettingsChoiceController.mm in Sources */,
+				3701DD3A16F3959400896D7D /* GameHelpController.mm in Sources */,
 				F1EFAA991DE3A09C008C6D7F /* findloop.c in Sources */,
 				3786A3271AA83A9000B052ED /* flood.c in Sources */,
 				F1F6F9952638F95D00BB7BB0 /* mosaic.c in Sources */,

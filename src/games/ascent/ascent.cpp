@@ -123,35 +123,6 @@ constexpr bool is_hexagonal(int mode) noexcept {
     return mode == MODE_HEXAGON || mode == MODE_HONEYCOMB;
 }
 
-struct BitArray {
-    std::vector<unsigned char> data;
-
-    BitArray() = default;
-    explicit BitArray(int bits) : data(static_cast<std::size_t>((bits + 7) / 8), 0) {}
-
-    void resize(int bits) {
-        data.assign(static_cast<std::size_t>((bits + 7) / 8), 0);
-    }
-
-    void clear() {
-        std::fill(data.begin(), data.end(), 0);
-    }
-
-    bool empty() const noexcept { return data.empty(); }
-
-    bool get(int i) const noexcept {
-        return (data[static_cast<std::size_t>(i / 8)] & (1u << (i % 8))) != 0;
-    }
-
-    void set(int i) noexcept {
-        data[static_cast<std::size_t>(i / 8)] |= static_cast<unsigned char>(1u << (i % 8));
-    }
-
-    void clr(int i) noexcept {
-        data[static_cast<std::size_t>(i / 8)] &= static_cast<unsigned char>(~(1u << (i % 8)));
-    }
-};
-
 struct Step {
     int dx, dy;
 };
@@ -261,18 +232,28 @@ constexpr std::array<PresetSpec, 6> kHexagonalPresets = {{
 
 constexpr std::size_t kDefaultPreset = 0;
 
+struct UI;
+
 struct State : Cloneable<State, GameState> {
     int w = 0;
     int h = 0;
     int mode = MODE_RECT;
 
     Grid2D<Number> grid;
-    BitArray immutable;
+    std::vector<bool> immutable;
     std::vector<int> path;
 
     Number last = 0;
     bool completed = false;
     bool cheated = false;
+
+    Number ascent_follow_path(Cell i, Cell prev, int *length) const;
+    int ascent_count_segments(Cell i) const;
+    std::optional<std::string> ascent_mouse_click(UI &ui, int gx, int gy,
+                                                  int button, bool keyboard) const;
+    bool ascent_modify_path(char move, Cell i, Cell i2);
+    void ascent_clean_path();
+    bool ascent_apply_path(const std::vector<Cell> &positions);
 };
 
 struct UI : GameUI {
@@ -333,7 +314,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (bl && dr_)
-            blitter_free(dr_, bl);
+            dr_->blitter_free( bl);
     }
 };
 
@@ -430,17 +411,18 @@ bool check_completion(const Grid2D<Number> &grid, int mode) {
     return true;
 }
 
-Number ascent_follow_path(const State &state, Cell i, Cell prev, int *length) {
-    int w = state.w;
-    const Movement &movement = movement_for_mode(state.mode);
+} // namespace
+
+Number State::ascent_follow_path(Cell i, Cell prev, int *length) const {
+    const Movement &movement = movement_for_mode(mode);
     Cell i2 = i;
     Cell start = prev;
     int len = 0;
 
-    while (state.grid[i] == kNumberEmpty && i != start) {
+    while (grid[i] == kNumberEmpty && i != start) {
         int dir = 0;
         for (; dir < movement.dircount; ++dir) {
-            if (!(state.path[static_cast<std::size_t>(i)] & (1 << dir))) continue;
+            if (!(path[static_cast<std::size_t>(i)] & (1 << dir))) continue;
             i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
             if (i2 != prev) break;
         }
@@ -458,8 +440,10 @@ Number ascent_follow_path(const State &state, Cell i, Cell prev, int *length) {
     }
 
     if (length) *length = len;
-    return state.grid[i];
+    return grid[i];
 }
+
+namespace {
 
 void update_path_hints(std::vector<Number> &prevhints,
                        std::vector<Number> &nexthints,
@@ -475,7 +459,7 @@ void update_path_hints(std::vector<Number> &prevhints,
             continue;
 
         int len = 0;
-        Number other = ascent_follow_path(state, i, kCellNone, &len);
+        Number other = state.ascent_follow_path(i, kCellNone, &len);
         if (other >= 0) {
             Number hint = other - len;
             prevhints[static_cast<std::size_t>(i)] = hint >= 0 ? hint : kNumberWall;
@@ -496,13 +480,13 @@ void reverse_path(int i1, int i2, std::vector<Cell> &path) {
 }
 
 int backbite_left(Step step, int n, std::vector<Cell> &path,
-                  int w, int h, const BitArray *walls) {
+                  int w, int h, const std::vector<bool> &walls) {
     int neighx = (path[0] % w) + step.dx;
     int neighy = (path[0] / w) + step.dy;
     if (neighx < 0 || neighx >= w || neighy < 0 || neighy >= h) return n;
 
     int neigh = neighy * w + neighx;
-    if (walls && walls->get(neigh)) return n;
+    if (!walls.empty() && walls[static_cast<std::size_t>(neigh)]) return n;
 
     for (int i = 1; i < n; ++i) {
         if (neigh == path[static_cast<std::size_t>(i)]) {
@@ -517,13 +501,13 @@ int backbite_left(Step step, int n, std::vector<Cell> &path,
 }
 
 int backbite_right(Step step, int n, std::vector<Cell> &path,
-                   int w, int h, const BitArray *walls) {
+                   int w, int h, const std::vector<bool> &walls) {
     int neighx = (path[static_cast<std::size_t>(n - 1)] % w) + step.dx;
     int neighy = (path[static_cast<std::size_t>(n - 1)] / w) + step.dy;
     if (neighx < 0 || neighx >= w || neighy < 0 || neighy >= h) return n;
 
     int neigh = neighy * w + neighx;
-    if (walls && walls->get(neigh)) return n;
+    if (!walls.empty() && walls[static_cast<std::size_t>(neigh)]) return n;
 
     for (int i = n - 2; i >= 0; --i) {
         if (neigh == path[static_cast<std::size_t>(i)]) {
@@ -537,7 +521,7 @@ int backbite_right(Step step, int n, std::vector<Cell> &path,
 }
 
 int backbite(Step step, int n, std::vector<Cell> &path,
-             int w, int h, Random rs, const BitArray *walls) {
+             int w, int h, Random rs, const std::vector<bool> &walls) {
     return rs.upto(2) ? backbite_left(step, n, path, w, h, walls)
                       : backbite_right(step, n, path, w, h, walls);
 }
@@ -546,51 +530,47 @@ std::optional<Grid2D<Number>> generate_hamiltonian_path(int w, int h, Random rs,
                                                         const Params &params) {
     int s = w * h;
     std::vector<Cell> path(static_cast<std::size_t>(s));
-    BitArray walls;
-    const BitArray *walls_ptr = nullptr;
+    std::vector<bool> walls;
     int n = 1, attempts = 0, wallcount = 0;
 
     const Movement &movement = movement_for_mode(params.mode);
 
     if (params.mode == MODE_HEXAGON) {
         int center = h / 2;
-        walls.resize(s);
-        walls_ptr = &walls;
+        walls.assign(static_cast<std::size_t>(s), false);
         for (int j1 = 1; j1 <= center; ++j1) {
             for (int j2 = 0; j2 < j1; ++j2) {
                 int i = ((center - j1) * w) + j2;
-                walls.set(i);
-                walls.set(s - (i + 1));
+                walls[static_cast<std::size_t>(i)] = true;
+                walls[static_cast<std::size_t>(s - (i + 1))] = true;
                 wallcount += 2;
             }
         }
     }
     if (params.mode == MODE_HONEYCOMB) {
-        walls.resize(s);
-        walls_ptr = &walls;
+        walls.assign(static_cast<std::size_t>(s), false);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < y / 2; ++x) {
-                walls.set(y * w + (w - x - 1));
+                walls[static_cast<std::size_t>(y * w + (w - x - 1))] = true;
                 ++wallcount;
             }
             int extra = ((h | y) & 1) ? 0 : 1;
             for (int x = 0; x + extra < (h - y) / 2; ++x) {
-                walls.set(y * w + x);
+                walls[static_cast<std::size_t>(y * w + x)] = true;
                 ++wallcount;
             }
         }
     }
     if (params.mode == MODE_EDGES) {
-        walls.resize(s);
-        walls_ptr = &walls;
+        walls.assign(static_cast<std::size_t>(s), false);
         for (int i = 0; i < w; ++i) {
-            walls.set(i);
-            walls.set(i + w * (h - 1));
+            walls[static_cast<std::size_t>(i)] = true;
+            walls[static_cast<std::size_t>(i + w * (h - 1))] = true;
             wallcount += 2;
         }
         for (int i = 1; i < h - 1; ++i) {
-            walls.set(w * i);
-            walls.set(w * i + (w - 1));
+            walls[static_cast<std::size_t>(w * i)] = true;
+            walls[static_cast<std::size_t>(w * i + (w - 1))] = true;
             wallcount += 2;
         }
     }
@@ -598,12 +578,12 @@ std::optional<Grid2D<Number>> generate_hamiltonian_path(int w, int h, Random rs,
     int start = 0;
     do {
         start = static_cast<int>(rs.upto(static_cast<unsigned long>(s)));
-    } while (walls_ptr && walls_ptr->get(start));
+    } while (!walls.empty() && walls[static_cast<std::size_t>(start)]);
     path[0] = start;
 
     while (n + wallcount < s && attempts < kMaxAttempts) {
         Step step = movement.dirs[rs.upto(static_cast<unsigned long>(movement.dircount))];
-        int nn = backbite(step, n, path, w, h, rs, walls_ptr);
+        int nn = backbite(step, n, path, w, h, rs, walls);
         if (n == nn)
             ++attempts;
         else
@@ -645,147 +625,163 @@ struct SolverScratch {
     Grid2D<Number> grid;
     Number end = 0;
 
-    BitArray marks;
+    std::vector<bool> marks;
     std::vector<int> path;
     bool found_endpoints = false;
-    BitArray overlap;
+    std::vector<bool> overlap;
 
     SolverScratch(int w_, int h_, int mode_, Number last)
         : w(w_), h(h_), mode(mode_), movement(&movement_for_mode(mode_)),
           positions(static_cast<std::size_t>(w_ * h_), kCellNone),
           grid(w_, h_, kNumberEmpty),
           end(last),
-          marks(w_ * h_ * w_ * h_),
+          marks(static_cast<std::size_t>(w_ * h_ * w_ * h_), false),
           path(static_cast<std::size_t>(w_ * h_), 0),
-          overlap(w_ * h_ * 2) {}
+          overlap(static_cast<std::size_t>(w_ * h_ * 2), false) {}
+
+    int solver_place(Cell pos, Number num);
+    int solver_single_position();
+    int solver_single_number(bool simple);
+    int solver_near(Cell near, Number num, int distance);
+    int solver_proximity_simple();
+    int solver_proximity_full();
+    void solver_debug_path() const;
+    void solver_initialize_path();
+    int solver_update_path();
+    int solver_remove_endpoints();
+    int solver_adjacent_path();
+    int solver_remove_path();
+    int solver_remove_blocks();
+    int solver_overlap();
+    void solver_edges();
+    bool ascent_add_edges(Grid2D<Number> &target_grid, const Params &params, Random rs);
+    bool ascent_remove_numbers(Grid2D<Number> &target_grid, const Params &params, Random rs);
 };
 
-int solver_place(SolverScratch &scratch, Cell pos, Number num) {
-    int w = scratch.w, s = w * scratch.h;
+int SolverScratch::solver_place(Cell pos, Number num) {
+    int s = w * h;
 
-    scratch.grid[pos] = num;
+    grid[pos] = num;
     auto nidx = static_cast<std::size_t>(num);
-    scratch.positions[nidx] = (scratch.positions[nidx] == kCellNone ? pos : kCellMultiple);
+    positions[nidx] = (positions[nidx] == kCellNone ? pos : kCellMultiple);
 
     for (Cell i = 0; i < s; ++i) {
         if (i == pos) continue;
-        scratch.marks.clr(i * s + num);
+        marks[static_cast<std::size_t>(i * s + num)] = false;
     }
 
-    for (Number n = 0; n < scratch.end; ++n) {
+    for (Number n = 0; n < end; ++n) {
         if (n == num) continue;
-        scratch.marks.clr(pos * s + n);
+        marks[static_cast<std::size_t>(pos * s + n)] = false;
     }
 
     solver_printf("Placing %d at %d,%d\n", num + 1, pos % w, pos / w);
     return 1;
 }
 
-int solver_single_position(SolverScratch &scratch) {
-    int s = scratch.w * scratch.h;
+int SolverScratch::solver_single_position() {
+    int s = w * h;
     int ret = 0;
 
-    for (Number n = 0; n <= scratch.end; ++n) {
-        if (scratch.positions[static_cast<std::size_t>(n)] != kCellNone) continue;
+    for (Number n = 0; n <= end; ++n) {
+        if (positions[static_cast<std::size_t>(n)] != kCellNone) continue;
         Cell found = kCellNone;
         for (Cell i = 0; i < s; ++i) {
-            if (scratch.grid[i] != kNumberEmpty) continue;
-            if (!scratch.marks.get(i * s + n)) continue;
+            if (grid[i] != kNumberEmpty) continue;
+            if (!marks[static_cast<std::size_t>(i * s + n)]) continue;
             found = (found == kCellNone) ? i : kCellMultiple;
         }
         assert(found != kCellNone);
         if (found >= 0) {
             solver_printf("Single possibility for number %d\n", n + 1);
-            ret += solver_place(scratch, found, n);
+            ret += solver_place(found, n);
         }
     }
     return ret;
 }
 
-int solver_single_number(SolverScratch &scratch, bool simple) {
-    int w = scratch.w, s = w * scratch.h;
+int SolverScratch::solver_single_number(bool simple) {
+    int s = w * h;
     int ret = 0;
 
     for (Cell i = 0; i < s; ++i) {
-        if (scratch.grid[i] != kNumberEmpty) continue;
+        if (grid[i] != kNumberEmpty) continue;
         Number found = kNumberEmpty;
-        for (Number n = 0; n <= scratch.end; ++n) {
-            if (!scratch.marks.get(i * s + n)) continue;
+        for (Number n = 0; n <= end; ++n) {
+            if (!marks[static_cast<std::size_t>(i * s + n)]) continue;
             found = (found == kNumberEmpty) ? n : kNumberWall;
         }
         assert(found != kNumberEmpty);
         if (found >= 0) {
             if (simple &&
-                (found == 0 || scratch.positions[static_cast<std::size_t>(found - 1)] == -1) &&
-                (found == scratch.end || scratch.positions[static_cast<std::size_t>(found + 1)] == -1)) {
+                (found == 0 || positions[static_cast<std::size_t>(found - 1)] == -1) &&
+                (found == end || positions[static_cast<std::size_t>(found + 1)] == -1)) {
                 solver_printf("Ignoring possibility %d for cell %d,%d\n", found + 1, i % w, i / w);
                 continue;
             }
             solver_printf("Single possibility for cell %d,%d\n", i % w, i / w);
-            ret += solver_place(scratch, i, found);
+            ret += solver_place(i, found);
         }
     }
     return ret;
 }
 
-int solver_near(SolverScratch &scratch, Cell near, Number num, int distance) {
-    int w = scratch.w, s = scratch.h * w;
+int SolverScratch::solver_near(Cell near, Number num, int distance) {
+    int s = h * w;
     int ret = 0;
     assert(num >= 0 && num < s);
 
     for (Cell i = 0; i < s; ++i) {
-        if (!scratch.marks.get(i * s + num)) continue;
+        if (!marks[static_cast<std::size_t>(i * s + num)]) continue;
         int hdist = (i % w) - (near % w);
         int vdist = (i / w) - (near / w);
-        if (scratch.mode == MODE_ORTHOGONAL ||
-            (is_hexagonal(scratch.mode) && ((hdist < 0 && vdist < 0) || (hdist > 0 && vdist > 0)))) {
+        if (mode == MODE_ORTHOGONAL ||
+            (is_hexagonal(mode) && ((hdist < 0 && vdist < 0) || (hdist > 0 && vdist > 0)))) {
             if (std::abs(hdist) + std::abs(vdist) <= distance) continue;
         } else {
             if (std::max(std::abs(hdist), std::abs(vdist)) <= distance) continue;
         }
-        scratch.marks.clr(i * s + num);
+        marks[static_cast<std::size_t>(i * s + num)] = false;
         ++ret;
     }
 
     if (ret) {
         solver_printf("Removed %d mark%s of %d for being too far away from %d,%d (%d)\n",
-                      ret, ret != 1 ? "s" : "", num + 1, near % w, near / w, scratch.grid[near] + 1);
+                      ret, ret != 1 ? "s" : "", num + 1, near % w, near / w, grid[near] + 1);
     }
     return ret;
 }
 
-int solver_proximity_simple(SolverScratch &scratch) {
-    Number end = scratch.end;
+int SolverScratch::solver_proximity_simple() {
     int ret = 0;
 
     for (Number n = 0; n <= end; ++n) {
-        Cell i = scratch.positions[static_cast<std::size_t>(n)];
+        Cell i = positions[static_cast<std::size_t>(n)];
         if (i < 0) continue;
 
-        if (n > 0 && scratch.positions[static_cast<std::size_t>(n - 1)] == kCellNone)
-            ret += solver_near(scratch, i, n - 1, 1);
-        if (n < end - 1 && scratch.positions[static_cast<std::size_t>(n + 1)] == kCellNone)
-            ret += solver_near(scratch, i, n + 1, 1);
+        if (n > 0 && positions[static_cast<std::size_t>(n - 1)] == kCellNone)
+            ret += solver_near(i, n - 1, 1);
+        if (n < end - 1 && positions[static_cast<std::size_t>(n + 1)] == kCellNone)
+            ret += solver_near(i, n + 1, 1);
     }
     return ret;
 }
 
-int solver_proximity_full(SolverScratch &scratch) {
-    Number end = scratch.end;
+int SolverScratch::solver_proximity_full() {
     int ret = 0;
 
     for (Number n = 0; n <= end; ++n) {
-        Cell i = scratch.positions[static_cast<std::size_t>(n)];
+        Cell i = positions[static_cast<std::size_t>(n)];
         if (i < 0) continue;
 
         Number n2 = n - 1;
-        while (n2 >= 0 && scratch.positions[static_cast<std::size_t>(n2)] == kCellNone) {
-            ret += solver_near(scratch, i, n2, std::abs(n - n2));
+        while (n2 >= 0 && positions[static_cast<std::size_t>(n2)] == kCellNone) {
+            ret += solver_near(i, n2, std::abs(n - n2));
             --n2;
         }
         n2 = n + 1;
-        while (n2 <= end - 1 && scratch.positions[static_cast<std::size_t>(n2)] == kCellNone) {
-            ret += solver_near(scratch, i, n2, std::abs(n - n2));
+        while (n2 <= end - 1 && positions[static_cast<std::size_t>(n2)] == kCellNone) {
+            ret += solver_near(i, n2, std::abs(n - n2));
             ++n2;
         }
     }
@@ -801,18 +797,17 @@ int ascent_find_direction(Cell i1, Cell i2, int w, const Movement &movement) noe
 }
 
 #ifdef STANDALONE_SOLVER
-void solver_debug_path(const SolverScratch &scratch) {
-    if (!solver_verbose || scratch.movement->dircount != 8) return;
+void SolverScratch::solver_debug_path() const {
+    if (!solver_verbose || movement->dircount != 8) return;
 
-    int w = scratch.w, h = scratch.h;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
-            int p = scratch.path[static_cast<std::size_t>(y * w + x)];
+            int p = path[static_cast<std::size_t>(y * w + x)];
             std::printf("%c%c%c", (p & 1) ? '\\' : ' ', (p & 2) ? '|' : ' ', (p & 4) ? '/' : ' ');
         }
         std::printf("\n");
         for (int x = 0; x < w; ++x) {
-            int p = scratch.path[static_cast<std::size_t>(y * w + x)];
+            int p = path[static_cast<std::size_t>(y * w + x)];
             char c = ((p & kFlagEndpoint) && (p & kFlagComplete)) ? '#'
                    : (p & kFlagEndpoint) ? 'O'
                    : (p & kFlagComplete) ? 'X' : '*';
@@ -820,127 +815,125 @@ void solver_debug_path(const SolverScratch &scratch) {
         }
         std::printf("\n");
         for (int x = 0; x < w; ++x) {
-            int p = scratch.path[static_cast<std::size_t>(y * w + x)];
+            int p = path[static_cast<std::size_t>(y * w + x)];
             std::printf("%c%c%c", (p & 32) ? '/' : ' ', (p & 64) ? '|' : ' ', (p & 128) ? '\\' : ' ');
         }
         std::printf("\n");
     }
 }
 #else
-inline void solver_debug_path(const SolverScratch &) {}
+inline void SolverScratch::solver_debug_path() const {}
 #endif
 
-void solver_initialize_path(SolverScratch &scratch) {
-    int w = scratch.w, h = scratch.h;
+void SolverScratch::solver_initialize_path() {
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int mask = kFlagEndpoint;
-            for (int dir = 0; dir < scratch.movement->dircount; ++dir) {
-                int x2 = x + scratch.movement->dirs[dir].dx;
-                int y2 = y + scratch.movement->dirs[dir].dy;
+            for (int dir = 0; dir < movement->dircount; ++dir) {
+                int x2 = x + movement->dirs[dir].dx;
+                int y2 = y + movement->dirs[dir].dy;
                 if (x2 < 0 || x2 >= w || y2 < 0 || y2 >= h)
                     continue;
                 mask |= (1 << dir);
             }
-            scratch.path[static_cast<std::size_t>(y * w + x)] = mask;
+            path[static_cast<std::size_t>(y * w + x)] = mask;
         }
     }
-    solver_debug_path(scratch);
+    solver_debug_path();
 }
 
-int solver_update_path(SolverScratch &scratch) {
-    int w = scratch.w, h = scratch.h, s = w * h;
-    Number end = scratch.end;
+int SolverScratch::solver_update_path() {
+    int s = w * h;
     int ret = 0;
 
-    Cell ib = scratch.positions[0];
-    Cell ic = scratch.positions[static_cast<std::size_t>(end)];
-    if (!scratch.found_endpoints && ib != kCellNone && ic != kCellNone) {
-        scratch.found_endpoints = true;
+    Cell ib = positions[0];
+    Cell ic = positions[static_cast<std::size_t>(end)];
+    if (!found_endpoints && ib != kCellNone && ic != kCellNone) {
+        found_endpoints = true;
         ++ret;
         for (Cell i = 0; i < s; ++i) {
             if (i == ib || i == ic) continue;
-            scratch.path[static_cast<std::size_t>(i)] &= ~kFlagEndpoint;
+            path[static_cast<std::size_t>(i)] &= ~kFlagEndpoint;
         }
     }
 
-    Cell i = scratch.positions[1];
+    Cell i = positions[1];
     if (i != kCellNone && ib != kCellNone &&
-        !(scratch.path[static_cast<std::size_t>(ib)] & kFlagComplete)) {
-        scratch.path[static_cast<std::size_t>(ib)] =
-            (1 << ascent_find_direction(ib, i, w, *scratch.movement)) | kFlagEndpoint;
+        !(path[static_cast<std::size_t>(ib)] & kFlagComplete)) {
+        path[static_cast<std::size_t>(ib)] =
+            (1 << ascent_find_direction(ib, i, w, *movement)) | kFlagEndpoint;
     }
 
-    i = scratch.positions[static_cast<std::size_t>(end - 1)];
+    i = positions[static_cast<std::size_t>(end - 1)];
     if (i != kCellNone && ic != kCellNone &&
-        !(scratch.path[static_cast<std::size_t>(ic)] & kFlagComplete)) {
-        scratch.path[static_cast<std::size_t>(ic)] =
-            (1 << ascent_find_direction(ic, i, w, *scratch.movement)) | kFlagEndpoint;
+        !(path[static_cast<std::size_t>(ic)] & kFlagComplete)) {
+        path[static_cast<std::size_t>(ic)] =
+            (1 << ascent_find_direction(ic, i, w, *movement)) | kFlagEndpoint;
     }
 
     for (Number n = 1; n <= end - 1; ++n) {
-        i = scratch.positions[static_cast<std::size_t>(n)];
-        if (i == kCellNone || (scratch.path[static_cast<std::size_t>(i)] & kFlagComplete))
+        i = positions[static_cast<std::size_t>(n)];
+        if (i == kCellNone || (path[static_cast<std::size_t>(i)] & kFlagComplete))
             continue;
 
-        ib = scratch.positions[static_cast<std::size_t>(n - 1)];
-        ic = scratch.positions[static_cast<std::size_t>(n + 1)];
+        ib = positions[static_cast<std::size_t>(n - 1)];
+        ic = positions[static_cast<std::size_t>(n + 1)];
         if (ib == kCellNone || ic == kCellNone) continue;
 
-        scratch.path[static_cast<std::size_t>(i)] =
-            (1 << ascent_find_direction(i, ib, w, *scratch.movement)) |
-            (1 << ascent_find_direction(i, ic, w, *scratch.movement));
+        path[static_cast<std::size_t>(i)] =
+            (1 << ascent_find_direction(i, ib, w, *movement)) |
+            (1 << ascent_find_direction(i, ic, w, *movement));
     }
 
     for (Cell c = 0; c < s; ++c) {
-        if (scratch.path[static_cast<std::size_t>(c)] & kFlagComplete) continue;
+        if (path[static_cast<std::size_t>(c)] & kFlagComplete) continue;
         int count = 0;
         for (int dir = 0; dir <= kMaximumDirs; ++dir) {
-            if (scratch.path[static_cast<std::size_t>(c)] & (1 << dir))
+            if (path[static_cast<std::size_t>(c)] & (1 << dir))
                 ++count;
         }
 
         if (count == 2) {
-            scratch.path[static_cast<std::size_t>(c)] |= kFlagComplete;
+            path[static_cast<std::size_t>(c)] |= kFlagComplete;
             solver_printf("Completed path segment at %d,%d\n", c % w, c / w);
             ++ret;
-            for (int dir = 0; dir < scratch.movement->dircount; ++dir) {
-                if (scratch.path[static_cast<std::size_t>(c)] & (1 << dir)) continue;
-                int x = (c % w) + scratch.movement->dirs[dir].dx;
-                int y = (c / w) + scratch.movement->dirs[dir].dy;
+            for (int dir = 0; dir < movement->dircount; ++dir) {
+                if (path[static_cast<std::size_t>(c)] & (1 << dir)) continue;
+                int x = (c % w) + movement->dirs[dir].dx;
+                int y = (c / w) + movement->dirs[dir].dy;
                 if (x < 0 || y < 0 || x >= w || y >= h) continue;
-                scratch.path[static_cast<std::size_t>(y * w + x)] &=
-                    ~(1 << (scratch.movement->dircount - (dir + 1)));
+                path[static_cast<std::size_t>(y * w + x)] &=
+                    ~(1 << (movement->dircount - (dir + 1)));
             }
         }
     }
 
     if (ret)
-        solver_debug_path(scratch);
+        solver_debug_path();
     return ret;
 }
 
-int solver_remove_endpoints(SolverScratch &scratch) {
-    if (scratch.found_endpoints) return 0;
-    int w = scratch.w, s = w * scratch.h;
-    Number end = scratch.end;
+int SolverScratch::solver_remove_endpoints() {
+    if (found_endpoints) return 0;
+    int s = w * h;
     int ret = 0;
 
     for (Cell i = 0; i < s; ++i) {
-        if (scratch.path[static_cast<std::size_t>(i)] & kFlagEndpoint) {
-            if (scratch.marks.get(i * s) || scratch.marks.get(i * s + end))
+        if (path[static_cast<std::size_t>(i)] & kFlagEndpoint) {
+            if (marks[static_cast<std::size_t>(i * s)] ||
+                marks[static_cast<std::size_t>(i * s + end)])
                 continue;
-            scratch.path[static_cast<std::size_t>(i)] &= ~kFlagEndpoint;
+            path[static_cast<std::size_t>(i)] &= ~kFlagEndpoint;
             solver_printf("Remove possible endpoint at %d,%d\n", i % w, i / w);
             ++ret;
         } else {
-            if (scratch.marks.get(i * s)) {
-                scratch.marks.clr(i * s);
+            if (marks[static_cast<std::size_t>(i * s)]) {
+                marks[static_cast<std::size_t>(i * s)] = false;
                 solver_printf("Clear mark for 1 on middle %d,%d\n", i % w, i / w);
                 ++ret;
             }
-            if (scratch.marks.get(i * s + end)) {
-                scratch.marks.clr(i * s + end);
+            if (marks[static_cast<std::size_t>(i * s + end)]) {
+                marks[static_cast<std::size_t>(i * s + end)] = false;
                 solver_printf("Clear mark for %d on middle %d,%d\n", end + 1, i % w, i / w);
                 ++ret;
             }
@@ -949,26 +942,26 @@ int solver_remove_endpoints(SolverScratch &scratch) {
     return ret;
 }
 
-int solver_adjacent_path(SolverScratch &scratch) {
-    int w = scratch.w, s = w * scratch.h;
+int SolverScratch::solver_adjacent_path() {
+    int s = w * h;
     int ret = 0;
 
     for (Cell i = 0; i < s; ++i) {
-        int pi = scratch.path[static_cast<std::size_t>(i)];
-        if ((pi & kFlagComplete) && scratch.grid[i] == kNumberEmpty) {
+        int pi = path[static_cast<std::size_t>(i)];
+        if ((pi & kFlagComplete) && grid[i] == kNumberEmpty) {
             solver_printf("Found an unfilled %s at %d,%d",
                           (pi & kFlagEndpoint) ? "endpoint" : "path segment", i % w, i / w);
 
-            for (int dir = 0; dir < scratch.movement->dircount; ++dir) {
+            for (int dir = 0; dir < movement->dircount; ++dir) {
                 if (!(pi & (1 << dir))) continue;
-                Cell i2 = scratch.movement->dirs[dir].dy * w + scratch.movement->dirs[dir].dx + i;
-                Number n1 = scratch.grid[i2];
+                Cell i2 = movement->dirs[dir].dy * w + movement->dirs[dir].dx + i;
+                Number n1 = grid[i2];
                 if (n1 >= 0) {
                     solver_printf(" connected to %d", n1 + 1);
-                    for (Number n = 0; n <= scratch.end; ++n) {
+                    for (Number n = 0; n <= end; ++n) {
                         if (std::abs(n - n1) == 1) continue;
-                        if (!scratch.marks.get(i * s + n)) continue;
-                        scratch.marks.clr(i * s + n);
+                        if (!marks[static_cast<std::size_t>(i * s + n)]) continue;
+                        marks[static_cast<std::size_t>(i * s + n)] = false;
                         solver_printf("\nClear mark for %d", n + 1);
                         ++ret;
                     }
@@ -976,9 +969,9 @@ int solver_adjacent_path(SolverScratch &scratch) {
             }
 
             if (pi & kFlagEndpoint) {
-                for (Number n = 1; n < scratch.end; ++n) {
-                    if (!scratch.marks.get(i * s + n)) continue;
-                    scratch.marks.clr(i * s + n);
+                for (Number n = 1; n < end; ++n) {
+                    if (!marks[static_cast<std::size_t>(i * s + n)]) continue;
+                    marks[static_cast<std::size_t>(i * s + n)] = false;
                     solver_printf("\nClear mark for %d on endpoint", n + 1);
                     ++ret;
                 }
@@ -989,112 +982,112 @@ int solver_adjacent_path(SolverScratch &scratch) {
     return ret;
 }
 
-int solver_remove_path(SolverScratch &scratch) {
-    int w = scratch.w, s = w * scratch.h;
+int SolverScratch::solver_remove_path() {
+    int s = w * h;
     int ret = 0;
 
     for (Cell i1 = 0; i1 < s; ++i1) {
-        if (scratch.path[static_cast<std::size_t>(i1)] & kFlagComplete) continue;
-        Number n1 = scratch.grid[i1];
+        if (path[static_cast<std::size_t>(i1)] & kFlagComplete) continue;
+        Number n1 = grid[i1];
         if (n1 < 0) continue;
-        for (int dir = 0; dir < scratch.movement->dircount; ++dir) {
-            if (!(scratch.path[static_cast<std::size_t>(i1)] & (1 << dir))) continue;
-            Cell i2 = scratch.movement->dirs[dir].dy * w + scratch.movement->dirs[dir].dx + i1;
-            Number n2 = scratch.grid[i2];
+        for (int dir = 0; dir < movement->dircount; ++dir) {
+            if (!(path[static_cast<std::size_t>(i1)] & (1 << dir))) continue;
+            Cell i2 = movement->dirs[dir].dy * w + movement->dirs[dir].dx + i1;
+            Number n2 = grid[i2];
             if (n2 >= 0 && std::abs(n1 - n2) != 1) {
                 solver_printf("Disconnect %d,%d (%d) and %d,%d (%d)\n",
                               i1 % w, i1 / w, n1 + 1, i2 % w, i2 / w, n2 + 1);
-                scratch.path[static_cast<std::size_t>(i1)] &= ~(1 << dir);
-                scratch.path[static_cast<std::size_t>(i2)] &=
-                    ~(1 << (scratch.movement->dircount - (dir + 1)));
+                path[static_cast<std::size_t>(i1)] &= ~(1 << dir);
+                path[static_cast<std::size_t>(i2)] &=
+                    ~(1 << (movement->dircount - (dir + 1)));
                 ++ret;
             }
         }
     }
 
     if (ret)
-        solver_debug_path(scratch);
+        solver_debug_path();
     return ret;
 }
 
-int solver_remove_blocks(SolverScratch &scratch) {
-    int w = scratch.w, s = w * scratch.h;
+int SolverScratch::solver_remove_blocks() {
+    int s = w * h;
     int ret = 0;
     for (Cell i1 = 0; i1 < s; ++i1) {
-        if (!is_obstacle(scratch.grid[i1])) continue;
-        for (int dir = 0; dir < scratch.movement->dircount; ++dir) {
-            if (!(scratch.path[static_cast<std::size_t>(i1)] & (1 << dir))) continue;
-            Cell i2 = scratch.movement->dirs[dir].dy * w + scratch.movement->dirs[dir].dx + i1;
+        if (!is_obstacle(grid[i1])) continue;
+        for (int dir = 0; dir < movement->dircount; ++dir) {
+            if (!(path[static_cast<std::size_t>(i1)] & (1 << dir))) continue;
+            Cell i2 = movement->dirs[dir].dy * w + movement->dirs[dir].dx + i1;
             solver_printf("Disconnect block %d,%d from %d,%d\n", i1 % w, i1 / w, i2 % w, i2 / w);
-            scratch.path[static_cast<std::size_t>(i2)] &=
-                ~(1 << (scratch.movement->dircount - (dir + 1)));
+            path[static_cast<std::size_t>(i2)] &=
+                ~(1 << (movement->dircount - (dir + 1)));
             ++ret;
         }
-        scratch.path[static_cast<std::size_t>(i1)] = 0;
+        path[static_cast<std::size_t>(i1)] = 0;
     }
 
     if (ret)
-        solver_debug_path(scratch);
+        solver_debug_path();
     return ret;
 }
 
-int solver_overlap(SolverScratch &scratch) {
+int SolverScratch::solver_overlap() {
     int ret = 0;
-    int w = scratch.w, s = w * scratch.h;
+    int s = w * h;
 
-    for (Number n = 0; n < scratch.end; ++n) {
-        if (scratch.positions[static_cast<std::size_t>(n)] != kCellNone)
+    for (Number n = 0; n < end; ++n) {
+        if (positions[static_cast<std::size_t>(n)] != kCellNone)
             continue;
 
-        scratch.overlap.clear();
+        std::fill(overlap.begin(), overlap.end(), false);
 
         if (n > 0) {
             for (Cell i1 = 0; i1 < s; ++i1) {
-                if (scratch.marks.get(i1 * s + (n - 1))) {
+                if (marks[static_cast<std::size_t>(i1 * s + (n - 1))]) {
                     for (Cell i2 = 0; i2 < s; ++i2) {
-                        if (is_near(i1, i2, w, scratch.mode))
-                            scratch.overlap.set(i2);
+                        if (is_near(i1, i2, w, mode))
+                            overlap[static_cast<std::size_t>(i2)] = true;
                     }
                 }
             }
         }
 
-        if (n < scratch.end - 1) {
+        if (n < end - 1) {
             for (Cell i1 = 0; i1 < s; ++i1) {
-                if (scratch.marks.get(i1 * s + (n + 1))) {
+                if (marks[static_cast<std::size_t>(i1 * s + (n + 1))]) {
                     for (Cell i2 = 0; i2 < s; ++i2) {
-                        if (is_near(i1, i2, w, scratch.mode))
-                            scratch.overlap.set(i2 + s);
+                        if (is_near(i1, i2, w, mode))
+                            overlap[static_cast<std::size_t>(i2 + s)] = true;
                     }
                 }
             }
         }
 
         for (Cell i1 = 0; i1 < s; ++i1) {
-            if (!scratch.marks.get(i1 * s + n))
+            if (!marks[static_cast<std::size_t>(i1 * s + n)])
                 continue;
-            if ((n == 0 || scratch.overlap.get(i1)) &&
-                (n == scratch.end - 1 || scratch.overlap.get(i1 + s)))
+            if ((n == 0 || overlap[static_cast<std::size_t>(i1)]) &&
+                (n == end - 1 || overlap[static_cast<std::size_t>(i1 + s)]))
                 continue;
 
             solver_printf("Rule out %d at %d,%d for not being near marks of adjacent numbers\n",
                           n + 1, i1 % w, i1 / w);
-            scratch.marks.clr(i1 * s + n);
+            marks[static_cast<std::size_t>(i1 * s + n)] = false;
             ++ret;
         }
     }
     return ret;
 }
 
-void solver_edges(SolverScratch &scratch) {
-    int w = scratch.w, h = scratch.h, s = w * h;
+void SolverScratch::solver_edges() {
+    int s = w * h;
     for (Cell i1 = 0; i1 < s; ++i1) {
-        if (!is_number_edge(scratch.grid[i1]))
+        if (!is_number_edge(grid[i1]))
             continue;
-        Number n = number_edge(scratch.grid[i1]);
+        Number n = number_edge(grid[i1]);
         for (Cell i2 = 0; i2 < s; ++i2) {
-            if (scratch.marks.get(i2 * s + n) && !is_edge_valid(i1, i2, w, h))
-                scratch.marks.clr(i2 * s + n);
+            if (marks[static_cast<std::size_t>(i2 * s + n)] && !is_edge_valid(i1, i2, w, h))
+                marks[static_cast<std::size_t>(i2 * s + n)] = false;
         }
     }
 }
@@ -1104,52 +1097,52 @@ void ascent_solve(const Grid2D<Number> &puzzle, int diff, SolverScratch &scratch
     if (&puzzle != &scratch.grid)
         scratch.grid = puzzle;
     update_positions(scratch.positions, scratch.grid);
-    scratch.marks.clear();
+    std::fill(scratch.marks.begin(), scratch.marks.end(), false);
     scratch.found_endpoints = false;
 
     for (Number n = 0; n < s; ++n) {
         Cell i = scratch.positions[static_cast<std::size_t>(n)];
         if (i >= 0) {
-            scratch.marks.set(i * s + n);
+            scratch.marks[static_cast<std::size_t>(i * s + n)] = true;
             continue;
         }
         for (Cell c = 0; c < s; ++c) {
             if (scratch.grid[c] == kNumberEmpty)
-                scratch.marks.set(c * s + n);
+                scratch.marks[static_cast<std::size_t>(c * s + n)] = true;
         }
     }
 
-    solver_edges(scratch);
-    solver_initialize_path(scratch);
-    solver_remove_blocks(scratch);
+    scratch.solver_edges();
+    scratch.solver_initialize_path();
+    scratch.solver_remove_blocks();
 
     while (true) {
-        if (solver_single_position(scratch))
+        if (scratch.solver_single_position())
             continue;
-        if (solver_proximity_simple(scratch))
+        if (scratch.solver_proximity_simple())
             continue;
         if (diff < DIFF_NORMAL) break;
 
-        if (solver_update_path(scratch))
+        if (scratch.solver_update_path())
             continue;
-        if (solver_adjacent_path(scratch))
+        if (scratch.solver_adjacent_path())
             continue;
-        if (solver_remove_endpoints(scratch))
+        if (scratch.solver_remove_endpoints())
             continue;
-        if (solver_remove_path(scratch))
+        if (scratch.solver_remove_path())
             continue;
-        if (solver_proximity_full(scratch))
+        if (scratch.solver_proximity_full())
             continue;
 
-        if ((diff >= DIFF_HARD || scratch.mode == MODE_EDGES) && solver_overlap(scratch))
+        if ((diff >= DIFF_HARD || scratch.mode == MODE_EDGES) && scratch.solver_overlap())
             continue;
         if (diff < DIFF_TRICKY) break;
 
-        if (diff < DIFF_HARD && solver_single_number(scratch, true))
+        if (diff < DIFF_HARD && scratch.solver_single_number(true))
             continue;
         if (diff < DIFF_HARD) break;
 
-        if (solver_single_number(scratch, false))
+        if (scratch.solver_single_number(false))
             continue;
         break;
     }
@@ -1159,10 +1152,9 @@ void ascent_solve(const Grid2D<Number> &puzzle, int diff, SolverScratch &scratch
  * Puzzle Generator *
  * **************** */
 
-bool ascent_add_edges(SolverScratch &scratch, Grid2D<Number> &grid,
-                      const Params &params, Random rs) {
+bool SolverScratch::ascent_add_edges(Grid2D<Number> &target_grid,
+                                     const Params &params, Random rs) {
     int attempts = 0;
-    int w = scratch.w, h = scratch.h;
     int aw = w - 2, ah = h - 2;
     int inner = aw * ah;
 
@@ -1179,7 +1171,7 @@ bool ascent_add_edges(SolverScratch &scratch, Grid2D<Number> &grid,
         int y = i / aw + 1;
         int count = 0;
 
-        if (!params.removeends && grid(x, y) == 0) {
+        if (!params.removeends && target_grid(x, y) == 0) {
             adjsizes[static_cast<std::size_t>(i)] = 0;
             continue;
         }
@@ -1203,38 +1195,38 @@ bool ascent_add_edges(SolverScratch &scratch, Grid2D<Number> &grid,
         assert(total > 0);
         (void)total;
 
-        scratch.grid = grid;
+        grid = target_grid;
         for (int i = 0; i < inner; ++i) {
             if (match[static_cast<std::size_t>(i)] == -1)
                 continue;
             int x = i % aw + 1;
             int y = i / aw + 1;
-            scratch.grid[match[static_cast<std::size_t>(i)]] = number_edge(grid(x, y));
-            scratch.grid(x, y) = kNumberEmpty;
+            grid[match[static_cast<std::size_t>(i)]] = number_edge(target_grid(x, y));
+            grid(x, y) = kNumberEmpty;
         }
 
-        ascent_solve(scratch.grid, params.diff, scratch);
-        if (check_completion(scratch.grid, params.mode))
+        ascent_solve(grid, params.diff, *this);
+        if (check_completion(grid, params.mode))
             break;
 
         ++attempts;
     }
 
-    grid = scratch.grid;
+    target_grid = grid;
     for (int i = 0; i < inner; ++i) {
         if (match[static_cast<std::size_t>(i)] == -1)
             continue;
         int x = i % aw + 1;
         int y = i / aw + 1;
-        grid(x, y) = kNumberEmpty;
+        target_grid(x, y) = kNumberEmpty;
     }
 
     return attempts < kMaxAttempts;
 }
 
-bool ascent_remove_numbers(SolverScratch &scratch, Grid2D<Number> &grid,
-                           const Params &params, Random rs) {
-    int s = scratch.w * scratch.h;
+bool SolverScratch::ascent_remove_numbers(Grid2D<Number> &target_grid,
+                                          const Params &params, Random rs) {
+    int s = w * h;
     std::vector<Cell> spaces(static_cast<std::size_t>(s));
     for (int j = 0; j < s; ++j)
         spaces[static_cast<std::size_t>(j)] = j;
@@ -1243,24 +1235,24 @@ bool ascent_remove_numbers(SolverScratch &scratch, Grid2D<Number> &grid,
     for (int j = 0; j < s; ++j) {
         Cell i1 = spaces[static_cast<std::size_t>(j)];
         Cell i2 = s - (i1 + 1);
-        Number temp1 = grid[i1];
-        Number temp2 = grid[i2];
+        Number temp1 = target_grid[i1];
+        Number temp2 = target_grid[i2];
         if (temp1 < 0) continue;
         if (params.symmetrical && temp2 < 0) continue;
-        if (!params.removeends && (temp1 == 0 || temp1 == scratch.end)) continue;
+        if (!params.removeends && (temp1 == 0 || temp1 == end)) continue;
         if (!params.removeends && params.symmetrical &&
-            (temp2 == 0 || temp2 == scratch.end)) continue;
+            (temp2 == 0 || temp2 == end)) continue;
 
-        grid[i1] = kNumberEmpty;
+        target_grid[i1] = kNumberEmpty;
         if (params.symmetrical)
-            grid[i2] = kNumberEmpty;
+            target_grid[i2] = kNumberEmpty;
 
-        ascent_solve(grid, params.diff, scratch);
+        ascent_solve(target_grid, params.diff, *this);
 
-        if (!check_completion(scratch.grid, params.mode)) {
+        if (!check_completion(grid, params.mode)) {
             if (params.symmetrical)
-                grid[i2] = temp2;
-            grid[i1] = temp1;
+                target_grid[i2] = temp2;
+            target_grid[i1] = temp1;
         }
     }
     return true;
@@ -1334,7 +1326,7 @@ void ui_seek(UI &ui, const State &state) {
     if (ui.held < 0)
         start = kNumberEmpty;
     else if (ui.nexthints[static_cast<std::size_t>(ui.held)] != kNumberEmpty)
-        start = ascent_follow_path(state, ui.held, kCellNone, nullptr);
+        start = state.ascent_follow_path(ui.held, kCellNone, nullptr);
     else
         start = state.grid[ui.held];
 
@@ -1410,7 +1402,7 @@ void ui_backtrack(UI &ui, const State &state) {
             for (int dir = 0; dir < movement.dircount && !n; ++dir) {
                 if (!(path & (1 << dir))) continue;
                 Cell i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
-                n = ascent_follow_path(state, i2, i, nullptr);
+                n = state.ascent_follow_path(i2, i, nullptr);
             }
         }
 
@@ -1429,22 +1421,24 @@ void ui_backtrack(UI &ui, const State &state) {
     ui_seek(ui, state);
 }
 
-int ascent_count_segments(const State &ret, Cell i) {
-    const Movement &movement = movement_for_mode(ret.mode);
+} // namespace
+
+int State::ascent_count_segments(Cell i) const {
+    const Movement &movement = movement_for_mode(mode);
     int segments = 0;
-    int w = ret.w, s = w * ret.h;
-    Number n = ret.grid[i];
+    int s = w * h;
+    Number n = grid[i];
 
     if (is_obstacle(n))
         return 2;
 
-    if (n == 0 || n == ret.last)
+    if (n == 0 || n == last)
         ++segments;
 
     for (int dir = 0; dir < movement.dircount; ++dir) {
-        if (!ret.path.empty() && (ret.path[static_cast<std::size_t>(i)] & (1 << dir))) {
+        if (!path.empty() && (path[static_cast<std::size_t>(i)] & (1 << dir))) {
             Cell j = i + (w * movement.dirs[dir].dy) + movement.dirs[dir].dx;
-            Number n2 = ret.grid[j];
+            Number n2 = grid[j];
             if (n < 0 || n2 < 0 || std::abs(n - n2) != 1)
                 ++segments;
         }
@@ -1452,15 +1446,17 @@ int ascent_count_segments(const State &ret, Cell i) {
 
     if (n >= 0) {
         for (Cell j = 0; j < s; ++j) {
-            if (n > 0 && ret.grid[j] == n - 1)
+            if (n > 0 && grid[j] == n - 1)
                 ++segments;
-            if (ret.grid[j] == n + 1)
+            if (grid[j] == n + 1)
                 ++segments;
         }
     }
 
     return segments;
 }
+
+namespace {
 
 bool ascent_validate_path_move(Cell i, const State &state, const UI &ui) {
     if (ui.held < 0 || ui.held == i)
@@ -1480,10 +1476,10 @@ bool ascent_validate_path_move(Cell i, const State &state, const UI &ui) {
     if (state.grid[i] >= 0 && start >= 0)
         return false;
 
-    if (ascent_count_segments(state, ui.held) == 2 &&
+    if (state.ascent_count_segments(ui.held) == 2 &&
         (state.path.empty() || !(state.path[static_cast<std::size_t>(ui.held)] & (1 << dir1))))
         return false;
-    if (ascent_count_segments(state, i) == 2 &&
+    if (state.ascent_count_segments(i) == 2 &&
         (state.path.empty() || !(state.path[static_cast<std::size_t>(i)] & (1 << dir2))))
         return false;
 
@@ -1510,12 +1506,13 @@ bool ascent_validate_path_move(Cell i, const State &state, const UI &ui) {
     return true;
 }
 
-std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
-                                              int gx, int gy, int button, bool keyboard) {
-    int w = state.w, h = state.h;
+} // namespace
+
+std::optional<std::string> State::ascent_mouse_click(UI &ui, int gx, int gy,
+                                                     int button, bool keyboard) const {
     Cell i = gy * w + gx;
-    Number n = state.grid[i];
-    Number start = ui.held >= 0 ? state.grid[ui.held] : kNumberEmpty;
+    Number n = grid[i];
+    Number start = ui.held >= 0 ? grid[ui.held] : kNumberEmpty;
 
     switch (button) {
     case LEFT_BUTTON:
@@ -1534,13 +1531,13 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
             return std::nullopt;
         }
         if (n >= 0) {
-            if (keyboard && ascent_validate_path_move(i, state, ui)) {
+            if (keyboard && ascent_validate_path_move(i, *this, ui)) {
                 std::string m = "L" + std::to_string(i) + "," + std::to_string(ui.held);
                 ui.held = i;
                 return m;
             }
             ui.held = i;
-            ui_seek(ui, state);
+            ui_seek(ui, *this);
             return std::nullopt;
         }
         if (n == kNumberEmpty && is_number_edge(ui.select) &&
@@ -1548,7 +1545,7 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
             n = number_edge(ui.select);
             std::string m = "P" + std::to_string(i) + "," + std::to_string(n);
             ui.held = i;
-            ui_seek(ui, state);
+            ui_seek(ui, *this);
             return m;
         }
         [[fallthrough]];
@@ -1569,26 +1566,26 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
             ((n > start && (ui.next_target_mode & kTargetConnected) && n <= ui.next_target) ||
              (n < start && (ui.prev_target_mode & kTargetConnected) && n >= ui.prev_target))) {
             ui.held = i;
-            ui_seek(ui, state);
+            ui_seek(ui, *this);
             ui.cshow = UI::CursorShow::None;
             return std::nullopt;
         }
         if (n == kNumberEmpty && ui.held >= kCellNone && ui.select >= 0 &&
             ui.positions[static_cast<std::size_t>(ui.select)] == kCellNone &&
-            is_near(ui.held, i, w, state.mode) &&
+            is_near(ui.held, i, w, mode) &&
             !(ui.nexthints[static_cast<std::size_t>(i)] != kNumberEmpty &&
               ui.nexthints[static_cast<std::size_t>(i)] != ui.select &&
               ui.prevhints[static_cast<std::size_t>(i)] != ui.select)) {
-            if (!state.path.empty() && (state.path[static_cast<std::size_t>(i)] & kFlagComplete))
+            if (!path.empty() && (path[static_cast<std::size_t>(i)] & kFlagComplete))
                 return std::nullopt;
 
             std::string m = "P" + std::to_string(i) + "," + std::to_string(ui.select);
             ui.held = i;
-            ui_seek(ui, state);
+            ui_seek(ui, *this);
             if (!keyboard)
                 ui.cshow = UI::CursorShow::None;
             return m;
-        } else if (keyboard && !ui.dir && ascent_validate_path_move(i, state, ui)) {
+        } else if (keyboard && !ui.dir && ascent_validate_path_move(i, *this, ui)) {
             std::string m = "L" + std::to_string(i) + "," + std::to_string(ui.held);
             ui.held = i;
             return m;
@@ -1601,9 +1598,9 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
             ui.held = i;
             ui.select = kNumberEmpty;
             ui.dir = 0;
-            ui_backtrack(ui, state);
+            ui_backtrack(ui, *this);
             return std::nullopt;
-        } else if (!ui.dir && ascent_validate_path_move(i, state, ui)) {
+        } else if (!ui.dir && ascent_validate_path_move(i, *this, ui)) {
             std::string m = "L" + std::to_string(i) + "," + std::to_string(ui.held);
             ui.held = i;
             ui.cshow = UI::CursorShow::None;
@@ -1625,13 +1622,13 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
         break;
     case MIDDLE_BUTTON:
     case RIGHT_BUTTON:
-        if (n == kNumberEmpty || state.immutable.get(i))
+        if (n == kNumberEmpty || immutable[static_cast<std::size_t>(i)])
             ui_clear(ui);
         [[fallthrough]];
     case MIDDLE_DRAG:
     case RIGHT_DRAG:
-        if (ui.typing_cell == kCellNone && !state.immutable.get(i) &&
-            (n != kNumberEmpty || (!state.path.empty() && state.path[static_cast<std::size_t>(i)]))) {
+        if (ui.typing_cell == kCellNone && !immutable[static_cast<std::size_t>(i)] &&
+            (n != kNumberEmpty || (!path.empty() && path[static_cast<std::size_t>(i)]))) {
             return "C" + std::to_string(i);
         }
         break;
@@ -1640,64 +1637,63 @@ std::optional<std::string> ascent_mouse_click(const State &state, UI &ui,
     return std::nullopt;
 }
 
-bool ascent_modify_path(State &ret, char move, Cell i, Cell i2) {
-    const Movement &movement = movement_for_mode(ret.mode);
-    int dir = ascent_find_direction(i, i2, ret.w, movement);
+bool State::ascent_modify_path(char move, Cell i, Cell i2) {
+    const Movement &movement = movement_for_mode(mode);
+    int dir = ascent_find_direction(i, i2, w, movement);
     if (dir == -1)
         return false;
 
     auto idx = static_cast<std::size_t>(i);
-    if (move == 'L' && !(ret.path[idx] & (1 << dir)))
-        ret.path[idx] |= (1 << dir);
+    if (move == 'L' && !(path[idx] & (1 << dir)))
+        path[idx] |= (1 << dir);
     else
-        ret.path[idx] &= ~(1 << dir);
+        path[idx] &= ~(1 << dir);
 
-    int segments = ascent_count_segments(ret, i);
+    int segments = ascent_count_segments(i);
     if (segments == 2)
-        ret.path[idx] |= kFlagComplete;
+        path[idx] |= kFlagComplete;
     else
-        ret.path[idx] &= ~kFlagComplete;
+        path[idx] &= ~kFlagComplete;
 
     return true;
 }
 
-void ascent_clean_path(State &state) {
-    int w = state.w, s = w * state.h;
-    const Movement &movement = movement_for_mode(state.mode);
+void State::ascent_clean_path() {
+    int s = w * h;
+    const Movement &movement = movement_for_mode(mode);
     for (Cell i = 0; i < s; ++i) {
-        if (state.grid[i] < 0) continue;
+        if (grid[i] < 0) continue;
 
         for (int dir = 0; dir < movement.dircount; ++dir) {
-            if (state.path[static_cast<std::size_t>(i)] & (1 << dir)) {
+            if (path[static_cast<std::size_t>(i)] & (1 << dir)) {
                 Cell i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
-                if (state.grid[i2] >= 0) {
-                    ascent_modify_path(state, 'D', i, i2);
-                    ascent_modify_path(state, 'D', i2, i);
+                if (grid[i2] >= 0) {
+                    ascent_modify_path('D', i, i2);
+                    ascent_modify_path('D', i2, i);
                 }
             }
         }
 
-        if (ascent_count_segments(state, i) > 2) {
+        if (ascent_count_segments(i) > 2) {
             for (int dir = 0; dir < movement.dircount; ++dir) {
-                if (state.path[static_cast<std::size_t>(i)] & (1 << dir)) {
+                if (path[static_cast<std::size_t>(i)] & (1 << dir)) {
                     Cell i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
-                    ascent_modify_path(state, 'D', i, i2);
-                    ascent_modify_path(state, 'D', i2, i);
+                    ascent_modify_path('D', i, i2);
+                    ascent_modify_path('D', i2, i);
                 }
             }
         }
     }
 }
 
-bool ascent_apply_path(State &state, const std::vector<Cell> &positions) {
-    int w = state.w;
+bool State::ascent_apply_path(const std::vector<Cell> &positions) {
     bool ret = false;
-    const Movement &movement = movement_for_mode(state.mode);
+    const Movement &movement = movement_for_mode(mode);
 
-    for (Number n = 0; n <= state.last; ++n) {
+    for (Number n = 0; n <= last; ++n) {
         Cell i = positions[static_cast<std::size_t>(n)];
         if (i < 0) continue;
-        if (!(state.path[static_cast<std::size_t>(i)] & ~kFlagComplete)) continue;
+        if (!(path[static_cast<std::size_t>(i)] & ~kFlagComplete)) continue;
 
         Number cn = kNumberEmpty;
 
@@ -1705,21 +1701,21 @@ bool ascent_apply_path(State &state, const std::vector<Cell> &positions) {
         if (i2 != kCellNone && i2 != kCellMultiple)
             cn = n + 1;
 
-        i2 = (n < state.last) ? positions[static_cast<std::size_t>(n + 1)] : i;
+        i2 = (n < last) ? positions[static_cast<std::size_t>(n + 1)] : i;
         if (i2 != kCellNone && i2 != kCellMultiple)
             cn = n - 1;
 
         for (int dir = 0; dir < movement.dircount; ++dir) {
-            if (!(state.path[static_cast<std::size_t>(i)] & (1 << dir))) continue;
+            if (!(path[static_cast<std::size_t>(i)] & (1 << dir))) continue;
 
             i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
-            if (cn != kNumberEmpty && state.grid[i2] == kNumberEmpty) {
-                state.grid[i2] = cn;
+            if (cn != kNumberEmpty && grid[i2] == kNumberEmpty) {
+                grid[i2] = cn;
                 ret = true;
             } else {
-                Number n2 = ascent_follow_path(state, i2, i, nullptr);
+                Number n2 = ascent_follow_path(i2, i, nullptr);
                 if (n2 != kNumberEmpty && std::abs(n - n2) > 1) {
-                    state.grid[i2] = (n < n2) ? n + 1 : n - 1;
+                    grid[i2] = (n < n2) ? n + 1 : n - 1;
                     ret = true;
                 }
             }
@@ -1727,6 +1723,8 @@ bool ascent_apply_path(State &state, const std::vector<Cell> &positions) {
     }
     return ret;
 }
+
+namespace {
 
 /* **************** *
  * Drawing helpers  *
@@ -1864,8 +1862,8 @@ public:
         return std::make_unique<Params>(s.a, s.b, s.diff, s.mode, s.removeends, s.symmetrical);
     }
 
-    struct ::preset_menu *preset_menu() const override {
-        struct ::preset_menu *menu = preset_menu_new();
+    std::unique_ptr<PresetMenu> preset_menu() const override {
+        auto menu = std::make_unique<PresetMenu>();
 
         for (const auto &spec : kAscentPresets) {
             auto p = std::make_unique<Params>(
@@ -1873,36 +1871,25 @@ public:
             std::string title = std::to_string(p->w) + "x" + std::to_string(p->h) + " " +
                                 (p->mode == MODE_EDGES ? "Edges " : "") +
                                 kDiffNames[static_cast<std::size_t>(p->diff)];
-            preset_menu_add_preset(
-                menu,
-                detail::dup_std_string(title),
-                reinterpret_cast<game_params *>(static_cast<GameParams *>(p.release())));
+            menu->add_preset(std::move(title), std::move(p));
         }
 
-        struct ::preset_menu *honey = preset_menu_add_submenu(
-            menu, detail::dup_std_string("Honeycomb"));
+        PresetMenu *honey = menu->add_submenu("Honeycomb");
         for (const auto &spec : kHoneycombPresets) {
             auto p = std::make_unique<Params>(
                 spec.a, spec.b, spec.diff, spec.mode, spec.removeends, spec.symmetrical);
             std::string title = std::to_string(p->w) + "x" + std::to_string(p->h) +
                                 " Honeycomb " + kDiffNames[static_cast<std::size_t>(p->diff)];
-            preset_menu_add_preset(
-                honey,
-                detail::dup_std_string(title),
-                reinterpret_cast<game_params *>(static_cast<GameParams *>(p.release())));
+            honey->add_preset(std::move(title), std::move(p));
         }
 
-        struct ::preset_menu *hex = preset_menu_add_submenu(
-            menu, detail::dup_std_string("Hexagon"));
+        PresetMenu *hex = menu->add_submenu("Hexagon");
         for (const auto &spec : kHexagonalPresets) {
             auto p = std::make_unique<Params>(
                 spec.a, spec.b, spec.diff, spec.mode, spec.removeends, spec.symmetrical);
             std::string title = "Size " + std::to_string(p->w) +
                                 " Hexagon " + kDiffNames[static_cast<std::size_t>(p->diff)];
-            preset_menu_add_preset(
-                hex,
-                detail::dup_std_string(title),
-                reinterpret_cast<game_params *>(static_cast<GameParams *>(p.release())));
+            hex->add_preset(std::move(title), std::move(p));
         }
 
         return menu;
@@ -2042,9 +2029,9 @@ public:
             }
 
             if (params.mode == MODE_EDGES)
-                success = ascent_add_edges(scratch, grid, params, rs);
+                success = scratch.ascent_add_edges(grid, params, rs);
             else
-                success = ascent_remove_numbers(scratch, grid, params, rs);
+                success = scratch.ascent_remove_numbers(grid, params, rs);
         } while (!success);
 
         std::string ret;
@@ -2140,7 +2127,7 @@ public:
         state->h = h;
         state->mode = params.mode;
         state->grid.resize(w, h, kNumberEmpty);
-        state->immutable.resize(s);
+        state->immutable.assign(static_cast<std::size_t>(s), false);
         state->last = s - 1;
 
         std::size_t pos = 0;
@@ -2154,7 +2141,7 @@ public:
                     ++pos;
                 }
                 state->grid[i] = val - 1;
-                state->immutable.set(i);
+                state->immutable[static_cast<std::size_t>(i)] = true;
                 ++i;
             } else if (ch >= 'a' && ch <= 'z') {
                 i += (ch - 'a') + 1;
@@ -2164,7 +2151,7 @@ public:
                 ++pos;
                 for (int j = i; j < walls + i; ++j) {
                     state->grid[j] = kNumberWall;
-                    state->immutable.set(j);
+                    state->immutable[static_cast<std::size_t>(j)] = true;
                 }
                 state->last -= walls;
                 i += walls;
@@ -2466,11 +2453,11 @@ public:
             button = CURSOR_SELECT2;
         if (IS_CURSOR_SELECT(button) && ui.cshow == UI::CursorShow::Keyboard &&
             ui.typing_cell == kCellNone) {
-            ret = ascent_mouse_click(state, ui, ui.cx, ui.cy,
-                                     button == CURSOR_SELECT ? LEFT_BUTTON : RIGHT_BUTTON, true);
+            ret = state.ascent_mouse_click(ui, ui.cx, ui.cy,
+                                           button == CURSOR_SELECT ? LEFT_BUTTON : RIGHT_BUTTON, true);
             if (!ret) {
-                ret = ascent_mouse_click(state, ui, ui.cx, ui.cy,
-                                         button == CURSOR_SELECT ? LEFT_RELEASE : RIGHT_RELEASE, true);
+                ret = state.ascent_mouse_click(ui, ui.cx, ui.cy,
+                                               button == CURSOR_SELECT ? LEFT_RELEASE : RIGHT_RELEASE, true);
             }
         }
         if (IS_CURSOR_SELECT(button))
@@ -2478,7 +2465,7 @@ public:
 
         if (button >= '0' && button <= '9' && ui.cshow != UI::CursorShow::None) {
             Cell i = ui.cy * w + ui.cx;
-            if (state.immutable.get(i)) return MoveResult::none();
+            if (state.immutable[static_cast<std::size_t>(i)]) return MoveResult::none();
             if (ui.typing_cell == kCellNone && state.grid[i] != kNumberEmpty)
                 return MoveResult::none();
             Number n = ui.typing_number * 10 + (button - '0');
@@ -2504,7 +2491,7 @@ public:
                 if (std::abs(ox - hx) + std::abs(oy - hy) > kDragRadius * tilesize)
                     return MoveResult::none();
             }
-            ret = ascent_mouse_click(state, ui, gx, gy, button, false);
+            ret = state.ascent_mouse_click(ui, gx, gy, button, false);
             finish_typing = true;
         }
 
@@ -2551,7 +2538,7 @@ public:
             if (*p == 'P' &&
                 std::sscanf(p + 1, "%d,%d", &i, &n) == 2 &&
                 i >= 0 && i < s && n >= 0 && n <= state.last) {
-                if (state.immutable.get(i))
+                if (state.immutable[static_cast<std::size_t>(i)])
                     return nullptr;
                 ret->grid[i] = n;
             } else if ((*p == 'L' || *p == 'D') &&
@@ -2561,13 +2548,13 @@ public:
                     ret->path.assign(static_cast<std::size_t>(s), 0);
 
                 if (!ret->path.empty()) {
-                    if (!ascent_modify_path(*ret, *p, i, i2) ||
-                        !ascent_modify_path(*ret, *p, i2, i))
+                    if (!ret->ascent_modify_path(*p, i, i2) ||
+                        !ret->ascent_modify_path(*p, i2, i))
                         return nullptr;
                 }
             } else if (*p == 'C') {
                 i = std::atoi(p + 1);
-                if (i < 0 || i >= s || state.immutable.get(i))
+                if (i < 0 || i >= s || state.immutable[static_cast<std::size_t>(i)])
                     return nullptr;
 
                 ret->grid[i] = kNumberEmpty;
@@ -2577,8 +2564,8 @@ public:
                     for (int dir = 0; dir < movement.dircount; ++dir) {
                         if (ret->path[static_cast<std::size_t>(i)] & (1 << dir)) {
                             i2 = (movement.dirs[dir].dy * w) + movement.dirs[dir].dx + i;
-                            ascent_modify_path(*ret, 'D', i, i2);
-                            ascent_modify_path(*ret, 'D', i2, i);
+                            ret->ascent_modify_path('D', i, i2);
+                            ret->ascent_modify_path('D', i2, i);
                         }
                     }
                     ret->path[static_cast<std::size_t>(i)] = 0;
@@ -2591,7 +2578,7 @@ public:
                         ret->grid[c] = n;
                         while (*p && std::isdigit(static_cast<unsigned char>(*p))) ++p;
                     } else {
-                        if (!ret->immutable.get(c)) ret->grid[c] = kNumberEmpty;
+                        if (!ret->immutable[static_cast<std::size_t>(c)]) ret->grid[c] = kNumberEmpty;
                         ++p;
                     }
                     if (!*p)
@@ -2606,9 +2593,9 @@ public:
         if (!ret->path.empty()) {
             std::vector<Cell> positions(static_cast<std::size_t>(s));
             do {
-                ascent_clean_path(*ret);
+                ret->ascent_clean_path();
                 update_positions(positions, ret->grid);
-            } while (ascent_apply_path(*ret, positions));
+            } while (ret->ascent_apply_path(positions));
 
             bool any_path = false;
             for (int c = 0; c < s; ++c) {
@@ -2669,7 +2656,7 @@ public:
         ds.blr = static_cast<int>(tilesize * 0.4);
         assert(!ds.bl);
         ds.dr_ = dr.raw();
-        ds.bl = blitter_new(dr.raw(), tilesize, tilesize);
+        ds.bl = dr.blitter_new( tilesize, tilesize);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -2717,7 +2704,7 @@ public:
         const Movement &movement = movement_for_mode(state.mode);
 
         if (ds.bl_on) {
-            blitter_load(dr.raw(), ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
+            dr.blitter_load( ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
             dr.update(ds.blx - ds.blr, ds.bly - ds.blr, tilesize, tilesize);
             ds.bl_on = false;
         }
@@ -2879,7 +2866,7 @@ public:
                 }
 
                 if ((n == 0 || n == state.last) &&
-                    (state.immutable.get(i) || positions[static_cast<std::size_t>(n)] != kCellMultiple)) {
+                    (state.immutable[static_cast<std::size_t>(i)] || positions[static_cast<std::size_t>(n)] != kCellMultiple)) {
                     if (fn & kNumberFlagMove) {
                         dr.circle(tx1, ty1, static_cast<int>(tilesize * 0.4), COL_LOWLIGHT, COL_LOWLIGHT);
                         dr.circle(tx1, ty1, static_cast<int>(tilesize * 0.3), COL_HIGHLIGHT, COL_HIGHLIGHT);
@@ -2943,7 +2930,7 @@ public:
             }
 
             if (n >= 0) {
-                int textcol = state.immutable.get(i) ? COL_IMMUTABLE
+                int textcol = state.immutable[static_cast<std::size_t>(i)] ? COL_IMMUTABLE
                     : (state.grid[i] == kNumberEmpty && ui.typing_cell != i) ? COL_LOWLIGHT
                     : (n <= state.last && positions[static_cast<std::size_t>(n)] == kCellMultiple &&
                        ui.typing_cell != i) ? COL_ERROR
@@ -2987,7 +2974,7 @@ public:
             if (is_hexagonal(state.mode))
                 ds.blx += ui.cy * tilesize / 2;
 
-            blitter_save(dr.raw(), ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
+            dr.blitter_save( ds.bl, ds.blx - ds.blr, ds.bly - ds.blr);
             ds.bl_on = true;
 
             dr.rect_corners(ds.blx, ds.bly, ds.blr - 1, COL_CURSOR);
@@ -3023,13 +3010,13 @@ public:
         int offsetx = 0, offsety = 0;
         std::vector<Cell> positions;
 
-        int ink = print_mono_colour(dr.raw(), 0);
-        int grey = print_grey_colour(dr.raw(), 0.8f);
+        int ink = dr.print_mono_colour( 0);
+        int grey = dr.print_grey_colour( 0.8f);
 
         game_set_offsets(h, state.mode, tilesize, offsetx, offsety);
         update_positions(positions, state.grid);
 
-        print_line_width(dr.raw(), tilesize / 5);
+        dr.print_line_width( tilesize / 5);
         for (Number n = 0; n < s; ++n) {
             Cell i = positions[static_cast<std::size_t>(n)];
             if (i >= 0) {
@@ -3056,7 +3043,7 @@ public:
             }
         }
 
-        print_line_width(dr.raw(), tilesize / 40);
+        dr.print_line_width( tilesize / 40);
         for (Cell i = 0; i < s; ++i) {
             int tx = (i % w) * tilesize + offsetx;
             int ty = (i / w) * tilesize + offsety;
@@ -3124,12 +3111,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -3153,7 +3140,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::printf("Generating puzzle with parameters %s\n",
@@ -3167,7 +3154,6 @@ int main(int argc, char *argv[]) {
         }
 
         std::printf("Game ID: %s\n", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");

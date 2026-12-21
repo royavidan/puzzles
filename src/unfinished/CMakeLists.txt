@@ -24,8 +24,8 @@ puzzle(sokoban
 # game yet; they're just command-line programs containing test
 # implementations of some of the needed functionality.
 
-cliprogram(numgame numgame.c)
+cliprogram(numgame numgame.cpp)
 
-cliprogram(path path.c COMPILE_DEFINITIONS TEST_GEN)
+cliprogram(path path.cpp COMPILE_DEFINITIONS TEST_GEN)
 
 export_variables_to_parent_scope()

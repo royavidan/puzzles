@@ -116,6 +116,23 @@ struct State : Cloneable<State, GameState> {
           dsf(w_ * h_, DisjointSet::Mode::TrackMin),
           grid(w_, h_, EMPTY),
           marks(w_, h_, EMPTY) {}
+
+    ValidateStatus rome_validate_game(bool fullerrors,
+                                      DisjointSet *ext_dsf = nullptr,
+                                      std::vector<int> *ext_sets = nullptr);
+    int rome_solver_single();
+    int rome_solver_doubles(const std::vector<int> &sets);
+    int rome_solver_loops(DisjointSet &dsf);
+    int rome_find4_position();
+    int rome_naked_pairs();
+    int rome_solver_expand(DisjointSet &dsf);
+    int rome_solver_opposites();
+    ValidateStatus rome_solve(int maxdiff);
+    void rome_join_arrows(DisjointSet &arrdsf, std::vector<int> &suggest) const;
+    bool rome_generate_arrows(Random rs);
+    bool rome_generate_regions(Random rs);
+    bool rome_generate_clues(Random rs, int diff);
+    bool rome_generate(Random rs, int diff);
 };
 
 struct UI : GameUI {
@@ -162,24 +179,24 @@ constexpr std::array<PresetSpec, 12> kPresets = {{
     {10, 10, DIFF_TRICKY},
 }};
 
-ValidateStatus rome_validate_game(State &state, bool fullerrors,
-                                  DisjointSet *ext_dsf = nullptr,
-                                  std::vector<int> *ext_sets = nullptr) {
-    int w = state.w;
-    int h = state.h;
+} // namespace
+
+ValidateStatus State::rome_validate_game(bool fullerrors,
+                                         DisjointSet *ext_dsf,
+                                         std::vector<int> *ext_sets) {
     int n = w * h;
     ValidateStatus ret = STATUS_COMPLETE;
 
     for (int i = 0; i < n; ++i)
-        state.grid[i] &= ~(FE_MASK | FD_TOGOAL);
+        grid[i] &= ~(FE_MASK | FD_TOGOAL);
 
     std::unique_ptr<DisjointSet> owned_dsf;
-    DisjointSet *dsf = ext_dsf;
-    if (!dsf) {
+    DisjointSet *work_dsf = ext_dsf;
+    if (!work_dsf) {
         owned_dsf = std::make_unique<DisjointSet>(n, DisjointSet::Mode::TrackMin);
-        dsf = owned_dsf.get();
+        work_dsf = owned_dsf.get();
     }
-    dsf->reinit();
+    work_dsf->reinit();
 
     std::vector<int> owned_sets;
     std::vector<int> *sets = ext_sets;
@@ -194,97 +211,99 @@ ValidateStatus rome_validate_game(State &state, bool fullerrors,
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            if (state.grid[i] & FM_UP) {
+            if (grid[i] & FM_UP) {
                 if (y == 0)
-                    state.grid[i] |= FE_BOUNDS;
-                else if (dsf->canonify(i) == dsf->canonify(i - w))
-                    state.grid[i] |= FE_LOOPSTART;
+                    grid[i] |= FE_BOUNDS;
+                else if (work_dsf->canonify(i) == work_dsf->canonify(i - w))
+                    grid[i] |= FE_LOOPSTART;
                 else
-                    dsf->merge(i, i - w);
+                    work_dsf->merge(i, i - w);
             }
-            if (state.grid[i] & FM_DOWN) {
+            if (grid[i] & FM_DOWN) {
                 if (y == h - 1)
-                    state.grid[i] |= FE_BOUNDS;
-                else if (dsf->canonify(i) == dsf->canonify(i + w))
-                    state.grid[i] |= FE_LOOPSTART;
+                    grid[i] |= FE_BOUNDS;
+                else if (work_dsf->canonify(i) == work_dsf->canonify(i + w))
+                    grid[i] |= FE_LOOPSTART;
                 else
-                    dsf->merge(i, i + w);
+                    work_dsf->merge(i, i + w);
             }
-            if (state.grid[i] & FM_LEFT) {
+            if (grid[i] & FM_LEFT) {
                 if (x == 0)
-                    state.grid[i] |= FE_BOUNDS;
-                else if (dsf->canonify(i) == dsf->canonify(i - 1))
-                    state.grid[i] |= FE_LOOPSTART;
+                    grid[i] |= FE_BOUNDS;
+                else if (work_dsf->canonify(i) == work_dsf->canonify(i - 1))
+                    grid[i] |= FE_LOOPSTART;
                 else
-                    dsf->merge(i, i - 1);
+                    work_dsf->merge(i, i - 1);
             }
-            if (state.grid[i] & FM_RIGHT) {
+            if (grid[i] & FM_RIGHT) {
                 if (x == w - 1)
-                    state.grid[i] |= FE_BOUNDS;
-                else if (dsf->canonify(i) == dsf->canonify(i + 1))
-                    state.grid[i] |= FE_LOOPSTART;
+                    grid[i] |= FE_BOUNDS;
+                else if (work_dsf->canonify(i) == work_dsf->canonify(i + 1))
+                    grid[i] |= FE_LOOPSTART;
                 else
-                    dsf->merge(i, i + 1);
+                    work_dsf->merge(i, i + 1);
             }
         }
     }
 
     if (fullerrors) {
         for (int i = 0; i < n; ++i) {
-            if (state.grid[i] & FE_LOOPSTART) {
+            if (grid[i] & FE_LOOPSTART) {
                 int x = i % w;
                 int y = i / w;
                 do {
-                    state.grid(x, y) |= FE_LOOP;
-                    if (state.grid(x, y) & FM_UP)
+                    grid(x, y) |= FE_LOOP;
+                    if (grid(x, y) & FM_UP)
                         --y;
-                    else if (state.grid(x, y) & FM_DOWN)
+                    else if (grid(x, y) & FM_DOWN)
                         ++y;
-                    else if (state.grid(x, y) & FM_LEFT)
+                    else if (grid(x, y) & FM_LEFT)
                         --x;
-                    else if (state.grid(x, y) & FM_RIGHT)
+                    else if (grid(x, y) & FM_RIGHT)
                         ++x;
-                } while (!(state.grid(x, y) & FE_LOOPSTART));
+                } while (!(grid(x, y) & FE_LOOPSTART));
             }
         }
     }
 
     for (int i = 0; i < n; ++i) {
-        if (state.grid[i] == EMPTY)
+        if (grid[i] == EMPTY)
             continue;
-        int c = state.dsf.canonify(i);
-        if ((state.grid[i] & FM_ARROWMASK) & (*sets)[static_cast<std::size_t>(c)])
-            seterrs[static_cast<std::size_t>(c)] |= state.grid[i] & FM_ARROWMASK;
+        int c = dsf.canonify(i);
+        if ((grid[i] & FM_ARROWMASK) & (*sets)[static_cast<std::size_t>(c)])
+            seterrs[static_cast<std::size_t>(c)] |= grid[i] & FM_ARROWMASK;
         else
-            (*sets)[static_cast<std::size_t>(c)] |= state.grid[i] & FM_ARROWMASK;
+            (*sets)[static_cast<std::size_t>(c)] |= grid[i] & FM_ARROWMASK;
     }
 
     for (int i = 0; i < n; ++i) {
-        int c = state.dsf.canonify(i);
-        if (state.grid[i] & FM_ARROWMASK & seterrs[static_cast<std::size_t>(c)])
-            state.grid[i] |= FE_DOUBLE;
+        int c = dsf.canonify(i);
+        if (grid[i] & FM_ARROWMASK & seterrs[static_cast<std::size_t>(c)])
+            grid[i] |= FE_DOUBLE;
     }
 
     if (fullerrors) {
         for (int i = 0; i < n; ++i) {
-            if (state.grid[i] & FM_GOAL) {
-                int c = dsf->minimal(i);
+            if (grid[i] & FM_GOAL) {
+                int c = work_dsf->minimal(i);
                 for (int x = c; x < n; ++x) {
-                    if (c == dsf->minimal(x))
-                        state.grid[x] |= FD_TOGOAL;
+                    if (c == work_dsf->minimal(x))
+                        grid[x] |= FD_TOGOAL;
                 }
             }
         }
     }
 
     for (int i = 0; i < n; ++i) {
-        if (state.grid[i] & FE_MASK)
+        if (grid[i] & FE_MASK)
             return STATUS_INVALID;
-        if (state.grid[i] == EMPTY)
+        if (grid[i] == EMPTY)
             ret = STATUS_INCOMPLETE;
     }
     return ret;
 }
+
+namespace {
 
 DescError rome_read_desc(const Params &params, std::string_view desc,
                          std::unique_ptr<State> &retstate) {
@@ -383,69 +402,69 @@ DescError rome_read_desc(const Params &params, std::string_view desc,
     return valid;
 }
 
+} // namespace
+
 /* ****** *
  * Solver *
  * ****** */
 
-int rome_solver_single(State &state) {
+int State::rome_solver_single() {
     int ret = 0;
-    int s = state.w * state.h;
+    int s = w * h;
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != EMPTY)
+        if (grid[i] != EMPTY)
             continue;
-        if (state.marks[i] == FM_UP) {
-            state.grid[i] = FM_UP;
+        if (marks[i] == FM_UP) {
+            grid[i] = FM_UP;
             ++ret;
         }
-        if (state.marks[i] == FM_DOWN) {
-            state.grid[i] = FM_DOWN;
+        if (marks[i] == FM_DOWN) {
+            grid[i] = FM_DOWN;
             ++ret;
         }
-        if (state.marks[i] == FM_LEFT) {
-            state.grid[i] = FM_LEFT;
+        if (marks[i] == FM_LEFT) {
+            grid[i] = FM_LEFT;
             ++ret;
         }
-        if (state.marks[i] == FM_RIGHT) {
-            state.grid[i] = FM_RIGHT;
+        if (marks[i] == FM_RIGHT) {
+            grid[i] = FM_RIGHT;
             ++ret;
         }
     }
     return ret;
 }
 
-int rome_solver_doubles(State &state, const std::vector<int> &sets) {
+int State::rome_solver_doubles(const std::vector<int> &sets) {
     int ret = 0;
-    int s = state.w * state.h;
+    int s = w * h;
     for (int i = 0; i < s; ++i) {
-        int prev = state.marks[i];
-        state.marks[i] &= ~sets[static_cast<std::size_t>(state.dsf.canonify(i))];
-        if (prev != state.marks[i])
+        int prev = marks[i];
+        marks[i] &= ~sets[static_cast<std::size_t>(dsf.canonify(i))];
+        if (prev != marks[i])
             ++ret;
     }
     return ret;
 }
 
-int rome_solver_loops(State &state, DisjointSet &dsf) {
-    int w = state.w;
-    int h = state.h;
+int State::rome_solver_loops(DisjointSet &loop_dsf) {
     int ret = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            if ((state.marks[i] & FM_UP) && dsf.canonify(i) == dsf.canonify(i - w)) {
-                state.marks[i] &= ~FM_UP;
+            if ((marks[i] & FM_UP) && loop_dsf.canonify(i) == loop_dsf.canonify(i - w)) {
+                marks[i] &= ~FM_UP;
                 ++ret;
             }
-            if ((state.marks[i] & FM_DOWN) && dsf.canonify(i) == dsf.canonify(i + w)) {
-                state.marks[i] &= ~FM_DOWN;
+            if ((marks[i] & FM_DOWN) && loop_dsf.canonify(i) == loop_dsf.canonify(i + w)) {
+                marks[i] &= ~FM_DOWN;
                 ++ret;
             }
-            if ((state.marks[i] & FM_LEFT) && dsf.canonify(i) == dsf.canonify(i - 1)) {
-                state.marks[i] &= ~FM_LEFT;
+            if ((marks[i] & FM_LEFT) && loop_dsf.canonify(i) == loop_dsf.canonify(i - 1)) {
+                marks[i] &= ~FM_LEFT;
                 ++ret;
             }
-            if ((state.marks[i] & FM_RIGHT) && dsf.canonify(i) == dsf.canonify(i + 1)) {
-                state.marks[i] &= ~FM_RIGHT;
+            if ((marks[i] & FM_RIGHT) && loop_dsf.canonify(i) == loop_dsf.canonify(i + 1)) {
+                marks[i] &= ~FM_RIGHT;
                 ++ret;
             }
         }
@@ -453,58 +472,58 @@ int rome_solver_loops(State &state, DisjointSet &dsf) {
     return ret;
 }
 
-int rome_find4_position(State &state) {
+int State::rome_find4_position() {
     int ret = 0;
-    int s = state.w * state.h;
+    int s = w * h;
     std::vector<int> singles(static_cast<std::size_t>(s), EMPTY);
     std::vector<int> doubles(static_cast<std::size_t>(s), EMPTY);
 
     for (int i = 0; i < s; ++i) {
-        if (state.dsf.component_size(i) != 4)
+        if (dsf.component_size(i) != 4)
             continue;
-        std::size_t c = static_cast<std::size_t>(state.dsf.canonify(i));
-        doubles[c] |= state.marks[i] & singles[c];
-        singles[c] |= state.marks[i];
+        std::size_t c = static_cast<std::size_t>(dsf.canonify(i));
+        doubles[c] |= marks[i] & singles[c];
+        singles[c] |= marks[i];
     }
 
     for (int i = 0; i < s; ++i) {
-        if (state.dsf.component_size(i) != 4)
+        if (dsf.component_size(i) != 4)
             continue;
-        std::size_t c = static_cast<std::size_t>(state.dsf.canonify(i));
-        int prev = state.marks[i];
-        if (state.marks[i] & (singles[c] ^ doubles[c]))
-            state.marks[i] &= singles[c] ^ doubles[c];
-        if (prev != state.marks[i])
+        std::size_t c = static_cast<std::size_t>(dsf.canonify(i));
+        int prev = marks[i];
+        if (marks[i] & (singles[c] ^ doubles[c]))
+            marks[i] &= singles[c] ^ doubles[c];
+        if (prev != marks[i])
             ++ret;
     }
 
     return ret;
 }
 
-int rome_naked_pairs(State &state) {
+int State::rome_naked_pairs() {
     int ret = 0;
-    int s = state.w * state.h;
+    int s = w * h;
 
     for (int i = 0; i < s; ++i) {
-        if (state.dsf.component_size(i) < 3)
+        if (dsf.component_size(i) < 3)
             continue;
 
-        int poss = ((state.marks[i] & FM_UP) / FM_UP) +
-                   ((state.marks[i] & FM_DOWN) / FM_DOWN) +
-                   ((state.marks[i] & FM_LEFT) / FM_LEFT) +
-                   ((state.marks[i] & FM_RIGHT) / FM_RIGHT);
+        int poss = ((marks[i] & FM_UP) / FM_UP) +
+                   ((marks[i] & FM_DOWN) / FM_DOWN) +
+                   ((marks[i] & FM_LEFT) / FM_LEFT) +
+                   ((marks[i] & FM_RIGHT) / FM_RIGHT);
 
         if (poss == 2) {
-            int c = state.dsf.canonify(i);
+            int c = dsf.canonify(i);
             for (int j = i + 1; j < s; ++j) {
-                if (state.marks[j] != state.marks[i] || c != state.dsf.canonify(j))
+                if (marks[j] != marks[i] || c != dsf.canonify(j))
                     continue;
                 for (int k = c; k < s; ++k) {
-                    if (k == i || k == j || c != state.dsf.canonify(k))
+                    if (k == i || k == j || c != dsf.canonify(k))
                         continue;
-                    int prev = state.marks[k];
-                    state.marks[k] &= ~state.marks[i];
-                    if (state.marks[k] != prev)
+                    int prev = marks[k];
+                    marks[k] &= ~marks[i];
+                    if (marks[k] != prev)
                         ++ret;
                 }
             }
@@ -514,34 +533,32 @@ int rome_naked_pairs(State &state) {
     return ret;
 }
 
-int rome_solver_expand(State &state, DisjointSet &dsf) {
-    int w = state.w;
-    int h = state.h;
+int State::rome_solver_expand(DisjointSet &work_dsf) {
     int dir = EMPTY;
     int idx = -1;
 
     for (int i = 0; i < w * h; ++i) {
-        if (state.grid[i] & FM_GOAL) {
-            int c = dsf.canonify(i);
+        if (grid[i] & FM_GOAL) {
+            int c = work_dsf.canonify(i);
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     int i1 = y * w + x;
-                    if (x < w - 1 && dsf.canonify(i1 + 1) == c && (state.marks[i1] & FM_RIGHT)) {
+                    if (x < w - 1 && work_dsf.canonify(i1 + 1) == c && (marks[i1] & FM_RIGHT)) {
                         if (dir != EMPTY) return 0;
                         dir = FM_RIGHT;
                         idx = i1;
                     }
-                    if (x > 0 && dsf.canonify(i1 - 1) == c && (state.marks[i1] & FM_LEFT)) {
+                    if (x > 0 && work_dsf.canonify(i1 - 1) == c && (marks[i1] & FM_LEFT)) {
                         if (dir != EMPTY) return 0;
                         dir = FM_LEFT;
                         idx = i1;
                     }
-                    if (y < h - 1 && dsf.canonify(i1 + w) == c && (state.marks[i1] & FM_DOWN)) {
+                    if (y < h - 1 && work_dsf.canonify(i1 + w) == c && (marks[i1] & FM_DOWN)) {
                         if (dir != EMPTY) return 0;
                         dir = FM_DOWN;
                         idx = i1;
                     }
-                    if (y > 0 && dsf.canonify(i1 - w) == c && (state.marks[i1] & FM_UP)) {
+                    if (y > 0 && work_dsf.canonify(i1 - w) == c && (marks[i1] & FM_UP)) {
                         if (dir != EMPTY) return 0;
                         dir = FM_UP;
                         idx = i1;
@@ -552,43 +569,41 @@ int rome_solver_expand(State &state, DisjointSet &dsf) {
     }
 
     if (dir != EMPTY) {
-        state.marks[idx] = dir;
+        marks[idx] = dir;
         return 1;
     }
     return 0;
 }
 
-int rome_solver_opposites(State &state) {
+int State::rome_solver_opposites() {
     int ret = 0;
-    int w = state.w;
-    int h = state.h;
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
-            if (state.marks[i1] == (FM_UP | FM_DOWN)) {
-                int c = state.dsf.canonify(i1);
+            if (marks[i1] == (FM_UP | FM_DOWN)) {
+                int c = dsf.canonify(i1);
                 int i2 = (y - 1) * w + x;
-                if ((state.marks[i2] & FM_DOWN) && state.dsf.canonify(i2) == c) {
-                    state.marks[i2] &= ~FM_DOWN;
+                if ((marks[i2] & FM_DOWN) && dsf.canonify(i2) == c) {
+                    marks[i2] &= ~FM_DOWN;
                     ++ret;
                 }
                 i2 = (y + 1) * w + x;
-                if ((state.marks[i2] & FM_UP) && state.dsf.canonify(i2) == c) {
-                    state.marks[i2] &= ~FM_UP;
+                if ((marks[i2] & FM_UP) && dsf.canonify(i2) == c) {
+                    marks[i2] &= ~FM_UP;
                     ++ret;
                 }
             }
-            if (state.marks[i1] == (FM_LEFT | FM_RIGHT)) {
-                int c = state.dsf.canonify(i1);
+            if (marks[i1] == (FM_LEFT | FM_RIGHT)) {
+                int c = dsf.canonify(i1);
                 int i2 = y * w + x - 1;
-                if ((state.marks[i2] & FM_RIGHT) && state.dsf.canonify(i2) == c) {
-                    state.marks[i2] &= ~FM_RIGHT;
+                if ((marks[i2] & FM_RIGHT) && dsf.canonify(i2) == c) {
+                    marks[i2] &= ~FM_RIGHT;
                     ++ret;
                 }
                 i2 = y * w + x + 1;
-                if ((state.marks[i2] & FM_LEFT) && state.dsf.canonify(i2) == c) {
-                    state.marks[i2] &= ~FM_LEFT;
+                if ((marks[i2] & FM_LEFT) && dsf.canonify(i2) == c) {
+                    marks[i2] &= ~FM_LEFT;
                     ++ret;
                 }
             }
@@ -598,49 +613,47 @@ int rome_solver_opposites(State &state) {
     return ret;
 }
 
-ValidateStatus rome_solve(State &state, int maxdiff) {
-    int w = state.w;
-    int h = state.h;
+ValidateStatus State::rome_solve(int maxdiff) {
     int n = w * h;
     ValidateStatus status = STATUS_INCOMPLETE;
 
-    DisjointSet dsf(n, DisjointSet::Mode::TrackMin);
+    DisjointSet work_dsf(n, DisjointSet::Mode::TrackMin);
     std::vector<int> sets(static_cast<std::size_t>(n), EMPTY);
 
     for (int i = 0; i < n; ++i) {
-        if (state.grid[i] == EMPTY)
-            state.marks[i] = FM_ARROWMASK;
+        if (grid[i] == EMPTY)
+            marks[i] = FM_ARROWMASK;
         else
-            state.marks[i] = state.grid[i] & FM_ARROWMASK;
+            marks[i] = grid[i] & FM_ARROWMASK;
     }
 
     for (int i = 0; i < w; ++i) {
-        state.marks[i] &= ~FM_UP;
-        state.marks[(h - 1) * w + i] &= ~FM_DOWN;
+        marks[i] &= ~FM_UP;
+        marks[(h - 1) * w + i] &= ~FM_DOWN;
     }
     for (int i = 0; i < h; ++i) {
-        state.marks[i * w] &= ~FM_LEFT;
-        state.marks[i * w + (w - 1)] &= ~FM_RIGHT;
+        marks[i * w] &= ~FM_LEFT;
+        marks[i * w + (w - 1)] &= ~FM_RIGHT;
     }
 
     while (true) {
-        status = rome_validate_game(state, false, &dsf, &sets);
+        status = rome_validate_game(false, &work_dsf, &sets);
         if (status != STATUS_INCOMPLETE)
             break;
 
-        if (rome_solver_single(state)) continue;
-        if (rome_solver_doubles(state, sets)) continue;
-        if (rome_solver_loops(state, dsf)) continue;
+        if (rome_solver_single()) continue;
+        if (rome_solver_doubles(sets)) continue;
+        if (rome_solver_loops(work_dsf)) continue;
 
         if (maxdiff < DIFF_NORMAL) break;
 
-        if (rome_find4_position(state)) continue;
-        if (rome_naked_pairs(state)) continue;
-        if (rome_solver_expand(state, dsf)) continue;
+        if (rome_find4_position()) continue;
+        if (rome_naked_pairs()) continue;
+        if (rome_solver_expand(work_dsf)) continue;
 
         if (maxdiff < DIFF_TRICKY) break;
 
-        if (rome_solver_opposites(state)) continue;
+        if (rome_solver_opposites()) continue;
 
         break;
     }
@@ -652,15 +665,12 @@ ValidateStatus rome_solve(State &state, int maxdiff) {
  * Generator *
  * ********* */
 
-void rome_join_arrows(const State &state, DisjointSet &arrdsf, std::vector<int> &suggest) {
-    int w = state.w;
-    int h = state.h;
-
+void State::rome_join_arrows(DisjointSet &arrdsf, std::vector<int> &suggest) const {
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w - 1; ++x) {
             int i1 = y * w + x;
             int i2 = i1 + 1;
-            if ((state.grid[i1] & FM_ARROWMASK) == (state.grid[i2] & FM_ARROWMASK))
+            if ((grid[i1] & FM_ARROWMASK) == (grid[i2] & FM_ARROWMASK))
                 arrdsf.merge(i1, i2);
         }
     }
@@ -669,7 +679,7 @@ void rome_join_arrows(const State &state, DisjointSet &arrdsf, std::vector<int> 
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
             int i2 = i1 + w;
-            if ((state.grid[i1] & FM_ARROWMASK) == (state.grid[i2] & FM_ARROWMASK))
+            if ((grid[i1] & FM_ARROWMASK) == (grid[i2] & FM_ARROWMASK))
                 arrdsf.merge(i1, i2);
         }
     }
@@ -679,20 +689,18 @@ void rome_join_arrows(const State &state, DisjointSet &arrdsf, std::vector<int> 
             int i1 = y * w + x;
             std::size_t s1 = static_cast<std::size_t>(i1);
             if (x < w - 1 && arrdsf.component_size(i1 + 1) >= 3)
-                suggest[s1] |= state.grid[i1 + 1];
+                suggest[s1] |= grid[i1 + 1];
             if (x > 0 && arrdsf.component_size(i1 - 1) >= 3)
-                suggest[s1] |= state.grid[i1 - 1];
+                suggest[s1] |= grid[i1 - 1];
             if (y < h - 1 && arrdsf.component_size(i1 + w) >= 3)
-                suggest[s1] |= state.grid[i1 + w];
+                suggest[s1] |= grid[i1 + w];
             if (y > 0 && arrdsf.component_size(i1 - w) >= 3)
-                suggest[s1] |= state.grid[i1 - w];
+                suggest[s1] |= grid[i1 - w];
         }
     }
 }
 
-bool rome_generate_arrows(State &state, Random rs) {
-    int w = state.w;
-    int h = state.h;
+bool State::rome_generate_arrows(Random rs) {
     int n = w * h;
 
     std::vector<int> spaces(static_cast<std::size_t>(n));
@@ -701,50 +709,48 @@ bool rome_generate_arrows(State &state, Random rs) {
     std::array<int, 4> arrows = {FM_UP, FM_DOWN, FM_LEFT, FM_RIGHT};
 
     std::iota(spaces.begin(), spaces.end(), 0);
-    state.marks.fill(FM_ARROWMASK);
+    marks.fill(FM_ARROWMASK);
     rs.shuffle(std::span<int>(spaces));
 
     for (int j = 0; j < n; ++j) {
         int i = spaces[static_cast<std::size_t>(j)];
-        if (state.grid[i] != EMPTY)
+        if (grid[i] != EMPTY)
             continue;
 
-        if (state.marks[i] == EMPTY) {
-            state.grid[i] = FM_GOAL;
+        if (marks[i] == EMPTY) {
+            grid[i] = FM_GOAL;
             continue;
         }
 
-        rome_join_arrows(state, arrdsf, suggest);
+        rome_join_arrows(arrdsf, suggest);
 
-        if (state.marks[i] & ~suggest[static_cast<std::size_t>(i)])
-            state.marks[i] &= ~suggest[static_cast<std::size_t>(i)];
+        if (marks[i] & ~suggest[static_cast<std::size_t>(i)])
+            marks[i] &= ~suggest[static_cast<std::size_t>(i)];
 
         rs.shuffle(std::span<int>(arrows));
         for (int k = 0; k < 4; ++k) {
-            if (state.marks[i] & arrows[static_cast<std::size_t>(k)]) {
-                state.grid[i] = arrows[static_cast<std::size_t>(k)];
+            if (marks[i] & arrows[static_cast<std::size_t>(k)]) {
+                grid[i] = arrows[static_cast<std::size_t>(k)];
                 break;
             }
         }
 
-        rome_solve(state, DIFF_EASY);
+        rome_solve(DIFF_EASY);
     }
 
     int goals = 0;
     for (int i = 0; i < n; ++i) {
-        if (state.grid[i] & FM_GOAL)
+        if (grid[i] & FM_GOAL)
             ++goals;
     }
 
-    if (goals > std::max(1, n / 25) || rome_validate_game(state, false) != STATUS_COMPLETE)
+    if (goals > std::max(1, n / 25) || rome_validate_game(false) != STATUS_COMPLETE)
         return false;
 
     return true;
 }
 
-bool rome_generate_regions(State &state, Random rs) {
-    int w = state.w;
-    int h = state.h;
+bool State::rome_generate_regions(Random rs) {
     int n = w * h;
     int ws = (w - 1) * h + w * (h - 1);
 
@@ -761,8 +767,8 @@ bool rome_generate_regions(State &state, Random rs) {
             spaces.push_back(n + y * w + x);
 
     for (int i = 0; i < n; ++i) {
-        assert(i == state.dsf.canonify(i));
-        cells[static_cast<std::size_t>(i)] = state.grid[i];
+        assert(i == dsf.canonify(i));
+        cells[static_cast<std::size_t>(i)] = grid[i];
     }
 
     rs.shuffle(std::span<int>(spaces));
@@ -772,8 +778,8 @@ bool rome_generate_regions(State &state, Random rs) {
         int i1 = sp % n;
         int i2 = (sp >= n) ? i1 + w : i1 + 1;
 
-        int c1 = cells[static_cast<std::size_t>(state.dsf.canonify(i1))];
-        int c2 = cells[static_cast<std::size_t>(state.dsf.canonify(i2))];
+        int c1 = cells[static_cast<std::size_t>(dsf.canonify(i1))];
+        int c2 = cells[static_cast<std::size_t>(dsf.canonify(i2))];
 
         if (c1 & c2)
             continue;
@@ -782,63 +788,65 @@ bool rome_generate_regions(State &state, Random rs) {
         if (c & FM_GOAL)
             continue;
 
-        state.dsf.merge(i1, i2);
-        cells[static_cast<std::size_t>(state.dsf.canonify(i1))] |= c;
+        dsf.merge(i1, i2);
+        cells[static_cast<std::size_t>(dsf.canonify(i1))] |= c;
     }
 
     return true;
 }
 
-bool rome_generate_clues(State &state, Random rs, int diff) {
-    int s = state.w * state.h;
+bool State::rome_generate_clues(Random rs, int diff) {
+    int s = w * h;
     std::vector<int> spaces(static_cast<std::size_t>(s));
     std::iota(spaces.begin(), spaces.end(), 0);
     rs.shuffle(std::span<int>(spaces));
 
-    Grid2D<int> grid = state.grid;
+    Grid2D<int> saved_grid = grid;
 
     for (int j = 0; j < s; ++j) {
         int i = spaces[static_cast<std::size_t>(j)];
-        if (state.grid[i] & FM_GOAL)
+        if (grid[i] & FM_GOAL)
             continue;
 
-        state.grid[i] = EMPTY;
-        ValidateStatus status = rome_solve(state, diff);
-        state.grid = grid;
+        grid[i] = EMPTY;
+        ValidateStatus status = rome_solve(diff);
+        grid = saved_grid;
 
         if (status == STATUS_COMPLETE) {
-            state.grid[i] = EMPTY;
             grid[i] = EMPTY;
+            saved_grid[i] = EMPTY;
         }
     }
 
     return true;
 }
 
-bool rome_generate(State &state, Random rs, int diff) {
-    if (!rome_generate_arrows(state, rs))
+bool State::rome_generate(Random rs, int diff) {
+    if (!rome_generate_arrows(rs))
         return false;
-    if (!rome_generate_regions(state, rs))
+    if (!rome_generate_regions(rs))
         return false;
-    if (!rome_generate_clues(state, rs, diff))
+    if (!rome_generate_clues(rs, diff))
         return false;
 
     bool ret = true;
     {
-        State solved = state;
-        rome_solve(solved, diff);
-        if (rome_validate_game(solved, false) != STATUS_COMPLETE)
+        State solved = *this;
+        solved.rome_solve(diff);
+        if (solved.rome_validate_game(false) != STATUS_COMPLETE)
             ret = false;
     }
     if (ret && diff > 0) {
-        State solved = state;
-        rome_solve(solved, diff - 1);
-        if (rome_validate_game(solved, false) == STATUS_COMPLETE)
+        State solved = *this;
+        solved.rome_solve(diff - 1);
+        if (solved.rome_validate_game(false) == STATUS_COMPLETE)
             ret = false;
     }
 
     return ret;
 }
+
+namespace {
 
 /* **************** *
  * Drawing helpers  *
@@ -1000,7 +1008,7 @@ public:
             state.dsf.reinit();
             state.grid.fill(EMPTY);
             state.marks.fill(EMPTY);
-        } while (!rome_generate(state, rs, params.diff));
+        } while (!state.rome_generate(rs, params.diff));
 
         std::vector<bool> walls;
         walls.reserve(static_cast<std::size_t>(ws));
@@ -1072,7 +1080,7 @@ public:
 
         DescError valid = rome_read_desc(params, desc, state);
         if (valid == VALID) {
-            ValidateStatus status = rome_validate_game(*state, true);
+            ValidateStatus status = state->rome_validate_game(true);
             if (status != STATUS_INCOMPLETE)
                 return "Puzzle contains errors";
 
@@ -1103,7 +1111,7 @@ public:
         std::unique_ptr<State> state;
         rome_read_desc(params, desc, state);
         assert(state);
-        rome_validate_game(*state, true);
+        state->rome_validate_game(true);
         return state;
     }
 
@@ -1112,7 +1120,7 @@ public:
         const auto &st = static_cast<const State &>(gs);
         int s = st.w * st.h;
         State solved = st;
-        rome_solve(solved, DIFFCOUNT);
+        solved.rome_solve(DIFFCOUNT);
 
         std::string ret;
         ret.reserve(static_cast<std::size_t>(s + 1));
@@ -1322,7 +1330,7 @@ public:
                 }
             }
 
-            if (rome_validate_game(*state, true) == STATUS_COMPLETE)
+            if (state->rome_validate_game(true) == STATUS_COMPLETE)
                 state->completed = true;
             return state;
         }
@@ -1344,7 +1352,7 @@ public:
                 ++p;
                 ++i;
             }
-            state->completed = (rome_validate_game(*state, true) == STATUS_COMPLETE);
+            state->completed = (state->rome_validate_game(true) == STATUS_COMPLETE);
             state->cheated = state->completed;
             return state;
         }
@@ -1558,8 +1566,8 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int w = state.w;
         int h = state.h;
-        int ink = print_mono_colour(dr.raw(), 0);
-        int line = print_grey_colour(dr.raw(), 0.90f);
+        int ink = dr.print_mono_colour( 0);
+        int line = dr.print_grey_colour( 0.90f);
 
         for (int x = 1; x < w; ++x)
             for (int y = 0; y < h; ++y)
@@ -1575,7 +1583,7 @@ public:
                         static_cast<int>((x + 1.5) * tilesize),
                         static_cast<int>((y + 0.5) * tilesize), line);
 
-        print_line_width(dr.raw(), tilesize / 30);
+        dr.print_line_width( tilesize / 30);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 int i1 = y * w + x;

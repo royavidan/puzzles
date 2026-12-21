@@ -20,50 +20,20 @@
  * Solver.
  */
 
-struct latin_solver_scratch {
-    std::vector<unsigned char> matrix;
-    std::vector<unsigned char> rowidx;
-    std::vector<unsigned char> colidx;
-    std::vector<unsigned char> set;
-    std::vector<int> neighbours;
-    std::vector<int> bfsqueue;
-#ifdef STANDALONE_SOLVER
-    std::vector<int> bfsprev;
-#endif
-
-    explicit latin_solver_scratch(int o)
-        : matrix(static_cast<std::size_t>(o) * o),
-          rowidx(static_cast<std::size_t>(o)),
-          colidx(static_cast<std::size_t>(o)),
-          set(static_cast<std::size_t>(o)),
-          neighbours(static_cast<std::size_t>(3) * o),
-          bfsqueue(static_cast<std::size_t>(o) * o)
-#ifdef STANDALONE_SOLVER
-          ,
-          bfsprev(static_cast<std::size_t>(o) * o)
-#endif
-    {}
-};
-
-static int latin_solver_top(struct latin_solver *solver, int maxdiff,
-                            int diff_simple, int diff_set_0, int diff_set_1,
-                            int diff_forcing, int diff_recursive,
-                            usersolver_t const *usersolvers, validator_t valid,
-                            void *ctx, ctxnew_t ctxnew, ctxfree_t ctxfree);
-
-extern "C" {
-
 #ifdef STANDALONE_SOLVER
 int solver_show_working, solver_recurse_depth;
 #endif
+
+namespace puzzles {
 
 /*
  * Function called when we are certain that a particular square has
  * a particular number in it. The y-coordinate passed in here is
  * transformed.
  */
-void latin_solver_place(struct latin_solver *solver, int x, int y, int n)
+void LatinSolver::place(int x, int y, int n)
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 
     assert(n <= o);
@@ -92,12 +62,13 @@ void latin_solver_place(struct latin_solver *solver, int x, int y, int n)
     solver->row[y * o + n - 1] = solver->col[x * o + n - 1] = true;
 }
 
-int latin_solver_elim(struct latin_solver *solver, int start, int step
+int LatinSolver::elim(int start, int step
 #ifdef STANDALONE_SOLVER
                       , const char *fmt, ...
 #endif
                       )
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -132,7 +103,7 @@ int latin_solver_elim(struct latin_solver *solver, int start, int step
                             x + 1, y + 1);
             }
 #endif
-            latin_solver_place(solver, x, y, n);
+            place(x, y, n);
             return +1;
         }
     } else if (m == 0) {
@@ -153,22 +124,22 @@ int latin_solver_elim(struct latin_solver *solver, int start, int step
     return 0;
 }
 
-int latin_solver_set(struct latin_solver *solver,
-                     struct latin_solver_scratch *scratch,
+int LatinSolver::set(Scratch &scratch,
                      int start, int step1, int step2
 #ifdef STANDALONE_SOLVER
                      , const char *fmt, ...
 #endif
                      )
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
 #endif
-    unsigned char *grid = scratch->matrix.data();
-    unsigned char *rowidx = scratch->rowidx.data();
-    unsigned char *colidx = scratch->colidx.data();
-    unsigned char *set = scratch->set.data();
+    unsigned char *grid = scratch.matrix.data();
+    unsigned char *rowidx = scratch.rowidx.data();
+    unsigned char *colidx = scratch.colidx.data();
+    unsigned char *set = scratch.set.data();
 
     /*
      * Winnow the o-by-o matrix of booleans by finding any definite
@@ -306,17 +277,17 @@ int latin_solver_set(struct latin_solver *solver,
 /*
  * Look for forcing chains via BFS from every two-candidate square.
  */
-int latin_solver_forcing(struct latin_solver *solver,
-                         struct latin_solver_scratch *scratch)
+int LatinSolver::forcing(Scratch &scratch)
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
-    int *bfsprev = scratch->bfsprev.data();
+    int *bfsprev = scratch.bfsprev.data();
 #endif
-    int *bfsqueue = scratch->bfsqueue.data();
-    unsigned char *number = scratch->matrix.data();
-    int *neighbours = scratch->neighbours.data();
+    int *bfsqueue = scratch.bfsqueue.data();
+    unsigned char *number = scratch.matrix.data();
+    int *neighbours = scratch.neighbours.data();
 
     for (int y = 0; y < o; ++y)
         for (int x = 0; x < o; ++x) {
@@ -411,38 +382,25 @@ int latin_solver_forcing(struct latin_solver *solver,
     return 0;
 }
 
-struct latin_solver_scratch *latin_solver_new_scratch(struct latin_solver *solver)
+bool LatinSolver::init(digit *grid_in, int order)
 {
-    return new latin_solver_scratch(solver->o);
-}
-
-void latin_solver_free_scratch(struct latin_solver_scratch *scratch)
-{
-    delete scratch;
-}
-
-bool latin_solver_alloc(struct latin_solver *solver, digit *grid, int o)
-{
-    solver->o = o;
-    solver->cube = snewn(o * o * o, unsigned char);
-    solver->grid = grid; /* write straight back to the input */
-    std::memset(solver->cube, 1, o * o * o);
-
-    solver->row = snewn(o * o, unsigned char);
-    solver->col = snewn(o * o, unsigned char);
-    std::memset(solver->row, 0, o * o);
-    std::memset(solver->col, 0, o * o);
+    LatinSolver *solver = this;
+    o = order;
+    cube.assign(static_cast<std::size_t>(order) * order * order, 1);
+    grid = grid_in; /* write straight back to the input */
+    row.assign(static_cast<std::size_t>(order) * order, 0);
+    col.assign(static_cast<std::size_t>(order) * order, 0);
 
 #ifdef STANDALONE_SOLVER
-    solver->names = nullptr;
+    names = nullptr;
 #endif
 
-    for (int x = 0; x < o; ++x) {
-        for (int y = 0; y < o; ++y) {
-            int n = grid[y * o + x];
+    for (int x = 0; x < order; ++x) {
+        for (int y = 0; y < order; ++y) {
+            int n = grid_in[y * order + x];
             if (n) {
                 if (cube(x, y, n))
-                    latin_solver_place(solver, x, y, n);
+                    place(x, y, n);
                 else
                     return false; /* puzzle is already inconsistent */
             }
@@ -452,15 +410,9 @@ bool latin_solver_alloc(struct latin_solver *solver, digit *grid, int o)
     return true;
 }
 
-void latin_solver_free(struct latin_solver *solver)
+int LatinSolver::diff_simple()
 {
-    sfree(solver->cube);
-    sfree(solver->row);
-    sfree(solver->col);
-}
-
-int latin_solver_diff_simple(struct latin_solver *solver)
-{
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -470,13 +422,13 @@ int latin_solver_diff_simple(struct latin_solver *solver)
     for (int y = 0; y < o; ++y)
         for (int n = 1; n <= o; ++n)
             if (!solver->row[y * o + n - 1]) {
-                int ret = latin_solver_elim(solver, cubepos(0, y, n), o * o
+                int ret = elim(cubepos(0, y, n), o * o
 #ifdef STANDALONE_SOLVER
-                                            , "positional elimination,"
-                                              " %s in row %d",
-                                            names[n - 1], y + 1
+                               , "positional elimination,"
+                                 " %s in row %d",
+                               names[n - 1], y + 1
 #endif
-                                            );
+                               );
                 if (ret != 0)
                     return ret;
             }
@@ -485,13 +437,13 @@ int latin_solver_diff_simple(struct latin_solver *solver)
     for (int x = 0; x < o; ++x)
         for (int n = 1; n <= o; ++n)
             if (!solver->col[x * o + n - 1]) {
-                int ret = latin_solver_elim(solver, cubepos(x, 0, n), o
+                int ret = elim(cubepos(x, 0, n), o
 #ifdef STANDALONE_SOLVER
-                                            , "positional elimination,"
-                                              " %s in column %d",
-                                            names[n - 1], x + 1
+                               , "positional elimination,"
+                                 " %s in column %d",
+                               names[n - 1], x + 1
 #endif
-                                            );
+                               );
                 if (ret != 0)
                     return ret;
             }
@@ -500,22 +452,21 @@ int latin_solver_diff_simple(struct latin_solver *solver)
     for (int x = 0; x < o; ++x)
         for (int y = 0; y < o; ++y)
             if (!solver->grid[y * o + x]) {
-                int ret = latin_solver_elim(solver, cubepos(x, y, 1), 1
+                int ret = elim(cubepos(x, y, 1), 1
 #ifdef STANDALONE_SOLVER
-                                            , "numeric elimination at (%d,%d)",
-                                            x + 1, y + 1
+                               , "numeric elimination at (%d,%d)",
+                               x + 1, y + 1
 #endif
-                                            );
+                               );
                 if (ret != 0)
                     return ret;
             }
     return 0;
 }
 
-int latin_solver_diff_set(struct latin_solver *solver,
-                          struct latin_solver_scratch *scratch,
-                          bool extreme)
+int LatinSolver::diff_set(Scratch &scratch, bool extreme)
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -524,33 +475,33 @@ int latin_solver_diff_set(struct latin_solver *solver,
     if (!extreme) {
         /* Row-wise set elimination. */
         for (int y = 0; y < o; ++y) {
-            int ret = latin_solver_set(solver, scratch, cubepos(0, y, 1), o * o, 1
+            int ret = set(scratch, cubepos(0, y, 1), o * o, 1
 #ifdef STANDALONE_SOLVER
-                                       , "set elimination, row %d", y + 1
+                          , "set elimination, row %d", y + 1
 #endif
-                                       );
+                          );
             if (ret != 0)
                 return ret;
         }
         /* Column-wise set elimination. */
         for (int x = 0; x < o; ++x) {
-            int ret = latin_solver_set(solver, scratch, cubepos(x, 0, 1), o, 1
+            int ret = set(scratch, cubepos(x, 0, 1), o, 1
 #ifdef STANDALONE_SOLVER
-                                       , "set elimination, column %d", x + 1
+                          , "set elimination, column %d", x + 1
 #endif
-                                       );
+                          );
             if (ret != 0)
                 return ret;
         }
     } else {
         /* Row-vs-column set elimination on a single number. */
         for (int n = 1; n <= o; ++n) {
-            int ret = latin_solver_set(solver, scratch, cubepos(0, 0, n), o * o, o
+            int ret = set(scratch, cubepos(0, 0, n), o * o, o
 #ifdef STANDALONE_SOLVER
-                                       , "positional set elimination on %s",
-                                       names[n - 1]
+                          , "positional set elimination on %s",
+                          names[n - 1]
 #endif
-                                       );
+                          );
             if (ret != 0)
                 return ret;
         }
@@ -558,21 +509,13 @@ int latin_solver_diff_set(struct latin_solver *solver,
     return 0;
 }
 
-} // extern "C"
-
-/*
- * Returns:
- *  0 for 'didn't do anything' implying it was already solved.
- * -1 for 'impossible' (no solution)
- *  1 for 'single solution'
- * >1 for 'multiple solutions' (first solution found will be set).
- */
-static int latin_solver_recurse(
-    struct latin_solver *solver, int diff_simple, int diff_set_0,
+int LatinSolver::recurse(
+    int diff_simple_lvl, int diff_set_0,
     int diff_set_1, int diff_forcing, int diff_recursive,
-    usersolver_t const *usersolvers, validator_t valid, void *ctx,
-    ctxnew_t ctxnew, ctxfree_t ctxfree)
+    UserSolver const *usersolvers, Validator valid, void *ctx,
+    CtxNew ctxnew, CtxFree ctxfree)
 {
+    LatinSolver *solver = this;
     int o = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -642,16 +585,16 @@ static int latin_solver_recurse(
         void *newctx = ctxnew ? ctxnew(ctx) : ctx;
         int ret;
         {
-            puzzles::LatinSolverGuard subsolver;
-            if (subsolver.alloc(outgrid.data(), o)) {
+            LatinSolver subsolver;
+            if (subsolver.init(outgrid.data(), o)) {
 #ifdef STANDALONE_SOLVER
-                subsolver->names = solver->names;
+                subsolver.names = solver->names;
 #endif
-                ret = latin_solver_top(subsolver.get(), diff_recursive,
-                                       diff_simple, diff_set_0, diff_set_1,
-                                       diff_forcing, diff_recursive,
-                                       usersolvers, valid, newctx,
-                                       ctxnew, ctxfree);
+                ret = subsolver.solve_top(diff_recursive,
+                                          diff_simple_lvl, diff_set_0, diff_set_1,
+                                          diff_forcing, diff_recursive,
+                                          usersolvers, valid, newctx,
+                                          ctxnew, ctxfree);
             } else {
                 ret = diff_impossible;
             }
@@ -693,32 +636,33 @@ static int latin_solver_recurse(
     return 1;
 }
 
-static int latin_solver_top(struct latin_solver *solver, int maxdiff,
-                            int diff_simple, int diff_set_0, int diff_set_1,
-                            int diff_forcing, int diff_recursive,
-                            usersolver_t const *usersolvers, validator_t valid,
-                            void *ctx, ctxnew_t ctxnew, ctxfree_t ctxfree)
+int LatinSolver::solve_top(int maxdiff,
+                           int diff_simple_lvl, int diff_set_0, int diff_set_1,
+                           int diff_forcing, int diff_recursive,
+                           UserSolver const *usersolvers, Validator valid,
+                           void *ctx, CtxNew ctxnew, CtxFree ctxfree)
 {
-    latin_solver_scratch scratch(solver->o);
-    int diff = diff_simple;
+    LatinSolver *solver = this;
+    Scratch scratch(solver->o);
+    int diff = diff_simple_lvl;
 
     assert(maxdiff <= diff_recursive);
 
     bool impossible = false;
     while (true) {
-        latin_solver_debug(solver->cube, solver->o);
+        debug_cube(solver->cube.data(), solver->o);
 
         bool made_progress = false;
         for (int i = 0; i <= maxdiff; ++i) {
             int ret = usersolvers[i] ? usersolvers[i](solver, ctx) : 0;
-            if (ret == 0 && i == diff_simple)
-                ret = latin_solver_diff_simple(solver);
+            if (ret == 0 && i == diff_simple_lvl)
+                ret = diff_simple();
             if (ret == 0 && i == diff_set_0)
-                ret = latin_solver_diff_set(solver, &scratch, false);
+                ret = diff_set(scratch, false);
             if (ret == 0 && i == diff_set_1)
-                ret = latin_solver_diff_set(solver, &scratch, true);
+                ret = diff_set(scratch, true);
             if (ret == 0 && i == diff_forcing)
-                ret = latin_solver_forcing(solver, &scratch);
+                ret = forcing(scratch);
 
             if (ret < 0) {
                 diff = diff_impossible;
@@ -736,11 +680,10 @@ static int latin_solver_top(struct latin_solver *solver, int maxdiff,
 
     if (!impossible) {
         if (maxdiff == diff_recursive) {
-            int nsol = latin_solver_recurse(solver,
-                                            diff_simple, diff_set_0, diff_set_1,
-                                            diff_forcing, diff_recursive,
-                                            usersolvers, valid, ctx,
-                                            ctxnew, ctxfree);
+            int nsol = recurse(diff_simple_lvl, diff_set_0, diff_set_1,
+                               diff_forcing, diff_recursive,
+                               usersolvers, valid, ctx,
+                               ctxnew, ctxfree);
             if (nsol < 0)
                 diff = diff_impossible;
             else if (nsol == 1)
@@ -795,36 +738,36 @@ static int latin_solver_top(struct latin_solver *solver, int maxdiff,
     return diff;
 }
 
-extern "C" {
 
-int latin_solver_main(struct latin_solver *solver, int maxdiff,
-                      int diff_simple, int diff_set_0, int diff_set_1,
-                      int diff_forcing, int diff_recursive,
-                      usersolver_t const *usersolvers, validator_t valid,
-                      void *ctx, ctxnew_t ctxnew, ctxfree_t ctxfree)
+int LatinSolver::solve(int maxdiff,
+                       int diff_simple_lvl, int diff_set_0, int diff_set_1,
+                       int diff_forcing, int diff_recursive,
+                       UserSolver const *usersolvers, Validator valid,
+                       void *ctx, CtxNew ctxnew, CtxFree ctxfree)
 {
+    LatinSolver *solver = this;
 #ifdef STANDALONE_SOLVER
     std::vector<char> text;
-    std::vector<char *> names;
+    std::vector<char *> names_buf;
     bool owned_names = false;
     if (!solver->names) {
         int o = solver->o;
         text.resize(static_cast<std::size_t>(40) * o);
-        names.resize(static_cast<std::size_t>(o));
+        names_buf.resize(static_cast<std::size_t>(o));
         char *p = text.data();
         for (int i = 0; i < o; ++i) {
-            names[i] = p;
+            names_buf[i] = p;
             p += 1 + std::sprintf(p, "%d", i + 1);
         }
-        solver->names = names.data();
+        solver->names = names_buf.data();
         owned_names = true;
     }
 #endif
 
-    int diff = latin_solver_top(solver, maxdiff,
-                                diff_simple, diff_set_0, diff_set_1,
-                                diff_forcing, diff_recursive,
-                                usersolvers, valid, ctx, ctxnew, ctxfree);
+    int diff = solve_top(maxdiff,
+                         diff_simple_lvl, diff_set_0, diff_set_1,
+                         diff_forcing, diff_recursive,
+                         usersolvers, valid, ctx, ctxnew, ctxfree);
 
 #ifdef STANDALONE_SOLVER
     if (owned_names)
@@ -834,35 +777,32 @@ int latin_solver_main(struct latin_solver *solver, int maxdiff,
     return diff;
 }
 
-int latin_solver(digit *grid, int o, int maxdiff,
-                 int diff_simple, int diff_set_0, int diff_set_1,
-                 int diff_forcing, int diff_recursive,
-                 usersolver_t const *usersolvers, validator_t valid,
-                 void *ctx, ctxnew_t ctxnew, ctxfree_t ctxfree)
+int LatinSolver::solve_grid(digit *grid_in, int order, int maxdiff,
+                            int diff_simple_lvl, int diff_set_0, int diff_set_1,
+                            int diff_forcing, int diff_recursive,
+                            UserSolver const *usersolvers, Validator valid,
+                            void *ctx, CtxNew ctxnew, CtxFree ctxfree)
 {
-    puzzles::LatinSolverGuard solver;
-    if (solver.alloc(grid, o))
-        return latin_solver_main(solver.get(), maxdiff,
-                                 diff_simple, diff_set_0, diff_set_1,
-                                 diff_forcing, diff_recursive,
-                                 usersolvers, valid, ctx, ctxnew, ctxfree);
+    LatinSolver solver;
+    if (solver.init(grid_in, order))
+        return solver.solve(maxdiff,
+                            diff_simple_lvl, diff_set_0, diff_set_1,
+                            diff_forcing, diff_recursive,
+                            usersolvers, valid, ctx, ctxnew, ctxfree);
     return diff_impossible;
 }
 
-void latin_solver_debug(unsigned char *cube, int o)
+void LatinSolver::debug_cube(const unsigned char *cube_data, int order)
 {
 #ifdef STANDALONE_SOLVER
     if (solver_show_working > 1) {
-        struct latin_solver ls{}, *solver = &ls;
-        ls.cube = cube;
-        ls.o = o;
-
         std::string dbg;
-        dbg.reserve(static_cast<std::size_t>(o) * o * (o + 2) + 2);
-        for (int y = 0; y < o; ++y) {
-            for (int x = 0; x < o; ++x) {
-                for (int i = 1; i <= o; ++i)
-                    dbg.push_back(cube(x, y, i) ? static_cast<char>(i + '0') : '.');
+        dbg.reserve(static_cast<std::size_t>(order) * order * (order + 2) + 2);
+        for (int y = 0; y < order; ++y) {
+            for (int x = 0; x < order; ++x) {
+                for (int i = 1; i <= order; ++i)
+                    dbg.push_back(cube_data[(x * order + y) * order + i - 1]
+                                      ? static_cast<char>(i + '0') : '.');
                 dbg.push_back(' ');
             }
             dbg.push_back('\n');
@@ -871,10 +811,12 @@ void latin_solver_debug(unsigned char *cube, int o)
         std::printf("%s", dbg.c_str());
     }
 #else
-    (void)cube;
-    (void)o;
+    (void)cube_data;
+    (void)order;
 #endif
 }
+
+} // namespace puzzles
 
 void latin_debug(digit *sq, int o)
 {
@@ -893,7 +835,7 @@ void latin_debug(digit *sq, int o)
 #endif
 }
 
-} // extern "C"
+
 
 /* --------------------------------------------------------
  * Generation.
@@ -957,23 +899,6 @@ std::vector<digit> latin_generate_rect_vec(int w, int h, random_state *rs)
 
 } // namespace puzzles
 
-extern "C" {
-
-digit *latin_generate(int o, random_state *rs)
-{
-    auto vec = puzzles::latin_generate_vec(o, rs);
-    digit *sq = snewn(o * o, digit);
-    std::memcpy(sq, vec.data(), vec.size());
-    return sq;
-}
-
-digit *latin_generate_rect(int w, int h, random_state *rs)
-{
-    auto vec = puzzles::latin_generate_rect_vec(w, h, rs);
-    digit *rect = snewn(w * h, digit);
-    std::memcpy(rect, vec.data(), vec.size());
-    return rect;
-}
 
 /* --------------------------------------------------------
  * Checking.
@@ -1000,4 +925,4 @@ bool latin_check(digit *sq, int order)
     return false;
 }
 
-} // extern "C"
+

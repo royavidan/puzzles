@@ -365,9 +365,8 @@ Point mix(Point a, Point b, float distance) noexcept {
 }
 
 std::string format_point_move(int p, Point pt) {
-    char buf[80];
-    std::snprintf(buf, sizeof(buf), "P%d:%ld,%ld/%ld", p, pt.x, pt.y, pt.d);
-    return buf;
+    return "P" + std::to_string(p) + ":" + std::to_string(pt.x) + "," +
+           std::to_string(pt.y) + "/" + std::to_string(pt.d);
 }
 
 } // namespace

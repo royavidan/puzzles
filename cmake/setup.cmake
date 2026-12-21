@@ -40,9 +40,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "Windows")
   include(cmake/platforms/windows.cmake)
 elseif(CMAKE_SYSTEM_NAME MATCHES "Darwin")
   include(cmake/platforms/osx.cmake)
-elseif(CMAKE_SYSTEM_NAME MATCHES "NestedVM")
-  include(cmake/platforms/nestedvm.cmake)
-elseif(CMAKE_C_COMPILER MATCHES "emcc")
+elseif(CMAKE_C_COMPILER MATCHES "emcc" OR CMAKE_CXX_COMPILER MATCHES "em\\+\\+")
   include(cmake/platforms/emscripten.cmake)
 else() # assume Unix
   include(cmake/platforms/unix.cmake)
@@ -54,12 +52,12 @@ endif()
 set(puzzle_names)
 set(puzzle_sources)
 
-include(CheckIncludeFile)
-check_include_file(stdint.h HAVE_STDINT_H)
+include(CheckIncludeFileCXX)
+check_include_file_cxx(stdint.h HAVE_STDINT_H)
 if(NOT HAVE_STDINT_H)
   add_compile_definitions(NO_STDINT_H)
 endif()
-check_include_file(tgmath.h HAVE_TGMATH_H)
+check_include_file_cxx(tgmath.h HAVE_TGMATH_H)
 if(NOT HAVE_TGMATH_H)
   add_compile_definitions(NO_TGMATH_H)
 endif()
@@ -71,26 +69,17 @@ endif()
 # source should give the same binary even if you do it in a
 # differently named temp directory.
 function(map_pathname src dst)
-  if(CMAKE_SYSTEM_NAME MATCHES "NestedVM")
-    # Do nothing: the NestedVM gcc is unfortunately too old to support
-    # this option.
-  elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" AND
-      CMAKE_C_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
+      CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
     # -fmacro-prefix-map isn't available as a clang-cl option, so we
     # prefix it with -Xclang to pass it straight through to the
     # underlying clang -cc1 invocation, which spells the option the
     # same way.
-    set(CMAKE_C_FLAGS
-      "${CMAKE_C_FLAGS} -Xclang -fmacro-prefix-map=${src}=${dst}"
-      PARENT_SCOPE)
     set(CMAKE_CXX_FLAGS
       "${CMAKE_CXX_FLAGS} -Xclang -fmacro-prefix-map=${src}=${dst}"
       PARENT_SCOPE)
-  elseif(CMAKE_C_COMPILER_ID MATCHES "GNU" OR
-      CMAKE_C_COMPILER_ID MATCHES "Clang")
-    set(CMAKE_C_FLAGS
-      "${CMAKE_C_FLAGS} -fmacro-prefix-map=${src}=${dst}"
-      PARENT_SCOPE)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU" OR
+      CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set(CMAKE_CXX_FLAGS
       "${CMAKE_CXX_FLAGS} -fmacro-prefix-map=${src}=${dst}"
       PARENT_SCOPE)

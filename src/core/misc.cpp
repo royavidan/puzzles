@@ -12,8 +12,8 @@
 #include <string>
 
 #include "puzzles/game.hpp"
+#include "puzzles/sha1.hpp"
 
-extern "C" {
 
 char MOVE_UI_UPDATE[] = "";
 char MOVE_NO_EFFECT[] = "";
@@ -22,14 +22,14 @@ char MOVE_UNUSED[] = "";
 void free_cfg(config_item *cfg) {
     for (config_item *i = cfg; i->type != C_END; ++i)
         if (i->type == C_STRING)
-            sfree(i->u.string.sval);
-    sfree(cfg);
+            delete[] i->u.string.sval;
+    delete[] cfg;
 }
 
 void free_keys(key_label *keys, int nkeys) {
     for (int i = 0; i < nkeys; ++i)
-        sfree(keys[i].label);
-    sfree(keys);
+        delete[] keys[i].label;
+    delete[] keys;
 }
 
 void obfuscate_bitmap(unsigned char *bmp, int bits, bool decode) {
@@ -48,20 +48,19 @@ void obfuscate_bitmap(unsigned char *bmp, int bits, bool decode) {
     steps[decode ? 0 : 1] = {bmp, firsthalf, bmp + firsthalf, secondhalf};
 
     for (int i = 0; i < 2; ++i) {
-        SHA_State base, final_state;
+        puzzles::Sha1 base;
         unsigned char digest[20];
         char numberbuf[80];
         int digestpos = 20, counter = 0;
 
-        SHA_Init(&base);
-        SHA_Bytes(&base, steps[i].seedstart, steps[i].seedlen);
+        base.update(steps[i].seedstart, steps[i].seedlen);
 
         for (int j = 0; j < steps[i].targetlen; ++j) {
             if (digestpos >= 20) {
                 std::sprintf(numberbuf, "%d", counter++);
-                final_state = base;
-                SHA_Bytes(&final_state, numberbuf, static_cast<int>(std::strlen(numberbuf)));
-                SHA_Final(&final_state, digest);
+                puzzles::Sha1 final_state = base;
+                final_state.update(numberbuf, static_cast<int>(std::strlen(numberbuf)));
+                final_state.final(digest);
                 digestpos = 0;
             }
             steps[i].targetstart[j] ^= digest[digestpos++];
@@ -73,7 +72,7 @@ void obfuscate_bitmap(unsigned char *bmp, int bits, bool decode) {
 }
 
 char *bin2hex(const unsigned char *in, int inlen) {
-    char *ret = snewn(inlen * 2 + 1, char);
+    char *ret = new char[static_cast<std::size_t>(inlen) * 2 + 1];
     char *p = ret;
     for (int i = 0; i < inlen * 2; ++i) {
         int v = in[i / 2];
@@ -85,8 +84,7 @@ char *bin2hex(const unsigned char *in, int inlen) {
 }
 
 unsigned char *hex2bin(const char *in, int outlen) {
-    auto *ret = snewn(outlen, unsigned char);
-    std::memset(ret, 0, static_cast<std::size_t>(outlen));
+    auto *ret = new unsigned char[static_cast<std::size_t>(outlen)]{};
     for (int i = 0; i < outlen * 2; ++i) {
         int c = in[i];
         int v = 0;
@@ -109,7 +107,7 @@ char *fgetline(FILE *fp) {
     }
     if (line.empty())
         return nullptr;
-    return dupstr(line.c_str());
+    return dup_cstr(line.c_str());
 }
 
 int getenv_bool(const char *name, int dflt) {
@@ -188,26 +186,10 @@ void swap_regions(void *av, void *bv, size_t size) {
 void shuffle(void *array, int nelts, int eltsize, random_state *rs) {
     auto *carray = static_cast<char *>(array);
     for (int i = nelts; i-- > 1;) {
-        int j = static_cast<int>(random_upto(rs, static_cast<unsigned long>(i + 1)));
+        int j = static_cast<int>(rs->upto(static_cast<unsigned long>(i + 1)));
         if (j != i)
             swap_regions(carray + eltsize * i, carray + eltsize * j, static_cast<std::size_t>(eltsize));
     }
-}
-
-void draw_rect_outline(drawing *dr, int x, int y, int w, int h, int colour) {
-    int coords[8] = {x, y, x, y + h - 1, x + w - 1, y + h - 1, x + w - 1, y};
-    draw_polygon(dr, coords, 4, -1, colour);
-}
-
-void draw_rect_corners(drawing *dr, int cx, int cy, int r, int col) {
-    draw_line(dr, cx - r, cy - r, cx - r, cy - r / 2, col);
-    draw_line(dr, cx - r, cy - r, cx - r / 2, cy - r, col);
-    draw_line(dr, cx - r, cy + r, cx - r, cy + r / 2, col);
-    draw_line(dr, cx - r, cy + r, cx - r / 2, cy + r, col);
-    draw_line(dr, cx + r, cy - r, cx + r, cy - r / 2, col);
-    draw_line(dr, cx + r, cy - r, cx + r / 2, cy - r, col);
-    draw_line(dr, cx + r, cy + r, cx + r, cy + r / 2, col);
-    draw_line(dr, cx + r, cy + r, cx + r / 2, cy + r, col);
 }
 
 int compare_integers(const void *av, const void *bv) {
@@ -277,18 +259,6 @@ void pos2c(int w, int h, int pos, int *cx, int *cy) {
     assert(!"invalid pos, huh?");
 }
 
-void draw_text_outline(drawing *dr, int x, int y, int fonttype,
-                       int fontsize, int align,
-                       int text_colour, int outline_colour, const char *text) {
-    if (outline_colour > -1) {
-        draw_text(dr, x - 1, y, fonttype, fontsize, align, outline_colour, text);
-        draw_text(dr, x + 1, y, fonttype, fontsize, align, outline_colour, text);
-        draw_text(dr, x, y - 1, fonttype, fontsize, align, outline_colour, text);
-        draw_text(dr, x, y + 1, fonttype, fontsize, align, outline_colour, text);
-    }
-    draw_text(dr, x, y, fonttype, fontsize, align, text_colour, text);
-}
-
 void copy_left_justified(char *buf, size_t sz, const char *str) {
     std::size_t len = std::strlen(str);
     assert(sz > 0 && len <= sz - 1);
@@ -302,15 +272,15 @@ char *button2label(int button) {
         ('a' <= button && button <= 'z') ||
         ('0' <= button && button <= '9')) {
         char str[2] = {static_cast<char>(button), '\0'};
-        return dupstr(str);
+        return dup_cstr(str);
     }
     switch (button) {
-        case CURSOR_UP:     return dupstr("Up");
-        case CURSOR_DOWN:   return dupstr("Down");
-        case CURSOR_LEFT:   return dupstr("Left");
-        case CURSOR_RIGHT:  return dupstr("Right");
-        case CURSOR_SELECT: return dupstr("Select");
-        case '\b':          return dupstr("Clear");
+        case CURSOR_UP:     return dup_cstr("Up");
+        case CURSOR_DOWN:   return dup_cstr("Down");
+        case CURSOR_LEFT:   return dup_cstr("Left");
+        case CURSOR_RIGHT:  return dup_cstr("Right");
+        case CURSOR_SELECT: return dup_cstr("Select");
+        case '\b':          return dup_cstr("Clear");
         default:            fatal("unknown generic key");
     }
     return nullptr;
@@ -326,7 +296,7 @@ char *make_prefs_path(const char *dir, const char *sep,
         if (*q != ' ')
             path.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*q))));
     path += suffix;
-    return dupstr(path.c_str());
+    return dup_cstr(path.c_str());
 }
 
 int n_times_root_k(int n_signed, int k) {
@@ -353,4 +323,4 @@ int n_times_root_k(int n_signed, int k) {
     return INT_MIN + static_cast<int>(-x - static_cast<unsigned>(INT_MIN));
 }
 
-} // extern "C"
+

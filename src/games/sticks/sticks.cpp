@@ -109,6 +109,17 @@ struct State : Cloneable<State, GameState> {
     Grid2D<int> numbers;
     bool completed = false;
     bool cheated = false;
+
+    void sticks_make_dsf(DisjointSet &dsf, std::vector<int> *lengths) const;
+    int sticks_max_size_horizontal(DisjointSet &dsf,
+                                   const std::vector<int> &lengths, int idx) const;
+    int sticks_max_size_vertical(DisjointSet &dsf,
+                                 const std::vector<int> &lengths, int idx) const;
+    int sticks_validate(DisjointSet *dsf_in = nullptr,
+                        std::vector<int> *lengths_in = nullptr);
+    bool sticks_try(DisjointSet &dsf, std::vector<int> &lengths);
+    int sticks_solve_game();
+    void set_blacks(const Params &params, Random rs);
 };
 
 struct UI : GameUI {
@@ -139,8 +150,9 @@ int eat_num(const char *&s) {
     return val;
 }
 
-void sticks_make_dsf(const State &st, DisjointSet &dsf, std::vector<int> *lengths) {
-    int w = st.w, h = st.h;
+} // namespace
+
+void State::sticks_make_dsf(DisjointSet &dsf, std::vector<int> *lengths) const {
     if (lengths)
         std::fill(lengths->begin(), lengths->end(), -1);
 
@@ -149,16 +161,16 @@ void sticks_make_dsf(const State &st, DisjointSet &dsf, std::vector<int> *length
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            if (x < w - 1 && (st.grid[i] & F_HOR) && (st.grid[i + 1] & F_HOR))
+            if (x < w - 1 && (grid[i] & F_HOR) && (grid[i + 1] & F_HOR))
                 dsf.merge(i, i + 1);
-            if (y < h - 1 && (st.grid[i] & F_VER) && (st.grid[i + w] & F_VER))
+            if (y < h - 1 && (grid[i] & F_VER) && (grid[i + w] & F_VER))
                 dsf.merge(i, i + w);
         }
     }
 
     if (lengths) {
         for (int i = 0; i < w * h; ++i) {
-            if (st.numbers[i] != -1) {
+            if (numbers[i] != -1) {
                 int c = dsf.canonify(i);
                 (*lengths)[c] = ((*lengths)[c] != -1) ? -2 : i;
             }
@@ -166,29 +178,28 @@ void sticks_make_dsf(const State &st, DisjointSet &dsf, std::vector<int> *length
     }
 }
 
-int sticks_max_size_horizontal(const State &st, DisjointSet &dsf,
-                               const std::vector<int> &lengths, int idx) {
-    int w = st.w;
+int State::sticks_max_size_horizontal(DisjointSet &dsf,
+                                      const std::vector<int> &lengths, int idx) const {
     int y = idx / w;
     int ret = 1;
 
     for (int action = -1; action < 2; action += 2) {
         int x = (idx % w) + action;
         while (x >= 0 && x < w) {
-            if (st.grid(x, y) & (F_BLOCK | F_VER))
+            if (grid(x, y) & (F_BLOCK | F_VER))
                 break;
 
             int c = dsf.canonify(y * w + x);
             if (lengths[c] != -1 && lengths[c] != idx)
                 break;
 
-            if (action == -1 && x > 1 && (st.grid(x - 1, y) & F_HOR)) {
+            if (action == -1 && x > 1 && (grid(x - 1, y) & F_HOR)) {
                 int other = lengths[dsf.canonify(y * w + x - 1)];
                 if (other != -1 && other != idx)
                     break;
             }
 
-            if (action == 1 && x < w - 1 && (st.grid(x + 1, y) & F_HOR)) {
+            if (action == 1 && x < w - 1 && (grid(x + 1, y) & F_HOR)) {
                 int other = lengths[dsf.canonify(y * w + x + 1)];
                 if (other != -1 && other != idx)
                     break;
@@ -202,29 +213,28 @@ int sticks_max_size_horizontal(const State &st, DisjointSet &dsf,
     return ret;
 }
 
-int sticks_max_size_vertical(const State &st, DisjointSet &dsf,
-                             const std::vector<int> &lengths, int idx) {
-    int w = st.w, h = st.h;
+int State::sticks_max_size_vertical(DisjointSet &dsf,
+                                    const std::vector<int> &lengths, int idx) const {
     int x = idx % w;
     int ret = 1;
 
     for (int action = -1; action < 2; action += 2) {
         int y = (idx / w) + action;
         while (y >= 0 && y < h) {
-            if (st.grid(x, y) & (F_BLOCK | F_HOR))
+            if (grid(x, y) & (F_BLOCK | F_HOR))
                 break;
 
             int c = dsf.canonify(y * w + x);
             if (lengths[c] != -1 && lengths[c] != idx)
                 break;
 
-            if (action == -1 && y > 1 && (st.grid(x, y - 1) & F_VER)) {
+            if (action == -1 && y > 1 && (grid(x, y - 1) & F_VER)) {
                 int other = lengths[dsf.canonify((y - 1) * w + x)];
                 if (other != -1 && other != idx)
                     break;
             }
 
-            if (action == 1 && y < h - 1 && (st.grid(x, y + 1) & F_VER)) {
+            if (action == 1 && y < h - 1 && (grid(x, y + 1) & F_VER)) {
                 int other = lengths[dsf.canonify((y + 1) * w + x)];
                 if (other != -1 && other != idx)
                     break;
@@ -238,9 +248,8 @@ int sticks_max_size_vertical(const State &st, DisjointSet &dsf,
     return ret;
 }
 
-int sticks_validate(State &st, DisjointSet *dsf_in = nullptr,
-                    std::vector<int> *lengths_in = nullptr) {
-    int w = st.w, h = st.h;
+int State::sticks_validate(DisjointSet *dsf_in,
+                           std::vector<int> *lengths_in) {
     bool hastemp = (dsf_in != nullptr);
 
     std::optional<DisjointSet> local_dsf;
@@ -256,37 +265,37 @@ int sticks_validate(State &st, DisjointSet *dsf_in = nullptr,
     std::vector<int> &lengths = *lengths_in;
 
     int ret = STATUS_COMPLETE;
-    sticks_make_dsf(st, dsf, &lengths);
+    sticks_make_dsf(dsf, &lengths);
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            st.grid[i] &= ~F_ERROR;
+            grid[i] &= ~F_ERROR;
 
-            if (!st.grid[i]) {
+            if (!grid[i]) {
                 if (ret == STATUS_COMPLETE)
                     ret = STATUS_UNFINISHED;
                 continue;
             }
 
-            if (st.numbers[i] == -1)
+            if (numbers[i] == -1)
                 continue;
 
             bool error = false;
 
-            if (st.grid[i] & F_BLOCK) {
+            if (grid[i] & F_BLOCK) {
                 int conn = 0, other = 0;
-                if (x == 0 || (st.grid[i - 1] & (F_VER | F_BLOCK))) ++other;
-                if (x == w - 1 || (st.grid[i + 1] & (F_VER | F_BLOCK))) ++other;
-                if (y == 0 || (st.grid[i - w] & (F_HOR | F_BLOCK))) ++other;
-                if (y == h - 1 || (st.grid[i + w] & (F_HOR | F_BLOCK))) ++other;
+                if (x == 0 || (grid[i - 1] & (F_VER | F_BLOCK))) ++other;
+                if (x == w - 1 || (grid[i + 1] & (F_VER | F_BLOCK))) ++other;
+                if (y == 0 || (grid[i - w] & (F_HOR | F_BLOCK))) ++other;
+                if (y == h - 1 || (grid[i + w] & (F_HOR | F_BLOCK))) ++other;
 
-                if (x != 0 && (st.grid[i - 1] & F_HOR)) ++conn;
-                if (x != w - 1 && (st.grid[i + 1] & F_HOR)) ++conn;
-                if (y != 0 && (st.grid[i - w] & F_VER)) ++conn;
-                if (y != h - 1 && (st.grid[i + w] & F_VER)) ++conn;
+                if (x != 0 && (grid[i - 1] & F_HOR)) ++conn;
+                if (x != w - 1 && (grid[i + 1] & F_HOR)) ++conn;
+                if (y != 0 && (grid[i - w] & F_VER)) ++conn;
+                if (y != h - 1 && (grid[i + w] & F_VER)) ++conn;
 
-                if (conn > st.numbers[i] || other > 4 - st.numbers[i])
+                if (conn > numbers[i] || other > 4 - numbers[i])
                     error = true;
             } else {
                 int c = dsf.canonify(i);
@@ -294,14 +303,14 @@ int sticks_validate(State &st, DisjointSet *dsf_in = nullptr,
                     error = true;
                 } else {
                     int s = dsf.component_size(c);
-                    int l = st.numbers[lengths[c]];
+                    int l = numbers[lengths[c]];
                     if (s > l) {
                         error = true;
-                    } else if (s < l && (st.grid[i] & F_HOR)) {
-                        if (sticks_max_size_horizontal(st, dsf, lengths, i) < l)
+                    } else if (s < l && (grid[i] & F_HOR)) {
+                        if (sticks_max_size_horizontal(dsf, lengths, i) < l)
                             error = true;
-                    } else if (s < l && (st.grid[i] & F_VER)) {
-                        if (sticks_max_size_vertical(st, dsf, lengths, i) < l)
+                    } else if (s < l && (grid[i] & F_VER)) {
+                        if (sticks_max_size_vertical(dsf, lengths, i) < l)
                             error = true;
                     }
                 }
@@ -309,7 +318,7 @@ int sticks_validate(State &st, DisjointSet *dsf_in = nullptr,
 
             if (error) {
                 if (!hastemp)
-                    st.grid[i] |= F_ERROR;
+                    grid[i] |= F_ERROR;
                 ret = STATUS_INVALID;
             }
         }
@@ -318,48 +327,47 @@ int sticks_validate(State &st, DisjointSet *dsf_in = nullptr,
     return ret;
 }
 
-bool sticks_try(State &st, DisjointSet &dsf, std::vector<int> &lengths) {
-    int s = st.w * st.h;
+bool State::sticks_try(DisjointSet &dsf, std::vector<int> &lengths) {
+    int s = w * h;
     for (int i = 0; i < s; ++i) {
-        if (st.grid[i]) continue;
+        if (grid[i]) continue;
 
-        st.grid[i] = F_HOR;
-        if (sticks_validate(st, &dsf, &lengths) == STATUS_INVALID) {
-            st.grid[i] = F_VER;
+        grid[i] = F_HOR;
+        if (sticks_validate(&dsf, &lengths) == STATUS_INVALID) {
+            grid[i] = F_VER;
             return true;
         }
 
-        st.grid[i] = F_VER;
-        if (sticks_validate(st, &dsf, &lengths) == STATUS_INVALID) {
-            st.grid[i] = F_HOR;
+        grid[i] = F_VER;
+        if (sticks_validate(&dsf, &lengths) == STATUS_INVALID) {
+            grid[i] = F_HOR;
             return true;
         }
 
-        st.grid[i] = 0;
+        grid[i] = 0;
     }
     return false;
 }
 
-int sticks_solve_game(State &st) {
-    int s = st.w * st.h;
+int State::sticks_solve_game() {
+    int s = w * h;
     DisjointSet dsf(s, DisjointSet::Mode::TrackMin);
     std::vector<int> lengths(static_cast<std::size_t>(s));
 
     for (int i = 0; i < s; ++i)
-        if (!(st.grid[i] & F_BLOCK))
-            st.grid[i] = 0;
+        if (!(grid[i] & F_BLOCK))
+            grid[i] = 0;
 
     int ret = STATUS_UNFINISHED;
-    while ((ret = sticks_validate(st, &dsf, &lengths)) == STATUS_UNFINISHED) {
-        if (sticks_try(st, dsf, lengths))
+    while ((ret = sticks_validate(&dsf, &lengths)) == STATUS_UNFINISHED) {
+        if (sticks_try(dsf, lengths))
             continue;
         break;
     }
     return ret;
 }
 
-void set_blacks(State &st, const Params &params, Random rs) {
-    int w = st.w, h = st.h;
+void State::set_blacks(const Params &params, Random rs) {
     int wodd = (w % 2) ? 1 : 0;
     int hodd = (h % 2) ? 1 : 0;
     int degree = 0, rotate = 0;
@@ -389,15 +397,15 @@ void set_blacks(State &st, const Params &params, Random rs) {
         rh = h;
     }
 
-    st.grid.fill(0);
+    grid.fill(0);
     int nblack = (rw * rh * params.blackpc) / 100;
     for (int i = 0; i < nblack; ++i) {
         int x = 0, y = 0;
         do {
             x = static_cast<int>(rs.upto(static_cast<unsigned long>(rw)));
             y = static_cast<int>(rs.upto(static_cast<unsigned long>(rh)));
-        } while (st.grid(x, y) & F_BLOCK);
-        st.grid(x, y) |= F_BLOCK;
+        } while (grid(x, y) & F_BLOCK);
+        grid(x, y) |= F_BLOCK;
     }
 
     if (params.symm == SYMM_NONE)
@@ -422,17 +430,15 @@ void set_blacks(State &st, const Params &params, Random rs) {
                 ys[1] = h - 1 - y;
             }
             for (int i = 1; i < degree; ++i)
-                st.grid(xs[i], ys[i]) = st.grid(xs[0], ys[0]);
+                grid(xs[i], ys[i]) = grid(xs[0], ys[0]);
         }
     }
 
     if (degree == 4 && rotate && wodd &&
         rs.upto(100) <= static_cast<unsigned long>(params.blackpc)) {
-        st.grid(w / 2 + wodd - 1, h / 2 + hodd - 1) |= F_BLOCK;
+        grid(w / 2 + wodd - 1, h / 2 + hodd - 1) |= F_BLOCK;
     }
 }
-
-} // namespace
 
 class SticksGame final : public Game {
 public:
@@ -534,7 +540,7 @@ public:
         st.grid.resize(w, h, 0);
         st.numbers.resize(w, h, -1);
 
-        set_blacks(st, p, rs);
+        st.set_blacks(p, rs);
 
         do {
             for (int i = 0; i < wh; ++i) {
@@ -544,7 +550,7 @@ public:
                     st.grid[i] = F_BLOCK;
             }
 
-            sticks_make_dsf(st, dsf, nullptr);
+            st.sticks_make_dsf(dsf, nullptr);
             st.numbers.fill(-1);
 
             for (int i = 0; i < wh; ++i) {
@@ -565,7 +571,7 @@ public:
                         st.numbers[i + w * static_cast<int>(rs.upto(static_cast<unsigned long>(n)))] = n;
                 }
             }
-        } while (sticks_solve_game(st) != STATUS_COMPLETE);
+        } while (st.sticks_solve_game() != STATUS_COMPLETE);
 
         std::vector<int> spaces(static_cast<std::size_t>(wh));
         std::iota(spaces.begin(), spaces.end(), 0);
@@ -575,7 +581,7 @@ public:
             int temp = st.numbers[i];
             if (temp == -1) continue;
             st.numbers[i] = -1;
-            if (sticks_solve_game(st) != STATUS_COMPLETE)
+            if (st.sticks_solve_game() != STATUS_COMPLETE)
                 st.numbers[i] = temp;
         }
 
@@ -678,9 +684,9 @@ public:
     std::optional<std::string> solve(const GameState &orig_gs, const GameState &,
                                      const char *, const char **error) const override {
         State solved = static_cast<const State &>(orig_gs);
-        sticks_solve_game(solved);
+        solved.sticks_solve_game();
 
-        if (sticks_validate(solved) != STATUS_INVALID) {
+        if (solved.sticks_validate() != STATUS_INVALID) {
             int s = solved.w * solved.h;
             std::string ret;
             ret.reserve(static_cast<std::size_t>(s + 1));
@@ -944,7 +950,7 @@ public:
             if (*p == ';') ++p;
         }
 
-        if (sticks_validate(*ret) == STATUS_COMPLETE)
+        if (ret->sticks_validate() == STATUS_COMPLETE)
             ret->completed = true;
         if (cheated)
             ret->cheated = ret->completed;
@@ -1103,12 +1109,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1131,14 +1137,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params) params = game.default_params();
         std::optional<std::string> aux;
         std::string enc = game.encode_params(*params, true);
         std::printf("Generating puzzle with parameters %s\n", enc.c_str());
         std::string desc_gen = game.new_desc(*params, puzzles::Random(rs), aux, false);
         std::printf("Game ID: %s", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");
@@ -1150,7 +1155,7 @@ int main(int argc, char *argv[]) {
         auto solved_gs = input->clone();
         auto &solved = static_cast<State &>(*solved_gs);
 
-        int errcode = sticks_solve_game(solved);
+        int errcode = solved.sticks_solve_game();
         if (errcode == STATUS_INVALID)
             std::printf("Puzzle is INVALID.\n");
         std::string fmt = game.text_format(solved);

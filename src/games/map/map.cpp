@@ -161,7 +161,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (bl)
-            blitter_free(dr, bl);
+            dr->blitter_free( bl);
     }
 
     int border() const noexcept { return tilesize; }
@@ -504,13 +504,13 @@ constexpr std::array<char, kFour> kColNames = { 'R', 'Y', 'G', 'B' };
 
 const char *colourset(char *buf, int set) {
     char *p = buf;
-    const char *sep = "";
     for (int i = 0; i < kFour; ++i) {
         if (set & (1 << i)) {
-            p += std::sprintf(p, "%s%c", sep, kColNames[i]);
-            sep = ",";
+            if (p != buf) *p++ = ',';
+            *p++ = kColNames[i];
         }
     }
+    *p = '\0';
     return buf;
 }
 #endif
@@ -1342,12 +1342,11 @@ public:
 
         // Smooth jagged region outlines with diagonally divided squares.
         {
-            std::unique_ptr<random_state, decltype(&random_free)> rs(
-                random_new(dstr.c_str(), static_cast<int>(dstr.size())), &random_free);
+            puzzles::RandomState rs(dstr.c_str(), static_cast<int>(dstr.size()));
             std::vector<int> squares(static_cast<std::size_t>(wh));
             for (int i = 0; i < wh; ++i)
                 squares[i] = i;
-            Random(rs.get()).shuffle(std::span<int>(squares));
+            Random(rs).shuffle(std::span<int>(squares));
 
             bool done_something = false;
             do {
@@ -1764,7 +1763,7 @@ public:
         ds.tilesize = tilesize;
         ds.dr = dr.raw();
         assert(!ds.bl);
-        ds.bl = blitter_new(dr.raw(), tilesize + 3, tilesize + 3);
+        ds.bl = dr.blitter_new( tilesize + 3, tilesize + 3);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -1798,7 +1797,7 @@ public:
         int ts = ds.tilesize;
 
         if (ds.drag_visible) {
-            blitter_load(dr.raw(), ds.bl, ds.dragx, ds.dragy);
+            dr.blitter_load( ds.bl, ds.dragx, ds.dragy);
             dr.update(ds.dragx, ds.dragy, ts + 3, ts + 3);
             ds.drag_visible = false;
         }
@@ -1914,7 +1913,7 @@ public:
 
             ds.dragx = cursor_x - ts / 2 - 2;
             ds.dragy = cursor_y - ts / 2 - 2;
-            blitter_save(dr.raw(), ds.bl, ds.dragx, ds.dragy);
+            dr.blitter_save( ds.bl, ds.dragx, ds.dragy);
             dr.circle(cursor_x, cursor_y, iscur ? ts / 4 : ts / 2, bg, COL_GRID);
             for (int i = 0; i < kFour; ++i) {
                 if (ui.drag_pencil & (1 << i)) {
@@ -1966,14 +1965,14 @@ public:
         int w = st.p.w, h = st.p.h, wh = w * h, n = st.p.n;
         auto coord = [tilesize](int v) noexcept { return v * tilesize + tilesize; };
 
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         std::array<int, kFour> c{};
         for (int i = 0; i < kFour; ++i)
-            c[i] = print_rgb_hatched_colour(dr.raw(), kMapColours[i].r,
+            c[i] = dr.print_rgb_hatched_colour( kMapColours[i].r,
                                             kMapColours[i].g, kMapColours[i].b,
                                             kMapHatching[i]);
 
-        print_line_width(dr.raw(), tilesize / 16);
+        dr.print_line_width( tilesize / 16);
 
         std::vector<int> coords;
         for (int r = 0; r < n; ++r) {
@@ -2053,9 +2052,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             really_verbose = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

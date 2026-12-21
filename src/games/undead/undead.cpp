@@ -175,6 +175,17 @@ struct State : Cloneable<State, GameState> {
     std::array<bool, 3> count_errors = {false, false, false};
     bool solved = false;
     bool cheated = false;
+
+    void make_paths();
+    void get_unique(int counter, Random rs);
+    int count_monsters(int &cGhost, int &cVampire, int &cZombie) const noexcept;
+    bool check_numbers(const std::vector<int> &g) const noexcept;
+    bool solve_iterative(const std::vector<Path> &paths);
+    bool solve_bruteforce(const std::vector<Path> &paths);
+    bool is_clue(int x, int y) const noexcept;
+    int clue_index(int x, int y) const noexcept;
+    bool check_numbers_draw(const std::vector<int> &g) noexcept;
+    bool check_path_solution(int p) noexcept;
 };
 
 struct UI : GameUI {
@@ -300,28 +311,30 @@ void num2grid(int num, int width, int &x, int &y) noexcept {
     y = 1 + (num / width);
 }
 
-void make_paths(State &state) {
-    auto &common = *state.common;
-    const int pw = common.params.w;
-    const int ph = common.params.h;
+} // namespace
+
+void State::make_paths() {
+    auto &cmn = *common;
+    const int pw = cmn.params.w;
+    const int ph = cmn.params.h;
     const int stride = pw + 2;
     int count = 0;
 
     for (int i = 0; i < 2 * (pw + ph); ++i) {
         bool found = false;
         for (int j = 0; j < count; ++j) {
-            if (i == common.paths[j].grid_end) {
+            if (i == cmn.paths[j].grid_end) {
                 found = true;
                 break;
             }
         }
         if (found) continue;
 
-        auto &path = common.paths[count];
+        auto &path = cmn.paths[count];
         path.grid_start = i;
         int x = 0, y = 0;
         int dir = range2grid(i, pw, ph, x, y);
-        path.sightings_start = common.grid[x + y * stride];
+        path.sightings_start = cmn.grid[x + y * stride];
 
         while (true) {
             if      (dir == DIRECTION_DOWN)  ++y;
@@ -332,11 +345,11 @@ void make_paths(State &state) {
             int r = grid2range(x, y, pw, ph);
             if (r != -1) {
                 path.grid_end = r;
-                path.sightings_end = common.grid[x + y * stride];
+                path.sightings_end = cmn.grid[x + y * stride];
                 break;
             }
 
-            int cell = common.grid[x + y * stride];
+            int cell = cmn.grid[x + y * stride];
             path.xy[path.length] = x + y * stride;
             if (cell == CELL_MIRROR_L) {
                 path.p[path.length] = -1;
@@ -351,14 +364,14 @@ void make_paths(State &state) {
                 else if (dir == DIRECTION_UP)    dir = DIRECTION_RIGHT;
                 else if (dir == DIRECTION_RIGHT) dir = DIRECTION_UP;
             } else {
-                path.p[path.length] = common.xinfo[x + y * stride];
+                path.p[path.length] = cmn.xinfo[x + y * stride];
             }
             ++path.length;
         }
 
         // Count unique monster entries in each path
         path.num_monsters = 0;
-        for (int j = 0; j < common.num_total; ++j) {
+        for (int j = 0; j < cmn.num_total; ++j) {
             int nm = 0;
             for (int k = 0; k < path.length; ++k)
                 if (path.p[k] == j) ++nm;
@@ -378,6 +391,8 @@ void make_paths(State &state) {
         ++count;
     }
 }
+
+namespace {
 
 struct GuessLoop {
     std::vector<int> guess;
@@ -442,8 +457,10 @@ bool next_list(GuessLoop &g, int pos) noexcept {
     return false;
 }
 
-void get_unique(State &state, int counter, Random rs) {
-    const auto &path = state.common->paths[counter];
+} // namespace
+
+void State::get_unique(int counter, Random rs) {
+    const auto &path = common->paths[counter];
     const int len = path.num_monsters;
 
     GuessLoop path_guess;
@@ -451,7 +468,7 @@ void get_unique(State &state, int counter, Random rs) {
     path_guess.possible.assign(static_cast<std::size_t>(len), 0);
 
     for (int p = 0; p < len; ++p) {
-        path_guess.possible[p] = state.guess[path.mapping[p]];
+        path_guess.possible[p] = guess[path.mapping[p]];
         path_guess.guess[p] = GuessLoop::first_guess(path_guess.possible[p]);
     }
 
@@ -519,34 +536,36 @@ void get_unique(State &state, int counter, Random rs) {
         int c = static_cast<int>(rs.upto(static_cast<unsigned long>(single_views.size())));
         const auto &chosen = *single_views[c];
         for (int i = 0; i < len; ++i)
-            state.guess[path.mapping[i]] = chosen.guess[i];
+            guess[path.mapping[i]] = chosen.guess[i];
     }
 }
 
-int count_monsters(const State &state, int &cGhost, int &cVampire, int &cZombie) noexcept {
+int State::count_monsters(int &cGhost, int &cVampire, int &cZombie) const noexcept {
     int cNone = 0;
     cGhost = cVampire = cZombie = 0;
-    for (int i = 0; i < state.common->num_total; ++i) {
-        if      (state.guess[i] == 1) ++cGhost;
-        else if (state.guess[i] == 2) ++cVampire;
-        else if (state.guess[i] == 4) ++cZombie;
+    for (int i = 0; i < common->num_total; ++i) {
+        if      (guess[i] == 1) ++cGhost;
+        else if (guess[i] == 2) ++cVampire;
+        else if (guess[i] == 4) ++cZombie;
         else ++cNone;
     }
     return cNone;
 }
 
-bool check_numbers(const State &state, const std::vector<int> &guess) noexcept {
+bool State::check_numbers(const std::vector<int> &g) const noexcept {
     int count_ghosts = 0, count_vampires = 0, count_zombies = 0;
-    for (int i = 0; i < state.common->num_total; ++i) {
-        if (guess[i] == 1) ++count_ghosts;
-        if (guess[i] == 2) ++count_vampires;
-        if (guess[i] == 4) ++count_zombies;
+    for (int i = 0; i < common->num_total; ++i) {
+        if (g[i] == 1) ++count_ghosts;
+        if (g[i] == 2) ++count_vampires;
+        if (g[i] == 4) ++count_zombies;
     }
-    if (count_ghosts   > state.common->num_ghosts)   return false;
-    if (count_vampires > state.common->num_vampires) return false;
-    if (count_zombies  > state.common->num_zombies)  return false;
+    if (count_ghosts   > common->num_ghosts)   return false;
+    if (count_vampires > common->num_vampires) return false;
+    if (count_zombies  > common->num_zombies)  return false;
     return true;
 }
+
+namespace {
 
 bool check_solution(const std::vector<int> &g, const Path &path) noexcept {
     int count = 0;
@@ -574,12 +593,14 @@ bool check_solution(const std::vector<int> &g, const Path &path) noexcept {
     return count == path.sightings_end;
 }
 
-bool solve_iterative(State &state, const std::vector<Path> &paths) {
-    const int ntotal = state.common->num_total;
-    std::vector<int> guess = state.guess;
+} // namespace
+
+bool State::solve_iterative(const std::vector<Path> &paths) {
+    const int ntotal = common->num_total;
+    std::vector<int> trial_guess = guess;
     std::vector<int> possible(static_cast<std::size_t>(ntotal), 0);
 
-    for (int p = 0; p < state.common->num_paths; ++p) {
+    for (int p = 0; p < common->num_paths; ++p) {
         const auto &path = paths[p];
         if (path.num_monsters <= 0) continue;
 
@@ -588,17 +609,17 @@ bool solve_iterative(State &state, const std::vector<Path> &paths) {
         loop.possible.resize(static_cast<std::size_t>(path.num_monsters));
 
         for (int i = 0; i < path.num_monsters; ++i) {
-            int mask = state.guess[path.mapping[i]];
+            int mask = guess[path.mapping[i]];
             loop.guess[i] = GuessLoop::first_guess(mask);
             loop.possible[i] = mask;
             possible[path.mapping[i]] = 0;
         }
 
         while (true) {
-            guess = state.guess;
+            trial_guess = guess;
             for (int i = 0; i < path.num_monsters; ++i)
-                guess[path.mapping[i]] = loop.guess[i];
-            if (check_numbers(state, guess) && check_solution(guess, path)) {
+                trial_guess[path.mapping[i]] = loop.guess[i];
+            if (check_numbers(trial_guess) && check_solution(trial_guess, path)) {
                 for (int j = 0; j < path.num_monsters; ++j)
                     possible[path.mapping[j]] |= loop.guess[j];
             }
@@ -606,35 +627,35 @@ bool solve_iterative(State &state, const std::vector<Path> &paths) {
         }
 
         for (int i = 0; i < path.num_monsters; ++i)
-            state.guess[path.mapping[i]] &= possible[path.mapping[i]];
+            guess[path.mapping[i]] &= possible[path.mapping[i]];
     }
 
     for (int i = 0; i < ntotal; ++i) {
-        if (state.guess[i] == 3 || state.guess[i] == 5 ||
-            state.guess[i] == 6 || state.guess[i] == 7)
+        if (guess[i] == 3 || guess[i] == 5 ||
+            guess[i] == 6 || guess[i] == 7)
             return false;
     }
     return true;
 }
 
-bool solve_bruteforce(State &state, const std::vector<Path> &paths) {
-    const int ntotal = state.common->num_total;
+bool State::solve_bruteforce(const std::vector<Path> &paths) {
+    const int ntotal = common->num_total;
     GuessLoop loop;
     loop.guess.resize(static_cast<std::size_t>(ntotal));
     loop.possible.resize(static_cast<std::size_t>(ntotal));
 
     for (int i = 0; i < ntotal; ++i) {
-        loop.possible[i] = state.guess[i];
-        loop.guess[i] = GuessLoop::first_guess(state.guess[i]);
+        loop.possible[i] = guess[i];
+        loop.guess[i] = GuessLoop::first_guess(guess[i]);
     }
 
-    bool solved = false;
+    bool found_unique = false;
     int number_solutions = 0;
 
     while (true) {
-        bool correct = check_numbers(state, loop.guess);
+        bool correct = check_numbers(loop.guess);
         if (correct) {
-            for (int p = 0; p < state.common->num_paths; ++p) {
+            for (int p = 0; p < common->num_paths; ++p) {
                 if (!check_solution(loop.guess, paths[p])) {
                     correct = false;
                     break;
@@ -643,27 +664,27 @@ bool solve_bruteforce(State &state, const std::vector<Path> &paths) {
         }
         if (correct) {
             ++number_solutions;
-            solved = true;
+            found_unique = true;
             if (number_solutions > 1) {
-                solved = false;
+                found_unique = false;
                 break;
             }
-            state.guess = loop.guess;
+            guess = loop.guess;
         }
         if (!next_list(loop, ntotal - 1)) break;
     }
 
-    return solved;
+    return found_unique;
 }
 
-bool is_clue(const State &state, int x, int y) noexcept {
-    int h = state.common->params.h, w = state.common->params.w;
+bool State::is_clue(int x, int y) const noexcept {
+    int h = common->params.h, w = common->params.w;
     return (((x == 0 || x == w + 1) && y > 0 && y <= h) ||
             ((y == 0 || y == h + 1) && x > 0 && x <= w));
 }
 
-int clue_index(const State &state, int x, int y) noexcept {
-    int h = state.common->params.h, w = state.common->params.w;
+int State::clue_index(int x, int y) const noexcept {
+    int h = common->params.h, w = common->params.w;
     if (y == 0) return x - 1;
     if (x == w + 1) return w + y - 1;
     if (y == h + 1) return 2 * w + h - x;
@@ -671,43 +692,43 @@ int clue_index(const State &state, int x, int y) noexcept {
     return -1;
 }
 
-bool check_numbers_draw(State &state, const std::vector<int> &guess) noexcept {
+bool State::check_numbers_draw(const std::vector<int> &g) noexcept {
     int count_ghosts = 0, count_vampires = 0, count_zombies = 0;
-    const auto &common = *state.common;
-    const int pw = common.params.w, ph = common.params.h;
+    const auto &cmn = *common;
+    const int pw = cmn.params.w, ph = cmn.params.h;
 
-    for (int i = 0; i < common.num_total; ++i) {
-        if (guess[i] == 1) ++count_ghosts;
-        if (guess[i] == 2) ++count_vampires;
-        if (guess[i] == 4) ++count_zombies;
+    for (int i = 0; i < cmn.num_total; ++i) {
+        if (g[i] == 1) ++count_ghosts;
+        if (g[i] == 2) ++count_vampires;
+        if (g[i] == 4) ++count_zombies;
     }
 
     bool valid = true;
-    bool filled = (count_ghosts + count_vampires + count_zombies >= common.num_total);
+    bool filled = (count_ghosts + count_vampires + count_zombies >= cmn.num_total);
 
     auto mark_error = [&](int monster_val, int idx) {
         valid = false;
-        state.count_errors[idx] = true;
+        count_errors[idx] = true;
         for (int x = 1; x < pw + 1; ++x)
             for (int y = 1; y < ph + 1; ++y) {
                 int xy = x + y * (pw + 2);
-                if (common.xinfo[xy] >= 0 && guess[common.xinfo[xy]] == monster_val)
-                    state.cell_errors[xy] = true;
+                if (cmn.xinfo[xy] >= 0 && g[cmn.xinfo[xy]] == monster_val)
+                    cell_errors[xy] = true;
             }
     };
 
-    if (count_ghosts > common.num_ghosts || (filled && count_ghosts != common.num_ghosts))
+    if (count_ghosts > cmn.num_ghosts || (filled && count_ghosts != cmn.num_ghosts))
         mark_error(1, 0);
-    if (count_vampires > common.num_vampires || (filled && count_vampires != common.num_vampires))
+    if (count_vampires > cmn.num_vampires || (filled && count_vampires != cmn.num_vampires))
         mark_error(2, 1);
-    if (count_zombies > common.num_zombies || (filled && count_zombies != common.num_zombies))
+    if (count_zombies > cmn.num_zombies || (filled && count_zombies != cmn.num_zombies))
         mark_error(4, 2);
 
     return valid;
 }
 
-bool check_path_solution(State &state, int p) noexcept {
-    const auto &path = state.common->paths[p];
+bool State::check_path_solution(int p) noexcept {
+    const auto &path = common->paths[p];
     bool correct = true;
 
     int count = 0, unfilled = 0;
@@ -715,7 +736,7 @@ bool check_path_solution(State &state, int p) noexcept {
     for (int i = 0; i < path.length; ++i) {
         if (path.p[i] == -1) mirror = true;
         else {
-            int g = state.guess[path.p[i]];
+            int g = guess[path.p[i]];
             if      (g == 1 && mirror)  ++count;
             else if (g == 2 && !mirror) ++count;
             else if (g == 4)            ++count;
@@ -724,7 +745,7 @@ bool check_path_solution(State &state, int p) noexcept {
     }
     if (count > path.sightings_start || count + unfilled < path.sightings_start) {
         correct = false;
-        state.hint_errors[path.grid_start] = true;
+        hint_errors[path.grid_start] = true;
     }
 
     count = 0;
@@ -733,7 +754,7 @@ bool check_path_solution(State &state, int p) noexcept {
     for (int i = path.length - 1; i >= 0; --i) {
         if (path.p[i] == -1) mirror = true;
         else {
-            int g = state.guess[path.p[i]];
+            int g = guess[path.p[i]];
             if      (g == 1 && mirror)  ++count;
             else if (g == 2 && !mirror) ++count;
             else if (g == 4)            ++count;
@@ -742,15 +763,17 @@ bool check_path_solution(State &state, int p) noexcept {
     }
     if (count > path.sightings_end || count + unfilled < path.sightings_end) {
         correct = false;
-        state.hint_errors[path.grid_end] = true;
+        hint_errors[path.grid_end] = true;
     }
 
     if (!correct) {
         for (int i = 0; i < path.length; ++i)
-            state.cell_errors[path.xy[i]] = true;
+            cell_errors[path.xy[i]] = true;
     }
     return correct;
 }
+
+namespace {
 
 void calculate_count_layout(DrawState &ds) {
     const int total_w = (ds.w + 2) * ds.tilesize;
@@ -1235,7 +1258,7 @@ public:
             candidate->guess.assign(static_cast<std::size_t>(common.num_total), 7);
             common.fixed.assign(static_cast<std::size_t>(common.num_total), false);
 
-            make_paths(*candidate);
+            candidate->make_paths();
 
             int max_length = 9;
             switch (common.params.diff) {
@@ -1267,13 +1290,13 @@ public:
 
             int cg = 0, cv = 0, cz = 0;
             int path_idx = 0;
-            while (count_monsters(*candidate, cg, cv, cz) > filling) {
+            while (candidate->count_monsters(cg, cv, cz) > filling) {
                 if (path_idx >= common.num_paths) break;
                 if (common.paths[path_idx].num_monsters == 0) {
                     ++path_idx;
                     continue;
                 }
-                get_unique(*candidate, path_idx, rs);
+                candidate->get_unique(path_idx, rs);
                 ++path_idx;
             }
 
@@ -1284,7 +1307,7 @@ public:
                 }
             }
 
-            count_monsters(*candidate, common.num_ghosts, common.num_vampires, common.num_zombies);
+            candidate->count_monsters(common.num_ghosts, common.num_vampires, common.num_zombies);
 
             if ((common.num_ghosts == 0 && common.num_vampires == 0) ||
                 (common.num_ghosts == 0 && common.num_zombies == 0) ||
@@ -1349,7 +1372,7 @@ public:
 
             while (true) {
                 bool no_change = true;
-                solved_iterative = solve_iterative(*candidate, common.paths);
+                solved_iterative = candidate->solve_iterative(common.paths);
                 ++iterative_depth;
                 for (int p = 0; p < common.num_total; ++p) {
                     if (candidate->guess[p] != old_guess[p]) no_change = false;
@@ -1364,7 +1387,7 @@ public:
                 for (int p = 0; p < common.num_total; ++p)
                     if (candidate->guess[p] != 1 && candidate->guess[p] != 2 && candidate->guess[p] != 4)
                         ++count_ambiguous;
-                solved_bruteforce = solve_bruteforce(*candidate, common.paths);
+                solved_bruteforce = candidate->solve_bruteforce(common.paths);
             }
 
             if (common.params.diff == DIFF_EASY && solved_iterative &&
@@ -1564,7 +1587,7 @@ public:
         common.grid[pw + 1 + (ph + 1) * stride] = 0; common.xinfo[pw + 1 + (ph + 1) * stride] = -2;
         common.grid[(ph + 1) * stride] = 0; common.xinfo[(ph + 1) * stride] = -2;
 
-        make_paths(*state);
+        state->make_paths();
         std::stable_sort(common.paths.begin(), common.paths.end(),
                          [](const Path &a, const Path &b) {
                              return a.num_monsters < b.num_monsters;
@@ -1593,7 +1616,7 @@ public:
 
         while (true) {
             bool no_change = true;
-            solved_iterative = solve_iterative(solve_state, common.paths);
+            solved_iterative = solve_state.solve_iterative(common.paths);
             for (int p = 0; p < common.num_total; ++p) {
                 if (solve_state.guess[p] != old_guess[p]) no_change = false;
                 old_guess[p] = solve_state.guess[p];
@@ -1609,7 +1632,7 @@ public:
 
         bool solved_bruteforce = false;
         if (!solved_iterative)
-            solved_bruteforce = solve_bruteforce(solve_state, common.paths);
+            solved_bruteforce = solve_state.solve_bruteforce(common.paths);
 
         if (!solved_iterative && !solved_bruteforce) {
             *error = "Puzzle is unsolvable";
@@ -1635,15 +1658,14 @@ public:
                           " V: " + std::to_string(common.num_vampires) +
                           " Z: " + std::to_string(common.num_zombies) + "\n\n";
 
-        char buf[16];
         for (int y = 0; y < ph + 2; ++y) {
             for (int x = 0; x < pw + 2; ++x) {
                 int c = common.grid[x + y * (pw + 2)];
                 int xi = common.xinfo[x + y * (pw + 2)];
                 int r = grid2range(x, y, pw, ph);
                 if (r != -1) {
-                    std::snprintf(buf, sizeof(buf), "%2d", c);
-                    ret += buf;
+                    if (c >= 0 && c < 10) ret.push_back(' ');
+                    ret += std::to_string(c);
                 } else if (c == CELL_MIRROR_L) {
                     ret += " \\";
                 } else if (c == CELL_MIRROR_R) {
@@ -1929,7 +1951,7 @@ public:
                 }
             }
         } else if (button == LEFT_BUTTON) {
-            if (is_clue(state, gx, gy))
+            if (state.is_clue(gx, gy))
                 return MoveResult::move("D" + std::to_string(gx) + "," + std::to_string(gy));
         }
 
@@ -1964,8 +1986,8 @@ public:
                 if (c == 'z') ret->pencils[x] ^= 4;
                 move += n;
             } else if (c == 'D' && std::sscanf(move + 1, "%d,%d%n", &x, &y, &n) == 2 &&
-                       is_clue(*ret, x, y)) {
-                int idx = clue_index(*ret, x, y);
+                       ret->is_clue(x, y)) {
+                int idx = ret->clue_index(x, y);
                 ret->hints_done[idx] = !ret->hints_done[idx];
                 move += n + 1;
             } else if (c == 'M') {
@@ -1984,10 +2006,10 @@ public:
         std::fill(ret->hint_errors.begin(), ret->hint_errors.end(), false);
         ret->count_errors.fill(false);
 
-        if (!check_numbers_draw(*ret, ret->guess)) correct = false;
+        if (!ret->check_numbers_draw(ret->guess)) correct = false;
 
         for (int p = 0; p < state.common->num_paths; ++p)
-            if (!check_path_solution(*ret, p)) correct = false;
+            if (!ret->check_path_solution(p)) correct = false;
 
         for (int i = 0; i < state.common->num_total; ++i)
             if (ret->guess[i] != 1 && ret->guess[i] != 2 && ret->guess[i] != 4)
@@ -2040,9 +2062,8 @@ public:
         ds->hint_errors.assign(static_cast<std::size_t>(2 * state.common->num_paths), false);
         ds->hints_done.assign(static_cast<std::size_t>(2 * state.common->num_paths), false);
 
-        char *ms = text_fallback(dr.raw(), kMinusSigns, lenof(kMinusSigns));
-        ds->minus_sign = ms ? ms : "-";
-        sfree(ms);
+        ds->minus_sign = dr.text_fallback(kMinusSigns);
+        if (ds->minus_sign.empty()) ds->minus_sign = "-";
         return ds;
     }
 

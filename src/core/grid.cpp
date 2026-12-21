@@ -32,13 +32,6 @@ namespace {
 
 using DotMap = std::map<std::pair<int, int>, grid_dot *>;
 
-struct SFreeDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
-};
-
-template <typename T>
-using SFreePtr = std::unique_ptr<T, SFreeDeleter>;
-
 } // namespace
 
 /* Debugging options */
@@ -47,49 +40,44 @@ using SFreePtr = std::unique_ptr<T, SFreeDeleter>;
 #define DEBUG_GRID
 */
 
-/* ----------------------------------------------------------------------
- * Deallocate or dereference a grid
- */
-void grid_free(grid *g)
-{
-    assert(g->refcount);
-
-    g->refcount--;
-    if (g->refcount == 0) {
-        int i;
-        for (i = 0; i < g->num_faces; i++) {
-            sfree(g->faces[i]->dots);
-            sfree(g->faces[i]->edges);
-            sfree(g->faces[i]);
-        }
-        for (i = 0; i < g->num_dots; i++) {
-            sfree(g->dots[i]->faces);
-            sfree(g->dots[i]->edges);
-            sfree(g->dots[i]);
-        }
-        for (i = 0; i < g->num_edges; i++) {
-            sfree(g->edges[i]);
-        }
-        sfree(g->faces);
-        sfree(g->edges);
-        sfree(g->dots);
-        sfree(g);
+template <typename T>
+static void grow_ptr_array(T *&arr, int old_n, int new_n) {
+    T *next = new T[static_cast<std::size_t>(new_n)]();
+    if (arr) {
+        std::copy_n(arr, old_n, next);
+        delete[] arr;
     }
+    arr = next;
+}
+
+/* ----------------------------------------------------------------------
+ * Deallocate a grid
+ */
+puzzles::Grid::~Grid()
+{
+    for (int i = 0; i < num_faces; i++) {
+        delete[] faces[i]->dots;
+        delete[] faces[i]->edges;
+        delete faces[i];
+    }
+    for (int i = 0; i < num_dots; i++) {
+        delete[] dots[i]->faces;
+        delete[] dots[i]->edges;
+        delete dots[i];
+    }
+    for (int i = 0; i < num_edges; i++) {
+        delete edges[i];
+    }
+    delete[] faces;
+    delete[] edges;
+    delete[] dots;
 }
 
 /* Used by the other grid generators.  Create a brand new grid with nothing
  * initialised (all lists are NULL) */
 static grid *grid_empty(void)
 {
-    grid *g = snew(grid);
-    g->faces = NULL;
-    g->edges = NULL;
-    g->dots = NULL;
-    g->num_faces = g->num_edges = g->num_dots = 0;
-    g->size_faces = g->size_edges = g->size_dots = 0;
-    g->refcount = 1;
-    g->lowest_x = g->lowest_y = g->highest_x = g->highest_y = 0;
-    return g;
+    return new grid{};
 }
 
 /* Helper function to calculate perpendicular distance from
@@ -135,8 +123,9 @@ static double point_line_distance(long px, long py,
  *            *
  *
  */
-grid_edge *grid_nearest_edge(grid *g, int x, int y)
+grid_edge *puzzles::Grid::nearest_edge(int x, int y) const
 {
+    const grid *g = this;
     grid_edge *best_edge;
     double best_distance = 0;
     int i;
@@ -440,8 +429,8 @@ static void grid_trim_vigorously(grid *g)
             f->index = newfaces++;
             g->faces[f->index] = f;
         } else {
-            sfree(f->dots);
-            sfree(f);
+            delete[] f->dots;
+            delete f;
         }
     }
     g->num_faces = newfaces;
@@ -455,9 +444,9 @@ static void grid_trim_vigorously(grid *g)
             d->index = newdots++;
             g->dots[d->index] = d;
         } else {
-            sfree(d->edges);
-            sfree(d->faces);
-            sfree(d);
+            delete[] d->edges;
+            delete[] d->faces;
+            delete d;
         }
     }
     g->num_dots = newdots;
@@ -504,7 +493,7 @@ static void grid_make_consistent(grid *g)
                 it->second->face2 = f;
                 incomplete_edges.erase(it);
             } else {
-                grid_edge *new_edge = snew(grid_edge);
+                grid_edge *new_edge = new grid_edge{};
                 new_edge->dot1 = d1;
                 new_edge->dot2 = d2;
                 new_edge->face1 = f;
@@ -516,7 +505,7 @@ static void grid_make_consistent(grid *g)
                     int increment = g->num_edges / 4 + 128;
                     g->size_edges = (increment < INT_MAX - g->num_edges ?
                                      g->num_edges + increment : INT_MAX);
-                    g->edges = sresize(g->edges, g->size_edges, grid_edge *);
+                    grow_ptr_array(g->edges, g->num_edges, g->size_edges);
                 }
                 assert(g->num_edges < INT_MAX);
                 new_edge->index = g->num_edges++;
@@ -533,11 +522,7 @@ static void grid_make_consistent(grid *g)
      * edge-list is the same size as its dot-list. */
     for (i = 0; i < g->num_faces; i++) {
         grid_face *f = g->faces[i];
-        int j;
-        f->edges = snewn(f->order, grid_edge*);
-        /* Preload with NULLs, to help detect potential bugs. */
-        for (j = 0; j < f->order; j++)
-            f->edges[j] = NULL;
+        f->edges = new grid_edge *[static_cast<std::size_t>(f->order)]();
     }
     
     /* Iterate over each edge, and over both its faces.  Add this edge to
@@ -618,8 +603,8 @@ static void grid_make_consistent(grid *g)
         grid_dot *d = g->dots[i];
         int j;
         assert(d->order >= 2); /* sanity check */
-        d->edges = snewn(d->order, grid_edge*);
-        d->faces = snewn(d->order, grid_face*);
+        d->edges = new grid_edge *[static_cast<std::size_t>(d->order)]();
+        d->faces = new grid_face *[static_cast<std::size_t>(d->order)]();
         for (j = 0; j < d->order; j++) {
             d->edges[j] = NULL;
             d->faces[j] = NULL;
@@ -760,33 +745,30 @@ static void grid_make_consistent(grid *g)
 /* Add a new face to the grid, with its dot list allocated. */
 static void grid_face_add_new(grid *g, int face_size)
 {
-    int i;
-    grid_face *new_face = snew(grid_face);
+    grid_face *new_face = new grid_face{};
     assert(g->num_faces < INT_MAX);
     if (g->num_faces >= g->size_faces) {
         int increment = g->num_faces / 4 + 128;
         g->size_faces = (increment < INT_MAX - g->num_faces ?
                          g->num_faces + increment : INT_MAX);
-        g->faces = sresize(g->faces, g->size_faces, grid_face *);
+        grow_ptr_array(g->faces, g->num_faces, g->size_faces);
     }
     new_face->index = g->num_faces++;
     g->faces[new_face->index] = new_face;
 
     new_face->order = face_size;
-    new_face->dots = snewn(face_size, grid_dot*);
-    for (i = 0; i < face_size; i++)
-        new_face->dots[i] = NULL;
+    new_face->dots = new grid_dot *[static_cast<std::size_t>(face_size)]();
     new_face->edges = NULL;
     new_face->has_incentre = false;
 }
 static grid_dot *grid_dot_add_new(grid *g, int x, int y)
 {
-    grid_dot *new_dot = snew(grid_dot);
+    grid_dot *new_dot = new grid_dot{};
     if (g->num_dots >= g->size_dots) {
         int increment = g->num_dots / 4 + 128;
         g->size_dots = (increment < INT_MAX - g->num_dots ?
                          g->num_dots + increment : INT_MAX);
-        g->dots = sresize(g->dots, g->size_dots, grid_dot *);
+        grow_ptr_array(g->dots, g->num_dots, g->size_dots);
     }
     assert(g->num_dots < INT_MAX);
     new_dot->index = g->num_dots++;
@@ -868,8 +850,9 @@ static bool solve_3x3_matrix(double mx[9], double vin[3], double vout[3])
     return true;
 }
 
-void grid_find_incentre(grid_face *f)
+void grid_face::find_incentre()
 {
+    grid_face *f = this;
     double xbest, ybest, bestdist;
     int i, j, k, m;
     grid_dot *edgedot1[3], *edgedot2[3];
@@ -1338,7 +1321,7 @@ void grid_find_incentre(grid_face *f)
  * a new face reuses an existing dot.  For example, two squares touching at an
  * edge would generate six unique dots: four dots from the first face, then
  * two additional dots for the second face, because we detect the other two
- * dots have already been taken up.  This list is stored in a tree234
+ * dots have already been taken up.  This list is stored in a balanced tree
  * called "points".  No extra memory-allocation needed here - we store the
  * actual grid_dot* pointers, which all point into the g->dots list.
  * For this reason, we have to calculate coordinates in such a way as to
@@ -1558,14 +1541,14 @@ static grid *grid_new_triangular(int width, int height, const char *desc)
 
         g->num_faces = g->size_faces = width * height * 2;
         g->num_dots = g->size_dots = (width + 1) * (height + 1);
-        g->faces = snewn(g->size_faces, grid_face *);
-        g->dots = snewn(g->size_dots, grid_dot *);
+        g->faces = new grid_face *[static_cast<std::size_t>(g->size_faces)]();
+        g->dots = new grid_dot *[static_cast<std::size_t>(g->size_dots)]();
 
         /* generate dots */
         index = 0;
         for (y = 0; y <= height; y++) {
             for (x = 0; x <= width; x++) {
-                grid_dot *d = snew(grid_dot);
+                grid_dot *d = new grid_dot{};
                 d->index = index;
                 g->dots[d->index] = d;
                 /* odd rows are offset to the right */
@@ -1583,18 +1566,18 @@ static grid *grid_new_triangular(int width, int height, const char *desc)
         for (y = 0; y < height; y++) {
             for (x = 0; x < width; x++) {
                 /* initialise two faces for this (x,y) */
-                grid_face *f1 = snew(grid_face), *f2 = snew(grid_face);
+                grid_face *f1 = new grid_face{}, *f2 = new grid_face{};
                 f1->index = index;
                 f2->index = index + 1;
                 g->faces[f1->index] = f1;
                 g->faces[f2->index] = f2;
                 f1->edges = NULL;
                 f1->order = 3;
-                f1->dots = snewn(f1->order, grid_dot*);
+                f1->dots = new grid_dot *[static_cast<std::size_t>(f1->order)]();
                 f1->has_incentre = false;
                 f2->edges = NULL;
                 f2->order = 3;
-                f2->dots = snewn(f2->order, grid_dot*);
+                f2->dots = new grid_dot *[static_cast<std::size_t>(f2->order)]();
                 f2->has_incentre = false;
 
                 /* face descriptions depend on whether the row-number is
@@ -3051,7 +3034,7 @@ static const char *grid_validate_desc_penrose_legacy(
     g = grid_new_penrose_legacy(width, height, which, desc);
     if (!g)
         return "Patch coordinates do not identify a usable grid fragment";
-    grid_free(g);
+    delete g;
 
     return NULL;
 }
@@ -3115,12 +3098,12 @@ static grid *grid_new_penrose_legacy(int width, int height, int which,
      * removing absolutely everything.
      */
     if (g->num_faces == 0 || g->num_dots == 0) {
-        grid_free(g);
+        delete g;
         return NULL;
     }
     grid_trim_vigorously(g);
     if (g->num_faces == 0 || g->num_dots == 0) {
-        grid_free(g);
+        delete g;
         return NULL;
     }
 
@@ -3202,54 +3185,53 @@ static char *grid_new_desc_penrose(grid_type type, int width, int height,
                                    random_state *rs)
 {
     char *buf;
-    struct PenrosePatchParams params;
+    PenrosePatchParams params;
     int which = (type == GRID_PENROSE_P2 ? PENROSE_P2 : PENROSE_P3);
     struct size size = api_size_penrose(width, height, which);
 
-    penrose_tiling_randomise(&params, which, size.h, size.w, rs);
+    params.randomise(which, size.h, size.w, rs);
 
-    buf = snewn(params.ncoords + 3, char);
+    buf = new char[params.coords.size() + 3];
     buf[0] = '0' + params.orientation;
     buf[1] = '0' + params.start_vertex;
-    memcpy(buf + 2, params.coords, params.ncoords);
-    buf[2 + params.ncoords] = '\0';
+    memcpy(buf + 2, params.coords.data(), params.coords.size());
+    buf[2 + params.coords.size()] = '\0';
 
-    sfree(params.coords);
     return buf;
 }
 
-/* Shared code between validating and reading grid descs.
- * Always allocates params->coords, whether or not it returns an error. */
+/* Shared code between validating and reading grid descs. */
 static const char *grid_desc_to_penrose_params(
-    const char *desc, int which, struct PenrosePatchParams *params)
+    const char *desc, int which, PenrosePatchParams &params)
 {
-    int i;
-
     if (!*desc)
         return "empty grid description";
 
-    params->ncoords = strlen(desc) - 2;
-    params->coords = snewn(params->ncoords, char);
+    size_t len = strlen(desc);
+    if (len < 2)
+        return "grid description too short";
 
     {
         char c = desc[0];
         if (isdigit((unsigned char)c))
-            params->orientation = c - '0';
+            params.orientation = c - '0';
         else
             return "expected digit at start of grid description";
 
         c = desc[1];
         if (c >= '0' && c < '3')
-            params->start_vertex = c - '0';
+            params.start_vertex = c - '0';
         else
             return "expected digit as second char of grid description";
     }
 
-    for (i = 0; i < params->ncoords; i++) {
+    size_t ncoords = len - 2;
+    params.coords.resize(ncoords);
+    for (size_t i = 0; i < ncoords; i++) {
         char c = desc[i+2];
         if (!penrose_valid_letter(c, which))
             return "expected tile letter in grid description";
-        params->coords[i] = c;
+        params.coords[i] = c;
     }
 
     return NULL;
@@ -3259,7 +3241,7 @@ static const char *grid_validate_desc_penrose(grid_type type,
                                               int width, int height,
                                               const char *desc)
 {
-    struct PenrosePatchParams params;
+    PenrosePatchParams params;
     const char *error = NULL;
     int which = (type == GRID_PENROSE_P2 ? PENROSE_P2 : PENROSE_P3);
 
@@ -3269,11 +3251,10 @@ static const char *grid_validate_desc_penrose(grid_type type,
     if (*desc == 'G')
         return grid_validate_desc_penrose_legacy(type, width, height, desc);
 
-    error = grid_desc_to_penrose_params(desc, which, &params);
+    error = grid_desc_to_penrose_params(desc, which, params);
     if (!error)
-        error = penrose_tiling_params_invalid(&params, which);
+        error = params.validate(which);
 
-    sfree(params.coords);
     return error;
 }
 
@@ -3303,16 +3284,14 @@ static void grid_penrose_callback(void *vctx, const int *coords)
 static grid *grid_new_penrose(int width, int height, int which,
                               const char *desc)
 {
-    struct PenrosePatchParams params;
-    const char *error = NULL;
+    PenrosePatchParams params;
     struct penrosecontext ctx{};
     struct size size;
 
     if (*desc == 'G')
         return grid_new_penrose_legacy(width, height, which, desc);
 
-    error = grid_desc_to_penrose_params(desc, which, &params);
-    SFreePtr<char> coords_guard(params.coords);
+    const char *error = grid_desc_to_penrose_params(desc, which, params);
     assert(error == NULL && "grid_validate_desc_penrose should have failed");
 
     ctx.g = grid_empty();
@@ -3322,8 +3301,7 @@ static grid *grid_new_penrose(int width, int height, int which,
     ctx.yunit = (which == PENROSE_P2 ? PENROSE_YUNIT_P2 : PENROSE_YUNIT_P3);
 
     size = api_size_penrose(width, height, which);
-    penrose_tiling_generate(&params, size.h, size.w,
-                            grid_penrose_callback, &ctx);
+    params.generate(size.h, size.w, grid_penrose_callback, &ctx);
 
     grid_trim_vigorously(ctx.g);
     grid_make_consistent(ctx.g);
@@ -3405,37 +3383,31 @@ static char *grid_new_desc_hats(
 {
     char *buf, *p;
     size_t bufmax, i;
-    struct HatPatchParams hp;
+    HatPatchParams hp;
 
-    hat_tiling_randomise(&hp, width, height, rs);
+    hp.randomise(width, height, rs);
 
-    bufmax = 3 * hp.ncoords + 2;
-    buf = snewn(bufmax, char);
+    bufmax = 3 * hp.coords.size() + 2;
+    buf = new char[bufmax];
     p = buf;
-    for (i = 0; i < hp.ncoords; i++) {
+    for (i = 0; i < hp.coords.size(); i++) {
         assert(hp.coords[i] < 100);    /* at most 2 digits */
-        assert(p - buf <= bufmax-4);   /* room for 2 digits, comma and NUL */
+        assert(p - buf <= static_cast<ptrdiff_t>(bufmax - 4));   /* room for 2 digits, comma and NUL */
         p += sprintf(p, "%d,", (int)hp.coords[i]);
     }
-    assert(p - buf <= bufmax-2);       /* room for final letter and NUL */
+    assert(p - buf <= static_cast<ptrdiff_t>(bufmax - 2));       /* room for final letter and NUL */
     p[0] = hp.final_metatile;
     p[1] = '\0';
 
-    sfree(hp.coords);
     return buf;
 }
 
-/* Shared code between validating and reading grid descs.
- * Always allocates hp->coords, whether or not it returns an error. */
+/* Shared code between validating and reading grid descs. */
 static const char *grid_desc_to_hat_params(
-    const char *desc, struct HatPatchParams *hp)
+    const char *desc, HatPatchParams &hp)
 {
-    size_t maxcoords;
     const char *p = desc;
-
-    maxcoords = (strlen(desc) + 1) / 2;
-    hp->coords = snewn(maxcoords, unsigned char);
-    hp->ncoords = 0;
+    hp.coords.clear();
 
     while (isdigit((unsigned char)*p)) {
         const char *p_orig = p;
@@ -3447,15 +3419,11 @@ static const char *grid_desc_to_hat_params(
             return "too-large coordinate in grid description";
         p++; /* eat the comma */
 
-        /* This assert should be guaranteed by the way we calculated
-         * maxcoords, so a failure of this check is a bug in this
-         * function, not an indication of an invalid input string */
-        assert(hp->ncoords < maxcoords);
-        hp->coords[hp->ncoords++] = n;
+        hp.coords.push_back(static_cast<unsigned char>(n));
     }
 
     if (*p == 'H' || *p == 'T' || *p == 'P' || *p == 'F')
-        hp->final_metatile = *p;
+        hp.final_metatile = *p;
     else
         return "invalid character in grid description";
 
@@ -3465,17 +3433,16 @@ static const char *grid_desc_to_hat_params(
 static const char *grid_validate_desc_hats(
     grid_type type, int width, int height, const char *desc)
 {
-    struct HatPatchParams hp;
+    HatPatchParams hp;
     const char *error = NULL;
 
     if (!desc)
         return "Missing grid description string.";
 
-    error = grid_desc_to_hat_params(desc, &hp);
+    error = grid_desc_to_hat_params(desc, hp);
     if (!error)
-        error = hat_tiling_params_invalid(&hp);
+        error = hp.validate();
 
-    sfree(hp.coords);
     return error;
 }
 
@@ -3501,11 +3468,8 @@ static void grid_hats_callback(void *vctx, size_t nvertices, int *coords)
 
 static grid *grid_new_hats(int width, int height, const char *desc)
 {
-    struct HatPatchParams hp;
-    const char *error = NULL;
-
-    error = grid_desc_to_hat_params(desc, &hp);
-    SFreePtr<unsigned char> coords_guard(hp.coords);
+    HatPatchParams hp;
+    const char *error = grid_desc_to_hat_params(desc, hp);
     assert(error == NULL && "grid_validate_desc_hats should have failed");
 
     struct hatcontext ctx{};
@@ -3513,7 +3477,7 @@ static grid *grid_new_hats(int width, int height, const char *desc)
     ctx.g = grid_empty();
     ctx.g->tilesize = HATS_TILESIZE;
 
-    hat_tiling_generate(&hp, width, height, grid_hats_callback, &ctx);
+    hp.generate(width, height, grid_hats_callback, &ctx);
 
     grid_trim_vigorously(ctx.g);
     grid_make_consistent(ctx.g);
@@ -3550,56 +3514,54 @@ static char *grid_new_desc_spectres(
 {
     char *buf;
     size_t i;
-    struct SpectrePatchParams sp;
+    SpectrePatchParams sp;
 
-    spectre_tiling_randomise(&sp, width * SPECTRE_SQUARELEN,
-                             height * SPECTRE_SQUARELEN, rs);
+    sp.randomise(width * SPECTRE_SQUARELEN, height * SPECTRE_SQUARELEN, rs);
 
-    buf = snewn(sp.ncoords + 3, char);
+    buf = new char[sp.coords.size() + 3];
     buf[0] = (sp.orientation < 10 ? '0' + sp.orientation :
               'A' + sp.orientation - 10);
-    for (i = 0; i < sp.ncoords; i++) {
+    for (i = 0; i < sp.coords.size(); i++) {
         assert(sp.coords[i] < 10);    /* all indices are 1 digit */
         buf[i+1] = '0' + sp.coords[i];
     }
-    buf[sp.ncoords+1] = sp.final_hex;
-    buf[sp.ncoords+2] = '\0';
+    buf[sp.coords.size()+1] = sp.final_hex;
+    buf[sp.coords.size()+2] = '\0';
 
-    sfree(sp.coords);
     return buf;
 }
 
-/* Shared code between validating and reading grid descs.
- * Always allocates sp->coords, whether or not it returns an error. */
+/* Shared code between validating and reading grid descs. */
 static const char *grid_desc_to_spectre_params(
-    const char *desc, struct SpectrePatchParams *sp)
+    const char *desc, SpectrePatchParams &sp)
 {
-    size_t i;
-
     if (!*desc)
         return "empty grid description";
 
-    sp->ncoords = strlen(desc) - 2;
-    sp->coords = snewn(sp->ncoords, unsigned char);
+    size_t len = strlen(desc);
+    if (len < 2)
+        return "grid description too short";
 
     {
         char c = desc[0];
         if (isdigit((unsigned char)c))
-            sp->orientation = c - '0';
+            sp.orientation = c - '0';
         else if (c == 'A' || c == 'B')
-            sp->orientation = 10 + c - 'A';
+            sp.orientation = 10 + c - 'A';
         else
             return "expected digit or A,B at start of grid description";
     }
 
-    for (i = 0; i < sp->ncoords; i++) {
+    size_t ncoords = len - 2;
+    sp.coords.resize(ncoords);
+    for (size_t i = 0; i < ncoords; i++) {
         char c = desc[i+1];
         if (!isdigit((unsigned char)c))
             return "expected digit in grid description";
-        sp->coords[i] = c - '0';
+        sp.coords[i] = c - '0';
     }
 
-    sp->final_hex = desc[sp->ncoords+1];
+    sp.final_hex = desc[ncoords+1];
 
     return NULL;
 }
@@ -3607,17 +3569,16 @@ static const char *grid_desc_to_spectre_params(
 static const char *grid_validate_desc_spectres(
     grid_type type, int width, int height, const char *desc)
 {
-    struct SpectrePatchParams sp;
+    SpectrePatchParams sp;
     const char *error = NULL;
 
     if (!desc)
         return "Missing grid description string.";
 
-    error = grid_desc_to_spectre_params(desc, &sp);
+    error = grid_desc_to_spectre_params(desc, sp);
     if (!error)
-        error = spectre_tiling_params_invalid(&sp);
+        error = sp.validate();
 
-    sfree(sp.coords);
     return error;
 }
 
@@ -3645,13 +3606,11 @@ static void grid_spectres_callback(void *vctx, const int *coords)
 
 static grid *grid_new_spectres(int width, int height, const char *desc)
 {
-    struct SpectrePatchParams sp;
-    const char *error = NULL;
+    SpectrePatchParams sp;
     int width2 = width * SPECTRE_SQUARELEN;
     int height2 = height * SPECTRE_SQUARELEN;
 
-    error = grid_desc_to_spectre_params(desc, &sp);
-    SFreePtr<unsigned char> coords_guard(sp.coords);
+    const char *error = grid_desc_to_spectre_params(desc, sp);
     assert(error == NULL && "grid_validate_desc_spectres should have failed");
 
     struct spectrecontext ctx{};
@@ -3659,7 +3618,7 @@ static grid *grid_new_spectres(int width, int height, const char *desc)
     ctx.g = grid_empty();
     ctx.g->tilesize = SPECTRE_TILESIZE;
 
-    spectre_tiling_generate(&sp, width2, height2, grid_spectres_callback, &ctx);
+    sp.generate(width2, height2, grid_spectres_callback, &ctx);
 
     grid_trim_vigorously(ctx.g);
     grid_make_consistent(ctx.g);
@@ -3694,30 +3653,35 @@ static void(*(grid_sizes[]))(int, int, int*, int*, int*) = { GRIDGEN_LIST(FNSZ) 
 
 /* Work out if a grid can be made, and complain if not. */
 
-const char *grid_validate_params(grid_type type, int width, int height)
+const char *puzzles::Grid::validate_params(grid_type type, int width, int height)
 {
     if (width <= 0 || height <= 0)
         return "Width and height must both be positive";
     return grid_validate_paramses[type](width, height);
 }
 
-char *grid_new_desc(grid_type type, int width, int height, random_state *rs)
+std::optional<std::string> puzzles::Grid::new_desc(grid_type type, int width, int height,
+                                                   random_state *rs)
 {
+    char *raw = nullptr;
     if (type == GRID_PENROSE_P2 || type == GRID_PENROSE_P3) {
-        return grid_new_desc_penrose(type, width, height, rs);
+        raw = grid_new_desc_penrose(type, width, height, rs);
     } else if (type == GRID_HATS) {
-        return grid_new_desc_hats(type, width, height, rs);
+        raw = grid_new_desc_hats(type, width, height, rs);
     } else if (type == GRID_SPECTRES) {
-        return grid_new_desc_spectres(type, width, height, rs);
+        raw = grid_new_desc_spectres(type, width, height, rs);
     } else if (type == GRID_TRIANGULAR) {
-        return dupstr("0"); /* up-to-date version of triangular grid */
-    } else {
-        return NULL;
+        return std::string("0"); /* up-to-date version of triangular grid */
     }
+    if (!raw)
+        return std::nullopt;
+    std::string out(raw);
+    delete[] raw;
+    return out;
 }
 
-const char *grid_validate_desc(grid_type type, int width, int height,
-                               const char *desc)
+const char *puzzles::Grid::validate_desc(grid_type type, int width, int height,
+                                         const char *desc)
 {
     if (type == GRID_PENROSE_P2 || type == GRID_PENROSE_P3) {
         return grid_validate_desc_penrose(type, width, height, desc);
@@ -3734,16 +3698,17 @@ const char *grid_validate_desc(grid_type type, int width, int height,
     }
 }
 
-grid *grid_new(grid_type type, int width, int height, const char *desc)
+std::unique_ptr<puzzles::Grid> puzzles::Grid::create(grid_type type, int width, int height,
+                                                     const char *desc)
 {
-    const char *err = grid_validate_desc(type, width, height, desc);
+    const char *err = validate_desc(type, width, height, desc);
     if (err) assert(!"Invalid grid description.");
 
-    return grid_news[type](width, height, desc);
+    return std::unique_ptr<Grid>(grid_news[type](width, height, desc));
 }
 
-void grid_compute_size(grid_type type, int width, int height,
-                       int *tilesize, int *xextent, int *yextent)
+void puzzles::Grid::compute_size(grid_type type, int width, int height,
+                                 int *tilesize, int *xextent, int *yextent)
 {
     grid_sizes[type](width, height, tilesize, xextent, yextent);
 }

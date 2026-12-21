@@ -34,18 +34,6 @@ constexpr bool is_special(MoveType type) noexcept {
     return type != MoveType::Move;
 }
 
-struct RandomDeleter {
-    void operator()(random_state *rs) const noexcept {
-        if (rs) random_free(rs);
-    }
-};
-
-struct DrawingDeleter {
-    void operator()(drawing *dr) const noexcept {
-        if (dr) drawing_free(dr);
-    }
-};
-
 struct ConfigDeleter {
     void operator()(config_item *cfg) const noexcept {
         if (cfg) free_cfg(cfg);
@@ -86,17 +74,6 @@ struct DeserialiseData {
     int nstates = 0;
     int statepos = -1;
 };
-
-void free_preset_menu(preset_menu *menu) {
-    if (!menu) return;
-    for (int i = 0; i < menu->n_entries; ++i) {
-        sfree(menu->entries[i].title);
-        delete menu->entries[i].params;
-        free_preset_menu(menu->entries[i].submenu);
-    }
-    sfree(menu->entries);
-    sfree(menu);
-}
 
 std::string make_env_name(const char *game_name, std::string_view suffix) {
     std::string out;
@@ -144,12 +121,13 @@ bool midend_serialise_buf_read(void *ctx, void *buf, int len) {
 
 } // namespace
 
-struct midend {
+struct puzzles::Midend::Impl {
+    puzzles::Midend *owner = nullptr;
     frontend *fe = nullptr;
-    std::unique_ptr<random_state, RandomDeleter> random;
+    std::unique_ptr<puzzles::RandomState> random;
     const puzzles::Game *ourgame = nullptr;
 
-    preset_menu *presets = nullptr;
+    std::unique_ptr<puzzles::PresetMenu> presets;
     std::vector<std::optional<std::string>> encoded_presets;
 
     /*
@@ -190,7 +168,7 @@ struct midend {
     std::unique_ptr<puzzles::GameParams> curparams;
 
     /* `dr` must outlive `drawstate`. */
-    std::unique_ptr<drawing, DrawingDeleter> dr;
+    std::unique_ptr<puzzles::DrawingState> dr;
     std::unique_ptr<puzzles::GameDrawState> drawstate;
     bool first_draw = true;
     std::unique_ptr<puzzles::GameUI> ui;
@@ -220,11 +198,18 @@ struct midend {
     void *game_id_change_notify_ctx = nullptr;
 
     bool one_key_shortcuts = true;
-
-    ~midend() {
-        free_preset_menu(presets);
-    }
 };
+
+using MidendImpl = puzzles::Midend::Impl;
+
+static void midend_serialise(MidendImpl *me,
+                             void (*write)(void *ctx, const void *buf, int len),
+                             void *wctx);
+static void midend_new_game(MidendImpl *me);
+static void midend_redraw(MidendImpl *me);
+static void midend_stop_anim(MidendImpl *me);
+static void midend_reset_tilesize(MidendImpl *me);
+static const char *midend_solve(MidendImpl *me);
 
 namespace {
 
@@ -232,39 +217,39 @@ namespace {
  * Forward declarations of internal helpers.
  */
 const char *midend_deserialise_internal(
-    midend *me, bool (*read)(void *ctx, void *buf, int len), void *rctx,
-    const char *(*check)(void *ctx, midend *, const DeserialiseData *),
+    MidendImpl *me, bool (*read)(void *ctx, void *buf, int len), void *rctx,
+    const char *(*check)(void *ctx, MidendImpl *, const DeserialiseData *),
     void *cctx);
 void midend_serialise_prefs(
-    midend *me, puzzles::GameUI *ui,
+    MidendImpl *me, puzzles::GameUI *ui,
     void (*write)(void *ctx, const void *buf, int len), void *wctx);
 const char *midend_deserialise_prefs(
-    midend *me, puzzles::GameUI *ui,
+    MidendImpl *me, puzzles::GameUI *ui,
     bool (*read)(void *ctx, void *buf, int len), void *rctx);
-config_item *midend_get_prefs(midend *me, puzzles::GameUI *ui);
-void midend_set_prefs(midend *me, puzzles::GameUI *ui, config_item *all_prefs);
-void midend_apply_prefs(midend *me, puzzles::GameUI *ui);
+config_item *midend_get_prefs(MidendImpl *me, puzzles::GameUI *ui);
+void midend_set_prefs(MidendImpl *me, puzzles::GameUI *ui, config_item *all_prefs);
+void midend_apply_prefs(MidendImpl *me, puzzles::GameUI *ui);
 
-std::unique_ptr<puzzles::GameUI> make_temp_ui(const midend *me) {
+std::unique_ptr<puzzles::GameUI> make_temp_ui(const MidendImpl *me) {
     if (!me->states.empty() && me->states[0].state)
         return me->ourgame->new_ui(*me->states[0].state);
     const puzzles::GameState *volatile null_state = nullptr;
     return me->ourgame->new_ui(*null_state);
 }
 
-void midend_purge_states(midend *me) {
+void midend_purge_states(MidendImpl *me) {
     if (static_cast<int>(me->states.size()) > me->statepos)
         me->states.resize(static_cast<std::size_t>(me->statepos));
     me->newgame_redo.clear();
 }
 
-void midend_free_game(midend *me) {
+void midend_free_game(MidendImpl *me) {
     me->states.clear();
     me->statepos = 0;
     me->drawstate.reset();
 }
 
-void midend_size_new_drawstate(midend *me) {
+void midend_size_new_drawstate(MidendImpl *me) {
     /*
      * Don't even bother, if we haven't worked out our tile size
      * anyway yet.
@@ -286,7 +271,7 @@ void midend_size_new_drawstate(midend *me) {
  * function as the canonical conversion function so everything in the
  * midend will be consistent.
  */
-int convert_tilesize(midend *me, int old_tilesize,
+int convert_tilesize(MidendImpl *me, int old_tilesize,
                      double old_dpr, double new_dpr) {
     if (new_dpr == old_dpr)
         return old_tilesize;
@@ -316,7 +301,7 @@ int convert_tilesize(midend *me, int old_tilesize,
     return lo;
 }
 
-std::string encode_params(const midend *me, const puzzles::GameParams &params, bool full) {
+std::string encode_params(const MidendImpl *me, const puzzles::GameParams &params, bool full) {
     std::string encoded = me->ourgame->encode_params(params, full);
     /* Assert that the params consist of printable ASCII containing
      * neither '#' nor ':'. */
@@ -325,7 +310,7 @@ std::string encode_params(const midend *me, const puzzles::GameParams &params, b
     return encoded;
 }
 
-void midend_set_timer(midend *me) {
+void midend_set_timer(MidendImpl *me) {
     me->timing = (me->ourgame->is_timed() && me->statepos > 0 &&
                   me->ourgame->timing_state(*me->states[me->statepos - 1].state,
                                             me->ui.get()));
@@ -340,7 +325,7 @@ struct NewgameUndoCheckCtx {
 };
 
 const char *newgame_undo_deserialise_check(
-    void *vctx, midend *me, const DeserialiseData *data) {
+    void *vctx, MidendImpl *me, const DeserialiseData *data) {
     auto *ctx = static_cast<NewgameUndoCheckCtx *>(vctx);
 
     /*
@@ -363,7 +348,7 @@ const char *newgame_undo_deserialise_check(
     return nullptr;
 }
 
-bool midend_undo_or_redo_newgame(midend *me, std::string &from_buf, std::string &to_buf) {
+bool midend_undo_or_redo_newgame(MidendImpl *me, std::string &from_buf, std::string &to_buf) {
     std::string serbuf;
     midend_serialise(me, midend_serialise_buf_write, &serbuf);
 
@@ -383,7 +368,7 @@ bool midend_undo_or_redo_newgame(midend *me, std::string &from_buf, std::string 
     return true;
 }
 
-bool midend_undo(midend *me) {
+bool midend_undo(MidendImpl *me) {
     if (me->statepos > 1) {
         if (me->ui) {
             me->ourgame->changed_state(*me->ui,
@@ -399,7 +384,7 @@ bool midend_undo(midend *me) {
     return false;
 }
 
-bool midend_redo(midend *me) {
+bool midend_redo(MidendImpl *me) {
     if (me->statepos < static_cast<int>(me->states.size())) {
         if (me->ui) {
             me->ourgame->changed_state(*me->ui,
@@ -415,7 +400,7 @@ bool midend_redo(midend *me) {
     return false;
 }
 
-void midend_finish_move(midend *me) {
+void midend_finish_move(MidendImpl *me) {
     /*
      * We do not flash if the later of the two states is special.
      * This covers both forward Solve moves and backward (undone)
@@ -447,7 +432,7 @@ void midend_finish_move(midend *me) {
     midend_set_timer(me);
 }
 
-int midend_really_process_key(midend *me, int x, int y, int button) {
+int midend_really_process_key(MidendImpl *me, int x, int y, int button) {
     auto oldstate = me->states[me->statepos - 1].state->clone();
     MoveType type = MoveType::Move;
     bool gottype = false;
@@ -566,21 +551,8 @@ int midend_really_process_key(midend *me, int x, int y, int button) {
     return ret;
 }
 
-preset_menu_entry *preset_menu_add(preset_menu *menu, char *title) {
-    if (menu->n_entries >= menu->entries_size) {
-        menu->entries_size = menu->n_entries * 5 / 4 + 10;
-        menu->entries = sresize(menu->entries, menu->entries_size, preset_menu_entry);
-    }
-    preset_menu_entry *toret = &menu->entries[menu->n_entries++];
-    toret->title = title;
-    toret->params = nullptr;
-    toret->submenu = nullptr;
-    toret->id = 0;
-    return toret;
-}
-
 char *preset_menu_add_from_user_env(
-    midend *me, preset_menu *menu, char *p, bool top_level) {
+    MidendImpl *me, puzzles::PresetMenu *menu, char *p, bool top_level) {
     while (*p) {
         char *name = p;
         while (*p && *p != ':') p++;
@@ -590,12 +562,8 @@ char *preset_menu_add_from_user_env(
         if (*p) *p++ = '\0';
 
         if (std::strcmp(val, "#") == 0) {
-            /*
-             * Special case: either open a new submenu with the given
-             * title, or terminate the current submenu.
-             */
             if (*name) {
-                preset_menu *submenu = preset_menu_add_submenu(menu, dupstr(name));
+                puzzles::PresetMenu *submenu = menu->add_submenu(name);
                 p = preset_menu_add_from_user_env(me, submenu, p, false);
             } else {
                 if (!top_level)
@@ -610,33 +578,33 @@ char *preset_menu_add_from_user_env(
         if (me->ourgame->validate_params(*preset, true))
             continue; /* Drop this one from the list. */
 
-        preset_menu_add_preset(menu, dupstr(name), preset.release());
+        menu->add_preset(name, std::move(preset));
     }
 
     return p;
 }
 
-void preset_menu_alloc_ids(int &next_id, preset_menu *menu) {
-    for (int i = 0; i < menu->n_entries; ++i)
-        menu->entries[i].id = next_id++;
-    for (int i = 0; i < menu->n_entries; ++i) {
-        if (menu->entries[i].submenu)
-            preset_menu_alloc_ids(next_id, menu->entries[i].submenu);
+void preset_menu_alloc_ids(int &next_id, puzzles::PresetMenu *menu) {
+    for (auto &entry : menu->entries)
+        entry.id = next_id++;
+    for (auto &entry : menu->entries) {
+        if (entry.submenu)
+            preset_menu_alloc_ids(next_id, entry.submenu.get());
     }
 }
 
-void preset_menu_encode_params(midend *me, preset_menu *menu) {
-    for (int i = 0; i < menu->n_entries; ++i) {
-        if (menu->entries[i].params) {
-            me->encoded_presets[menu->entries[i].id] =
-                encode_params(me, *menu->entries[i].params, true);
-        } else if (menu->entries[i].submenu) {
-            preset_menu_encode_params(me, menu->entries[i].submenu);
+void preset_menu_encode_params(MidendImpl *me, puzzles::PresetMenu *menu) {
+    for (auto &entry : menu->entries) {
+        if (entry.params) {
+            me->encoded_presets[entry.id] =
+                encode_params(me, *entry.params, true);
+        } else if (entry.submenu) {
+            preset_menu_encode_params(me, entry.submenu.get());
         }
     }
 }
 
-const char *midend_game_id_int(midend *me, const char *id, DefMode defmode) {
+const char *midend_game_id_int(MidendImpl *me, const char *id, DefMode defmode) {
     std::optional<std::string> par;
     const char *desc = std::strchr(id, ':');
     const char *seed = std::strchr(id, '#');
@@ -741,8 +709,8 @@ const char *midend_game_id_int(midend *me, const char *id, DefMode defmode) {
  * success, or an error message.
  */
 const char *midend_deserialise_internal(
-    midend *me, bool (*read)(void *ctx, void *buf, int len), void *rctx,
-    const char *(*check)(void *ctx, midend *, const DeserialiseData *),
+    MidendImpl *me, bool (*read)(void *ctx, void *buf, int len), void *rctx,
+    const char *(*check)(void *ctx, MidendImpl *, const DeserialiseData *),
     void *cctx) {
     DeserialiseData data;
     int gotstates = 0;
@@ -823,7 +791,7 @@ const char *midend_deserialise_internal(
                 unsigned char *tmp = hex2bin(val.c_str(), blen);
                 data.seed.emplace(reinterpret_cast<const char *>(tmp),
                                   static_cast<std::size_t>(blen));
-                sfree(tmp);
+                delete[] tmp;
             } else if (std::strcmp(key, "SEED") == 0) {
                 data.seed = std::move(val);
             } else if (std::strcmp(key, "DESC") == 0) {
@@ -836,7 +804,7 @@ const char *midend_deserialise_internal(
                 obfuscate_bitmap(tmp, blen * 8, true);
                 data.auxinfo.emplace(reinterpret_cast<const char *>(tmp),
                                      static_cast<std::size_t>(blen));
-                sfree(tmp);
+                delete[] tmp;
             } else if (std::strcmp(key, "UI") == 0) {
                 data.uistr = std::move(val);
             } else if (std::strcmp(key, "TIME") == 0) {
@@ -907,11 +875,11 @@ const char *midend_deserialise_internal(
         return "No state count provided in save file";
 
     if (data.privdesc) {
-        data.states[0].state = me->ourgame->new_game(me, *data.cparams, *data.privdesc);
+        data.states[0].state = me->ourgame->new_game(me->owner, *data.cparams, *data.privdesc);
         if (me->ourgame->has_public_desc())
             me->ourgame->set_public_desc(*data.states[0].state, *data.desc);
     } else {
-        data.states[0].state = me->ourgame->new_game(me, *data.cparams, *data.desc);
+        data.states[0].state = me->ourgame->new_game(me->owner, *data.cparams, *data.desc);
     }
 
     for (int i = 1; i < data.nstates; ++i) {
@@ -928,7 +896,7 @@ const char *midend_deserialise_internal(
             if (me->ourgame->validate_desc(*data.cparams, data.states[i].movestr))
                 return "Save file contained an invalid restart move";
             data.states[i].state = me->ourgame->new_game(
-                me, *data.cparams, data.states[i].movestr);
+                me->owner, *data.cparams, data.states[i].movestr);
             break;
           case MoveType::NewGame:
             break;
@@ -991,7 +959,7 @@ const char *midend_deserialise_internal(
     return nullptr; /* success! */
 }
 
-void midend_apply_prefs(midend *me, puzzles::GameUI *ui) {
+void midend_apply_prefs(MidendImpl *me, puzzles::GameUI *ui) {
     SerialiseBufReadCtx rctx{&me->be_prefs, me->be_prefs.size(), 0};
     const char *err = midend_deserialise_prefs(
         me, ui, midend_serialise_buf_read, &rctx);
@@ -1001,7 +969,7 @@ void midend_apply_prefs(midend *me, puzzles::GameUI *ui) {
     (void)err;
 }
 
-config_item *midend_get_prefs(midend *me, puzzles::GameUI *ui) {
+config_item *midend_get_prefs(MidendImpl *me, puzzles::GameUI *ui) {
     std::vector<puzzles::ConfigField> fields;
     fields.push_back(puzzles::ConfigField::boolean(
         "Keyboard shortcuts without Ctrl", me->one_key_shortcuts,
@@ -1025,7 +993,7 @@ config_item *midend_get_prefs(midend *me, puzzles::GameUI *ui) {
     return puzzles::detail::to_c_config(fields);
 }
 
-void midend_set_prefs(midend *me, puzzles::GameUI *ui, config_item *all_prefs) {
+void midend_set_prefs(MidendImpl *me, puzzles::GameUI *ui, config_item *all_prefs) {
     me->one_key_shortcuts = all_prefs[0].u.boolean.bval;
 
     std::unique_ptr<puzzles::GameUI> tmpui;
@@ -1043,7 +1011,7 @@ void midend_set_prefs(midend *me, puzzles::GameUI *ui, config_item *all_prefs) {
 }
 
 void midend_serialise_prefs(
-    midend *me, puzzles::GameUI *ui,
+    MidendImpl *me, puzzles::GameUI *ui,
     void (*write)(void *ctx, const void *buf, int len), void *wctx) {
     std::unique_ptr<config_item, ConfigDeleter> cfg(midend_get_prefs(me, ui));
     assert(cfg != nullptr);
@@ -1096,7 +1064,7 @@ void midend_serialise_prefs(
 }
 
 const char *midend_deserialise_prefs(
-    midend *me, puzzles::GameUI *ui,
+    MidendImpl *me, puzzles::GameUI *ui,
     bool (*read)(void *ctx, void *buf, int len), void *rctx) {
     std::unique_ptr<config_item, ConfigDeleter> cfg(midend_get_prefs(me, ui));
     std::string buf;
@@ -1188,7 +1156,7 @@ const char *midend_deserialise_prefs(
                 errmsg = "Value for boolean was not 'true' or 'false'";
             break;
           case C_STRING:
-            sfree(it->u.string.sval);
+            delete[] it->u.string.sval;
             it->u.string.sval = puzzles::detail::dup_std_string(buf);
             break;
           case C_CHOICES: {
@@ -1225,9 +1193,8 @@ const char *midend_deserialise_prefs(
 
 } // namespace
 
-extern "C" {
 
-void midend_reset_tilesize(midend *me) {
+static void midend_reset_tilesize(MidendImpl *me) {
     me->preferred_tilesize = me->ourgame->preferred_tilesize();
     me->preferred_tilesize_dpr = 1.0;
 
@@ -1244,47 +1211,13 @@ void midend_reset_tilesize(midend *me) {
     }
 }
 
-midend *midend_new(frontend *fe, const game *ourgame,
-                   const drawing_api *drapi, void *drhandle) {
-    auto me = std::make_unique<midend>();
-    void *randseed = nullptr;
-    int randseedsize = 0;
 
-    get_random_seed(&randseed, &randseedsize);
-
-    me->fe = fe;
-    me->ourgame = ourgame;
-    me->random.reset(random_new(static_cast<const char *>(randseed), randseedsize));
-    sfree(randseed);
-
-    me->params = ourgame->default_params();
-
-    /*
-     * Allow environment-based changing of the default settings by
-     * defining a variable along the lines of `NET_DEFAULT=25x25w'
-     * in which the value is an encoded parameter string.
-     */
-    std::string env_name = make_env_name(me->ourgame->name(), "_DEFAULT");
-    if (const char *e = std::getenv(env_name.c_str()))
-        me->ourgame->decode_params(*me->params, e);
-
-    if (drapi)
-        me->dr.reset(drawing_new(drapi, me.get(), drhandle));
-
-    midend_reset_tilesize(me.get());
-
-    return me.release();
-}
-
-const game *midend_which_game(midend *me) {
+static const game *midend_which_game(MidendImpl *me) {
     return me->ourgame;
 }
 
-void midend_free(midend *me) {
-    delete me;
-}
 
-void midend_size(midend *me, int *x, int *y, bool user_size,
+static void midend_size(MidendImpl *me, int *x, int *y, bool user_size,
                  double device_pixel_ratio) {
     /*
      * We can't set the size on the same drawstate twice. So if
@@ -1331,19 +1264,19 @@ void midend_size(midend *me, int *x, int *y, bool user_size,
     *y = me->winheight;
 }
 
-int midend_tilesize(midend *me) {
+static int midend_tilesize(MidendImpl *me) {
     return me->tilesize;
 }
 
-void midend_set_params(midend *me, game_params *params) {
+static void midend_set_params(MidendImpl *me, game_params *params) {
     me->params = params->clone();
 }
 
-game_params *midend_get_params(midend *me) {
+static game_params *midend_get_params(MidendImpl *me) {
     return me->params->clone().release();
 }
 
-void midend_force_redraw(midend *me) {
+static void midend_force_redraw(MidendImpl *me) {
     me->drawstate = me->ourgame->new_drawstate(
         puzzles::Drawing(me->dr.get()), *me->states[0].state);
     me->first_draw = true;
@@ -1351,7 +1284,7 @@ void midend_force_redraw(midend *me) {
     midend_redraw(me);
 }
 
-void midend_new_game(midend *me) {
+static void midend_new_game(MidendImpl *me) {
     me->newgame_undo.clear();
     if (me->newgame_can_store_undo) {
         /*
@@ -1379,9 +1312,9 @@ void midend_new_game(midend *me) {
              * 48 bits, which should be more than enough.
              */
             std::string newseed(15, '0');
-            newseed[0] = static_cast<char>('1' + random_upto(me->random.get(), 9));
+            newseed[0] = static_cast<char>('1' + me->random->upto(9));
             for (std::size_t i = 1; i < 15; ++i)
-                newseed[i] = static_cast<char>('0' + random_upto(me->random.get(), 10));
+                newseed[i] = static_cast<char>('0' + me->random->upto(10));
             me->seedstr = std::move(newseed);
             me->curparams = me->params->clone();
         }
@@ -1390,16 +1323,15 @@ void midend_new_game(midend *me) {
         me->privdesc.reset();
         me->aux_info.reset();
 
-        std::unique_ptr<random_state, RandomDeleter> rs(
-            random_new(me->seedstr->c_str(), static_cast<int>(me->seedstr->size())));
+        puzzles::RandomState rs(me->seedstr->c_str(), static_cast<int>(me->seedstr->size()));
         me->desc = me->ourgame->new_desc(
-            *me->curparams, puzzles::Random(rs.get()),
+            *me->curparams, puzzles::Random(rs),
             me->aux_info, me->dr != nullptr);
         assert_printable_ascii(*me->desc);
         me->privdesc.reset();
     }
 
-    auto init_state = me->ourgame->new_game(me, *me->params, *me->desc);
+    auto init_state = me->ourgame->new_game(me->owner, *me->params, *me->desc);
 
     /*
      * As part of our commitment to self-testing, test the aux
@@ -1434,33 +1366,33 @@ void midend_new_game(midend *me) {
     me->newgame_can_store_undo = true;
 }
 
-const char *midend_load_prefs(
-    midend *me, bool (*read)(void *ctx, void *buf, int len), void *rctx) {
+static const char *midend_load_prefs(
+    MidendImpl *me, bool (*read)(void *ctx, void *buf, int len), void *rctx) {
     return midend_deserialise_prefs(me, nullptr, read, rctx);
 }
 
-void midend_save_prefs(midend *me,
+static void midend_save_prefs(MidendImpl *me,
                        void (*write)(void *ctx, const void *buf, int len),
                        void *wctx) {
     midend_serialise_prefs(me, nullptr, write, wctx);
 }
 
-bool midend_can_undo(midend *me) {
+static bool midend_can_undo(MidendImpl *me) {
     return me->statepos > 1 || !me->newgame_undo.empty();
 }
 
-bool midend_can_redo(midend *me) {
+static bool midend_can_redo(MidendImpl *me) {
     return me->statepos < static_cast<int>(me->states.size()) || !me->newgame_redo.empty();
 }
 
-void midend_stop_anim(midend *me) {
+static void midend_stop_anim(MidendImpl *me) {
     if (me->oldstate || me->anim_time != 0.0f) {
         midend_finish_move(me);
         midend_redraw(me);
     }
 }
 
-void midend_restart_game(midend *me) {
+static void midend_restart_game(MidendImpl *me) {
     assert(me->statepos >= 1);
     if (me->statepos == 1)
         return; /* no point doing anything at all! */
@@ -1472,7 +1404,7 @@ void midend_restart_game(midend *me) {
      * goes to _after_ the first click so you don't have to
      * remember where you clicked).
      */
-    auto s = me->ourgame->new_game(me, *me->params, *me->desc);
+    auto s = me->ourgame->new_game(me->owner, *me->params, *me->desc);
 
     midend_stop_anim(me);
     midend_purge_states(me);
@@ -1489,7 +1421,7 @@ void midend_restart_game(midend *me) {
     midend_set_timer(me);
 }
 
-int midend_process_key(midend *me, int x, int y, int button) {
+static int midend_process_key(MidendImpl *me, int x, int y, int button) {
     int ret = PKR_UNUSED;
     int stylus = button & MOD_STYLUS;
     button &= ~MOD_STYLUS;
@@ -1568,7 +1500,7 @@ int midend_process_key(midend *me, int x, int y, int button) {
     return ret;
 }
 
-key_label *midend_request_keys(midend *me, int *n) {
+static key_label *midend_request_keys(MidendImpl *me, int *n) {
     key_label *keys = nullptr;
     int nkeys = 0;
 
@@ -1576,7 +1508,7 @@ key_label *midend_request_keys(midend *me, int *n) {
         auto vec = me->ourgame->request_keys(*me->params);
         nkeys = static_cast<int>(vec.size());
         if (nkeys > 0) {
-            keys = snewn(nkeys, key_label);
+            keys = new key_label[nkeys]{};
             for (int i = 0; i < nkeys; ++i) {
                 keys[i].button = vec[i].button;
                 if (vec[i].label.has_value())
@@ -1593,7 +1525,7 @@ key_label *midend_request_keys(midend *me, int *n) {
     return keys;
 }
 
-const char *midend_current_key_label(midend *me, int button) {
+static const char *midend_current_key_label(MidendImpl *me, int button) {
     assert(IS_CURSOR_SELECT(button));
     if (!me->ui || me->statepos <= 0)
         return "";
@@ -1601,7 +1533,7 @@ const char *midend_current_key_label(midend *me, int button) {
         *me->ui, *me->states[me->statepos - 1].state, button);
 }
 
-void midend_redraw(midend *me) {
+static void midend_redraw(MidendImpl *me) {
     assert(me->dr != nullptr);
 
     if (me->statepos > 0 && me->drawstate) {
@@ -1630,13 +1562,13 @@ void midend_redraw(midend *me) {
     }
 }
 
-void midend_freeze_timer(midend *me, float tprop) {
+static void midend_freeze_timer(MidendImpl *me, float tprop) {
     me->anim_pos = me->anim_time * tprop;
     midend_redraw(me);
     deactivate_timer(me->fe);
 }
 
-void midend_timer(midend *me, float tplus) {
+static void midend_timer(MidendImpl *me, float tplus) {
     bool need_redraw = (me->anim_time > 0.0f || me->flash_time > 0.0f);
 
     me->anim_pos += tplus;
@@ -1656,21 +1588,21 @@ void midend_timer(midend *me, float tplus) {
         float oldelapsed = me->elapsed;
         me->elapsed += tplus;
         if (static_cast<int>(oldelapsed) != static_cast<int>(me->elapsed)) {
-            status_bar(me->dr.get(),
-                       me->laststatus ? me->laststatus->c_str() : "");
+            me->dr->status_bar(
+                me->laststatus ? me->laststatus->c_str() : "");
         }
     }
 
     midend_set_timer(me);
 }
 
-float *midend_colours(midend *me, int *ncolours) {
+static float *midend_colours(MidendImpl *me, int *ncolours) {
     auto cols = me->ourgame->colours(me->fe);
     int n = static_cast<int>(cols.size());
     assert(n >= 1);
     *ncolours = n;
 
-    float *ret = snewn(n * 3, float);
+    float *ret = new float[n * 3];
 
     /*
      * Allow environment-based overrides for the standard
@@ -1699,42 +1631,43 @@ float *midend_colours(midend *me, int *ncolours) {
     return ret;
 }
 
-preset_menu *preset_menu_new(void) {
-    preset_menu *menu = snew(preset_menu);
-    menu->n_entries = 0;
-    menu->entries_size = 0;
-    menu->entries = nullptr;
-    return menu;
+namespace puzzles {
+
+PresetMenu *PresetMenu::add_submenu(std::string title) {
+    PresetMenuEntry entry;
+    entry.title = std::move(title);
+    entry.submenu = std::make_unique<PresetMenu>();
+    PresetMenu *raw = entry.submenu.get();
+    entries.push_back(std::move(entry));
+    return raw;
 }
 
-preset_menu *preset_menu_add_submenu(preset_menu *parent, char *title) {
-    preset_menu_entry *entry = preset_menu_add(parent, title);
-    entry->submenu = preset_menu_new();
-    return entry->submenu;
+void PresetMenu::add_preset(std::string title, std::unique_ptr<GameParams> params) {
+    PresetMenuEntry entry;
+    entry.title = std::move(title);
+    entry.params = std::move(params);
+    entries.push_back(std::move(entry));
 }
 
-void preset_menu_add_preset(preset_menu *parent, char *title, game_params *params) {
-    preset_menu_entry *entry = preset_menu_add(parent, title);
-    entry->params = params;
-}
-
-game_params *preset_menu_lookup_by_id(preset_menu *menu, int id) {
-    for (int i = 0; i < menu->n_entries; ++i) {
-        if (id == menu->entries[i].id)
-            return menu->entries[i].params;
-        if (menu->entries[i].submenu) {
-            if (game_params *retd = preset_menu_lookup_by_id(menu->entries[i].submenu, id))
+GameParams *PresetMenu::lookup_by_id(int id) {
+    for (auto &entry : entries) {
+        if (id == entry.id)
+            return entry.params.get();
+        if (entry.submenu) {
+            if (GameParams *retd = entry.submenu->lookup_by_id(id))
                 return retd;
         }
     }
     return nullptr;
 }
 
-preset_menu *midend_get_presets(midend *me, int *id_limit) {
+} // namespace puzzles
+
+static puzzles::PresetMenu *midend_get_presets(MidendImpl *me, int *id_limit) {
     if (me->presets) {
         if (id_limit)
             *id_limit = static_cast<int>(me->encoded_presets.size());
-        return me->presets;
+        return me->presets.get();
     }
 
     if (me->ourgame->has_preset_menu()) {
@@ -1742,12 +1675,9 @@ preset_menu *midend_get_presets(midend *me, int *id_limit) {
         me->presets = me->ourgame->preset_menu();
     } else {
         /* Simple one-level menu */
-        me->presets = preset_menu_new();
+        me->presets = std::make_unique<puzzles::PresetMenu>();
         for (auto &p : me->ourgame->presets()) {
-            preset_menu_add_preset(
-                me->presets,
-                puzzles::detail::dup_std_string(p.title),
-                p.params.release());
+            me->presets->add_preset(std::move(p.title), std::move(p.params));
         }
     }
 
@@ -1758,7 +1688,7 @@ preset_menu *midend_get_presets(midend *me, int *id_limit) {
     std::string env_name = make_env_name(me->ourgame->name(), "_PRESETS");
     if (const char *e = std::getenv(env_name.c_str())) {
         std::string copy(e);
-        preset_menu_add_from_user_env(me, me->presets, copy.data(), true);
+        preset_menu_add_from_user_env(me, me->presets.get(), copy.data(), true);
     }
 
     /*
@@ -1767,16 +1697,16 @@ preset_menu *midend_get_presets(midend *me, int *id_limit) {
      * me->encoded_presets.
      */
     int next_id = 0;
-    preset_menu_alloc_ids(next_id, me->presets);
+    preset_menu_alloc_ids(next_id, me->presets.get());
     me->encoded_presets.assign(static_cast<std::size_t>(next_id), std::nullopt);
-    preset_menu_encode_params(me, me->presets);
+    preset_menu_encode_params(me, me->presets.get());
 
     if (id_limit)
         *id_limit = next_id;
-    return me->presets;
+    return me->presets.get();
 }
 
-int midend_which_preset(midend *me) {
+static int midend_which_preset(MidendImpl *me) {
     std::string encoding = encode_params(me, *me->params, true);
     for (std::size_t i = 0; i < me->encoded_presets.size(); ++i) {
         if (me->encoded_presets[i].has_value() && *me->encoded_presets[i] == encoding)
@@ -1785,16 +1715,16 @@ int midend_which_preset(midend *me) {
     return -1;
 }
 
-bool midend_wants_statusbar(midend *me) {
+static bool midend_wants_statusbar(MidendImpl *me) {
     return me->ourgame->wants_statusbar();
 }
 
-void midend_request_id_changes(midend *me, void (*notify)(void *), void *ctx) {
+static void midend_request_id_changes(MidendImpl *me, void (*notify)(void *), void *ctx) {
     me->game_id_change_notify_function = notify;
     me->game_id_change_notify_ctx = ctx;
 }
 
-bool midend_get_cursor_location(midend *me,
+static bool midend_get_cursor_location(MidendImpl *me,
                                 int *x_out, int *y_out,
                                 int *w_out, int *h_out) {
     int x = -1, y = -1, w = 1, h = 1;
@@ -1818,7 +1748,7 @@ bool midend_get_cursor_location(midend *me,
     return true;
 }
 
-void midend_supersede_game_desc(midend *me, const char *desc,
+static void midend_supersede_game_desc(MidendImpl *me, const char *desc,
                                 const char *privdesc) {
     assert_printable_ascii(desc);
     if (privdesc)
@@ -1832,7 +1762,7 @@ void midend_supersede_game_desc(midend *me, const char *desc,
         me->game_id_change_notify_function(me->game_id_change_notify_ctx);
 }
 
-config_item *midend_get_config(midend *me, int which, char **wintitle) {
+static config_item *midend_get_config(MidendImpl *me, int which, char **wintitle) {
     assert(wintitle != nullptr);
     std::string gname = me->ourgame->name();
 
@@ -1847,7 +1777,7 @@ config_item *midend_get_config(midend *me, int which, char **wintitle) {
         *wintitle = puzzles::detail::dup_std_string(
             gname + (which == CFG_SEED ? " random selection" : " game selection"));
 
-        config_item *ret = snewn(2, config_item);
+        config_item *ret = new config_item[2]{};
         ret[0].type = C_STRING;
         ret[0].kw = nullptr;
         ret[0].name = (which == CFG_SEED) ? "Game random seed" : "Game ID";
@@ -1879,11 +1809,11 @@ config_item *midend_get_config(midend *me, int which, char **wintitle) {
     return nullptr;
 }
 
-const char *midend_game_id(midend *me, const char *id) {
+static const char *midend_game_id(MidendImpl *me, const char *id) {
     return midend_game_id_int(me, id, DefMode::Params);
 }
 
-char *midend_get_game_id(midend *me) {
+static char *midend_get_game_id(MidendImpl *me) {
     assert(me->desc.has_value());
     std::string id = encode_params(me, *me->curparams, false);
     id.push_back(':');
@@ -1891,7 +1821,7 @@ char *midend_get_game_id(midend *me) {
     return puzzles::detail::dup_std_string(id);
 }
 
-char *midend_get_random_seed(midend *me) {
+static char *midend_get_random_seed(MidendImpl *me) {
     if (!me->seedstr)
         return nullptr;
     std::string s = encode_params(me, *me->curparams, true);
@@ -1900,7 +1830,7 @@ char *midend_get_random_seed(midend *me) {
     return puzzles::detail::dup_std_string(s);
 }
 
-const char *midend_set_config(midend *me, int which, config_item *cfg) {
+static const char *midend_set_config(MidendImpl *me, int which, config_item *cfg) {
     switch (which) {
       case CFG_SETTINGS: {
         auto params = me->ourgame->custom_params(puzzles::detail::from_c_config(cfg));
@@ -1926,13 +1856,13 @@ const char *midend_set_config(midend *me, int which, config_item *cfg) {
     return nullptr;
 }
 
-bool midend_can_format_as_text_now(midend *me) {
+static bool midend_can_format_as_text_now(MidendImpl *me) {
     if (me->ourgame->can_format_as_text_ever())
         return me->ourgame->can_format_as_text_now(*me->params);
     return false;
 }
 
-char *midend_text_format(midend *me) {
+static char *midend_text_format(MidendImpl *me) {
     if (me->ourgame->can_format_as_text_ever() && me->statepos > 0 &&
         me->ourgame->can_format_as_text_now(*me->params)) {
         return puzzles::detail::dup_std_string(
@@ -1941,7 +1871,7 @@ char *midend_text_format(midend *me) {
     return nullptr;
 }
 
-const char *midend_solve(midend *me) {
+static const char *midend_solve(MidendImpl *me) {
     if (!me->ourgame->can_solve())
         return "This game does not support the Solve operation";
 
@@ -1991,13 +1921,13 @@ const char *midend_solve(midend *me) {
     return nullptr;
 }
 
-int midend_status(midend *me) {
+static int midend_status(MidendImpl *me) {
     if (me->statepos == 0)
         return +1;
     return me->ourgame->status(*me->states[me->statepos - 1].state);
 }
 
-char *midend_rewrite_statusbar(midend *me, const char *text) {
+static char *midend_rewrite_statusbar(MidendImpl *me, const char *text) {
     /*
      * An important special case is that we are occasionally called
      * with our own laststatus, to update the timer.
@@ -2016,7 +1946,7 @@ char *midend_rewrite_statusbar(midend *me, const char *text) {
     return puzzles::detail::dup_std_string(*me->laststatus);
 }
 
-void midend_serialise(midend *me,
+static void midend_serialise(MidendImpl *me,
                       void (*write)(void *ctx, const void *buf, int len),
                       void *wctx) {
     auto wr = [&](const char *header, std::string_view str) {
@@ -2047,7 +1977,7 @@ void midend_serialise(midend *me,
                 reinterpret_cast<const unsigned char *>(me->seedstr->data()),
                 static_cast<int>(me->seedstr->size()));
             wr("HEXSEED", hexseed);
-            sfree(hexseed);
+            delete[] hexseed;
         } else {
             wr("SEED", *me->seedstr);
         }
@@ -2065,7 +1995,7 @@ void midend_serialise(midend *me,
         obfuscate_bitmap(s1.data(), len * 8, false);
         char *s2 = bin2hex(s1.data(), len);
         wr("AUXINFO", s2);
-        sfree(s2);
+        delete[] s2;
     }
 
     if (me->ui && me->ourgame->has_encode_ui()) {
@@ -2104,8 +2034,8 @@ void midend_serialise(midend *me,
     }
 }
 
-const char *midend_deserialise(
-    midend *me, bool (*read)(void *ctx, void *buf, int len), void *rctx) {
+static const char *midend_deserialise(
+    MidendImpl *me, bool (*read)(void *ctx, void *buf, int len), void *rctx) {
     return midend_deserialise_internal(me, read, rctx, nullptr, nullptr);
 }
 
@@ -2173,7 +2103,7 @@ const char *identify_game(char **name,
     }
 }
 
-const char *midend_print_puzzle(midend *me, document *doc, bool with_soln) {
+static const char *midend_print_puzzle(MidendImpl *me, document *doc, bool with_soln) {
     if (me->statepos < 1)
         return "No game set up to print"; /* _shouldn't_ happen! */
 
@@ -2202,13 +2132,104 @@ const char *midend_print_puzzle(midend *me, document *doc, bool with_soln) {
      */
     auto ui = me->ourgame->new_ui(*me->states[0].state);
     midend_apply_prefs(me, ui.get());
-    document_add_puzzle(doc, me->ourgame,
-                        me->curparams->clone().release(),
-                        ui.release(),
+    doc->add_puzzle(me->ourgame,
+                    me->curparams->clone().release(),
+                    ui.release(),
                         me->states[0].state->clone().release(),
                         soln.release());
 
     return nullptr;
 }
 
-} // extern "C"
+
+
+namespace puzzles {
+
+Midend::Midend(frontend *fe, const game *ourgame, DrawingBackend *drbackend)
+    : impl_(std::make_unique<Impl>()) {
+    impl_->owner = this;
+    void *randseed = nullptr;
+    int randseedsize = 0;
+
+    ::get_random_seed(&randseed, &randseedsize);
+
+    impl_->fe = fe;
+    impl_->ourgame = ourgame;
+    impl_->random = std::make_unique<RandomState>(
+        static_cast<const char *>(randseed), randseedsize);
+    delete[] static_cast<unsigned char *>(randseed);
+
+    impl_->params = ourgame->default_params();
+
+    std::string env_name = make_env_name(impl_->ourgame->name(), "_DEFAULT");
+    if (const char *e = std::getenv(env_name.c_str()))
+        impl_->ourgame->decode_params(*impl_->params, e);
+
+    if (drbackend)
+        impl_->dr = std::make_unique<DrawingState>(drbackend, this);
+
+    midend_reset_tilesize(impl_.get());
+}
+
+Midend::~Midend() = default;
+
+const game *Midend::which_game() const { return midend_which_game(impl_.get()); }
+void Midend::set_params(game_params *params) { midend_set_params(impl_.get(), params); }
+game_params *Midend::get_params() const { return midend_get_params(impl_.get()); }
+void Midend::size(int *x, int *y, bool user_size, double device_pixel_ratio) {
+    midend_size(impl_.get(), x, y, user_size, device_pixel_ratio);
+}
+void Midend::reset_tilesize() { midend_reset_tilesize(impl_.get()); }
+void Midend::new_game() { midend_new_game(impl_.get()); }
+void Midend::restart_game() { midend_restart_game(impl_.get()); }
+void Midend::stop_anim() { midend_stop_anim(impl_.get()); }
+int Midend::process_key(int x, int y, int button) { return midend_process_key(impl_.get(), x, y, button); }
+key_label *Midend::request_keys(int *nkeys) { return midend_request_keys(impl_.get(), nkeys); }
+const char *Midend::current_key_label(int button) { return midend_current_key_label(impl_.get(), button); }
+void Midend::force_redraw() { midend_force_redraw(impl_.get()); }
+void Midend::redraw() { midend_redraw(impl_.get()); }
+float *Midend::colours(int *ncolours) { return midend_colours(impl_.get(), ncolours); }
+void Midend::freeze_timer(float tprop) { midend_freeze_timer(impl_.get(), tprop); }
+void Midend::timer(float tplus) { midend_timer(impl_.get(), tplus); }
+PresetMenu *Midend::get_presets(int *id_limit) { return midend_get_presets(impl_.get(), id_limit); }
+int Midend::which_preset() { return midend_which_preset(impl_.get()); }
+bool Midend::wants_statusbar() const { return midend_wants_statusbar(impl_.get()); }
+config_item *Midend::get_config(int which, char **wintitle) { return midend_get_config(impl_.get(), which, wintitle); }
+const char *Midend::set_config(int which, config_item *cfg) { return midend_set_config(impl_.get(), which, cfg); }
+const char *Midend::game_id(const char *id) { return midend_game_id(impl_.get(), id); }
+char *Midend::get_game_id() { return midend_get_game_id(impl_.get()); }
+char *Midend::get_random_seed() { return midend_get_random_seed(impl_.get()); }
+bool Midend::can_format_as_text_now() const { return midend_can_format_as_text_now(impl_.get()); }
+char *Midend::text_format() { return midend_text_format(impl_.get()); }
+const char *Midend::solve() { return midend_solve(impl_.get()); }
+int Midend::status() const { return midend_status(impl_.get()); }
+bool Midend::can_undo() const { return midend_can_undo(impl_.get()); }
+bool Midend::can_redo() const { return midend_can_redo(impl_.get()); }
+void Midend::supersede_game_desc(const char *desc, const char *privdesc) {
+    midend_supersede_game_desc(impl_.get(), desc, privdesc);
+}
+char *Midend::rewrite_statusbar(const char *text) { return midend_rewrite_statusbar(impl_.get(), text); }
+void Midend::serialise(void (*write)(void *ctx, const void *buf, int len), void *wctx) {
+    midend_serialise(impl_.get(), write, wctx);
+}
+const char *Midend::deserialise(bool (*read)(void *ctx, void *buf, int len), void *rctx) {
+    return midend_deserialise(impl_.get(), read, rctx);
+}
+const char *Midend::load_prefs(bool (*read)(void *ctx, void *buf, int len), void *rctx) {
+    return midend_load_prefs(impl_.get(), read, rctx);
+}
+void Midend::save_prefs(void (*write)(void *ctx, const void *buf, int len), void *wctx) {
+    midend_save_prefs(impl_.get(), write, wctx);
+}
+void Midend::request_id_changes(void (*notify)(void *), void *ctx) {
+    midend_request_id_changes(impl_.get(), notify, ctx);
+}
+bool Midend::get_cursor_location(int *x, int *y, int *w, int *h) {
+    return midend_get_cursor_location(impl_.get(), x, y, w, h);
+}
+const char *Midend::print_puzzle(document *doc, bool with_soln) {
+    return midend_print_puzzle(impl_.get(), doc, with_soln);
+}
+int Midend::tilesize() const { return midend_tilesize(impl_.get()); }
+
+} // namespace puzzles

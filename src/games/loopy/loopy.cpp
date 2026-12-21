@@ -9,7 +9,7 @@
 
 #include "puzzles/dsf.hpp"
 #include "puzzles/game.hpp"
-#include "grid.h"
+#include "puzzles/grid.hpp"
 #include "loopgen.h"
 
 #include <algorithm>
@@ -224,6 +224,16 @@ struct State : Cloneable<State, GameState> {
     bool solved = false;
     bool cheated = false;
     int grid_type = 0;
+
+    std::string state_to_text() const;
+    std::string encode_solve_move() const;
+    int dot_order(int dot, char line_type) const;
+    int face_order(int face, char line_type) const;
+    void find_unknowns(grid_edge *const *edge_list, int expected_count, int *e) const;
+    void add_full_clues(Random rs);
+    bool game_has_unique_soln(int diff) const;
+    State remove_clues(Random rs, int diff) const;
+    bool check_completion();
 };
 
 struct UI : GameUI {
@@ -241,6 +251,12 @@ struct DrawState : GameDrawState {
     std::vector<char> lines;
     std::vector<bool> clue_error;
     std::vector<bool> clue_satisfied;
+
+    void grid_to_screen(const grid *g, int grid_x, int grid_y, int &x, int &y) const noexcept;
+    void face_text_pos(const grid *g, grid_face *f, int &xret, int &yret);
+    void face_text_bbox(const grid *g, grid_face *f, int &x, int &y, int &w, int &h);
+    void edge_bbox(const grid *g, const grid_edge *e, int &x, int &y, int &w, int &h) const noexcept;
+    void dot_bbox(const grid *g, const grid_dot *d, int &x, int &y, int &w, int &h) const noexcept;
 };
 
 enum SolverStatus {
@@ -286,14 +302,27 @@ struct SolverState {
         if (diff >= DIFF_HARD)
             linedsf.emplace(num_edges, DisjointSet::Mode::TrackFlip);
     }
+
+    bool solver_set_line(int i, LineState line_new);
+    bool merge_dots(int edge_index);
+    bool merge_lines(int i, int j, bool inverse);
+    bool dot_setall(int dot, char old_type, LineState new_type);
+    bool face_setall(int face, char old_type, LineState new_type);
+    bool dline_set_opp_atleastone(const grid_dot *d, int edge);
+    bool face_setall_identical(int face_index, LineState line_new);
+    int parity_deductions(grid_edge *const *edge_list, int total_parity, int unknown_count);
+    int trivial_deductions();
+    int dline_deductions();
+    int linedsf_deductions();
+    int loop_deductions();
+    SolverState solve_game_rec() const;
 };
 
 namespace {
 
-std::shared_ptr<grid> make_loopy_grid(const Params &params, const char *grid_desc) {
-    grid *g = grid_new(kGridTypes[static_cast<std::size_t>(params.type)],
-                       params.w, params.h, grid_desc);
-    return std::shared_ptr<grid>(g, [](grid *p) { if (p) grid_free(p); });
+std::shared_ptr<Grid> make_loopy_grid(const Params &params, const char *grid_desc) {
+    return Grid::create(kGridTypes[static_cast<std::size_t>(params.type)],
+                        params.w, params.h, grid_desc);
 }
 
 std::optional<std::string> extract_grid_desc(std::string_view &desc) {
@@ -305,13 +334,15 @@ std::optional<std::string> extract_grid_desc(std::string_view &desc) {
     return gd;
 }
 
-std::string state_to_text(const State &state) {
-    int num_faces = state.game_grid->num_faces;
+} // namespace
+
+std::string State::state_to_text() const {
+    int num_faces = game_grid->num_faces;
     std::string out;
     int empty_count = 0;
 
     for (int i = 0; i < num_faces; ++i) {
-        if (state.clues[i] < 0) {
+        if (clues[i] < 0) {
             if (empty_count > 25) {
                 out.push_back(static_cast<char>(empty_count + 'a' - 1));
                 empty_count = 0;
@@ -322,7 +353,7 @@ std::string state_to_text(const State &state) {
                 out.push_back(static_cast<char>(empty_count + 'a' - 1));
                 empty_count = 0;
             }
-            out.push_back(clue_to_char(state.clues[i]));
+            out.push_back(clue_to_char(clues[i]));
         }
     }
 
@@ -331,17 +362,19 @@ std::string state_to_text(const State &state) {
     return out;
 }
 
-std::string encode_solve_move(const State &state) {
-    int num_edges = state.game_grid->num_edges;
+std::string State::encode_solve_move() const {
+    int num_edges = game_grid->num_edges;
     std::string ret = "S";
     for (int i = 0; i < num_edges; ++i) {
-        if (state.lines[i] == LINE_YES)
+        if (lines[i] == LINE_YES)
             ret += std::to_string(i) + "y";
-        else if (state.lines[i] == LINE_NO)
+        else if (lines[i] == LINE_NO)
             ret += std::to_string(i) + "n";
     }
     return ret;
 }
+
+namespace {
 
 void legacy_prefs_override(UI &ui_out) {
     static bool initialised = false;
@@ -352,11 +385,11 @@ void legacy_prefs_override(UI &ui_out) {
         initialised = true;
         draw_faint_lines = getenv_bool("LOOPY_FAINT_LINES", -1);
         if (const char *env = std::getenv("LOOPY_AUTOFOLLOW")) {
-            if (std::strcmp(env, "off") == 0)
+            if (std::string_view(env) == "off")
                 autofollow = UI::AF_OFF;
-            else if (std::strcmp(env, "fixed") == 0)
+            else if (std::string_view(env) == "fixed")
                 autofollow = UI::AF_FIXED;
-            else if (std::strcmp(env, "adaptive") == 0)
+            else if (std::string_view(env) == "adaptive")
                 autofollow = UI::AF_ADAPTIVE;
         }
     }
@@ -367,84 +400,86 @@ void legacy_prefs_override(UI &ui_out) {
         ui_out.autofollow = autofollow;
 }
 
-int dot_order(const State &state, int dot, char line_type) {
+} // namespace
+
+int State::dot_order(int dot, char line_type) const {
     int n = 0;
-    const grid_dot *d = state.game_grid->dots[dot];
+    const grid_dot *d = game_grid->dots[dot];
     for (int i = 0; i < d->order; ++i) {
-        if (state.lines[d->edges[i]->index] == line_type)
+        if (lines[d->edges[i]->index] == line_type)
             ++n;
     }
     return n;
 }
 
-int face_order(const State &state, int face, char line_type) {
+int State::face_order(int face, char line_type) const {
     int n = 0;
-    const grid_face *f = state.game_grid->faces[face];
+    const grid_face *f = game_grid->faces[face];
     for (int i = 0; i < f->order; ++i) {
-        if (state.lines[f->edges[i]->index] == line_type)
+        if (lines[f->edges[i]->index] == line_type)
             ++n;
     }
     return n;
 }
 
-bool solver_set_line(SolverState &sstate, int i, LineState line_new) {
+bool SolverState::solver_set_line(int i, LineState line_new) {
     assert(line_new != LINE_UNKNOWN);
-    if (sstate.state.lines[i] == line_new)
+    if (state.lines[i] == line_new)
         return false;
-    sstate.state.lines[i] = line_new;
+    state.lines[i] = line_new;
 
-    const grid_edge *e = sstate.state.game_grid->edges[i];
+    const grid_edge *e = state.game_grid->edges[i];
     if (line_new == LINE_YES) {
-        sstate.dot_yes_count[e->dot1->index]++;
-        sstate.dot_yes_count[e->dot2->index]++;
-        if (e->face1) sstate.face_yes_count[e->face1->index]++;
-        if (e->face2) sstate.face_yes_count[e->face2->index]++;
+        dot_yes_count[e->dot1->index]++;
+        dot_yes_count[e->dot2->index]++;
+        if (e->face1) face_yes_count[e->face1->index]++;
+        if (e->face2) face_yes_count[e->face2->index]++;
     } else {
-        sstate.dot_no_count[e->dot1->index]++;
-        sstate.dot_no_count[e->dot2->index]++;
-        if (e->face1) sstate.face_no_count[e->face1->index]++;
-        if (e->face2) sstate.face_no_count[e->face2->index]++;
+        dot_no_count[e->dot1->index]++;
+        dot_no_count[e->dot2->index]++;
+        if (e->face1) face_no_count[e->face1->index]++;
+        if (e->face2) face_no_count[e->face2->index]++;
     }
     return true;
 }
 
-bool merge_dots(SolverState &sstate, int edge_index) {
-    const grid_edge *e = sstate.state.game_grid->edges[edge_index];
-    int i = sstate.dotdsf.canonify(e->dot1->index);
-    int j = sstate.dotdsf.canonify(e->dot2->index);
+bool SolverState::merge_dots(int edge_index) {
+    const grid_edge *e = state.game_grid->edges[edge_index];
+    int i = dotdsf.canonify(e->dot1->index);
+    int j = dotdsf.canonify(e->dot2->index);
     if (i == j)
         return true;
 
-    int len = sstate.looplen[i] + sstate.looplen[j];
-    sstate.dotdsf.merge(i, j);
-    i = sstate.dotdsf.canonify(i);
-    sstate.looplen[i] = len;
+    int len = looplen[i] + looplen[j];
+    dotdsf.merge(i, j);
+    i = dotdsf.canonify(i);
+    looplen[i] = len;
     return false;
 }
 
-bool merge_lines(SolverState &sstate, int i, int j, bool inverse) {
-    assert(i < sstate.state.game_grid->num_edges);
-    assert(j < sstate.state.game_grid->num_edges);
+bool SolverState::merge_lines(int i, int j, bool inverse) {
+    assert(i < state.game_grid->num_edges);
+    assert(j < state.game_grid->num_edges);
 
     bool inv_tmp = false;
-    i = sstate.linedsf->canonify_flip(i, inv_tmp);
+    i = linedsf->canonify_flip(i, inv_tmp);
     inverse ^= inv_tmp;
-    j = sstate.linedsf->canonify_flip(j, inv_tmp);
+    j = linedsf->canonify_flip(j, inv_tmp);
     inverse ^= inv_tmp;
 
-    sstate.linedsf->merge_flip(i, j, inverse);
+    linedsf->merge_flip(i, j, inverse);
     return (i != j);
 }
 
-bool dot_setall(SolverState &sstate, int dot, char old_type, LineState new_type) {
+bool SolverState::dot_setall(int dot, char old_type, LineState new_type) {
     if (old_type == new_type)
         return false;
     bool retval = false;
-    const grid_dot *d = sstate.state.game_grid->dots[dot];
+    const grid_dot *d = state.game_grid->dots[dot];
     for (int i = 0; i < d->order; ++i) {
         int line_index = d->edges[i]->index;
-        if (sstate.state.lines[line_index] == old_type) {
-            bool r = solver_set_line(sstate, line_index, new_type);
+        if (state.lines[line_index] == old_type) {
+            bool r = solver_set_line(line_index, new_type);
             assert(r);
             (void)r;
             retval = true;
@@ -453,15 +488,15 @@ bool dot_setall(SolverState &sstate, int dot, char old_type, LineState new_type)
     return retval;
 }
 
-bool face_setall(SolverState &sstate, int face, char old_type, LineState new_type) {
+bool SolverState::face_setall(int face, char old_type, LineState new_type) {
     if (old_type == new_type)
         return false;
     bool retval = false;
-    const grid_face *f = sstate.state.game_grid->faces[face];
+    const grid_face *f = state.game_grid->faces[face];
     for (int i = 0; i < f->order; ++i) {
         int line_index = f->edges[i]->index;
-        if (sstate.state.lines[line_index] == old_type) {
-            bool r = solver_set_line(sstate, line_index, new_type);
+        if (state.lines[line_index] == old_type) {
+            bool r = solver_set_line(line_index, new_type);
             assert(r);
             (void)r;
             retval = true;
@@ -469,6 +504,8 @@ bool face_setall(SolverState &sstate, int face, char old_type, LineState new_typ
     }
     return retval;
 }
+
+namespace {
 
 /* ----------------------------------------------------------------------
  * DLine helpers and solver deductions
@@ -505,149 +542,150 @@ bool set_atmostone(std::vector<char> &dlines, int index) noexcept {
     return true;
 }
 
-bool dline_set_opp_atleastone(SolverState &sstate, const grid_dot *d, int edge) {
+} // namespace
+
+bool SolverState::dline_set_opp_atleastone(const grid_dot *d, int edge) {
     int N = d->order;
     for (int opp = 0; opp < N; ++opp) {
         if (opp == edge || opp == edge + 1 || opp == edge - 1) continue;
         if (opp == 0 && edge == N - 1) continue;
         if (opp == N - 1 && edge == 0) continue;
         int opp2 = (opp + 1 == N) ? 0 : opp + 1;
-        if (sstate.state.lines[d->edges[opp]->index] != LINE_UNKNOWN) continue;
-        if (sstate.state.lines[d->edges[opp2]->index] != LINE_UNKNOWN) continue;
-        return set_atleastone(sstate.dlines, dline_index_from_dot(d, opp));
+        if (state.lines[d->edges[opp]->index] != LINE_UNKNOWN) continue;
+        if (state.lines[d->edges[opp2]->index] != LINE_UNKNOWN) continue;
+        return set_atleastone(dlines, dline_index_from_dot(d, opp));
     }
     return false;
 }
 
-bool face_setall_identical(SolverState &sstate, int face_index, LineState line_new) {
+bool SolverState::face_setall_identical(int face_index, LineState line_new) {
     bool retval = false;
-    const grid_face *f = sstate.state.game_grid->faces[face_index];
+    const grid_face *f = state.game_grid->faces[face_index];
     int N = f->order;
     for (int i = 0; i < N; ++i) {
         int line1_index = f->edges[i]->index;
-        if (sstate.state.lines[line1_index] != LINE_UNKNOWN) continue;
+        if (state.lines[line1_index] != LINE_UNKNOWN) continue;
         for (int j = i + 1; j < N; ++j) {
             int line2_index = f->edges[j]->index;
-            if (sstate.state.lines[line2_index] != LINE_UNKNOWN) continue;
+            if (state.lines[line2_index] != LINE_UNKNOWN) continue;
             bool inv1 = false, inv2 = false;
-            int can1 = sstate.linedsf->canonify_flip(line1_index, inv1);
-            int can2 = sstate.linedsf->canonify_flip(line2_index, inv2);
+            int can1 = linedsf->canonify_flip(line1_index, inv1);
+            int can2 = linedsf->canonify_flip(line2_index, inv2);
             if (can1 == can2 && inv1 == inv2) {
-                solver_set_line(sstate, line1_index, line_new);
-                solver_set_line(sstate, line2_index, line_new);
+                solver_set_line(line1_index, line_new);
+                solver_set_line(line2_index, line_new);
             }
         }
     }
     return retval;
 }
 
-void find_unknowns(const State &state, grid_edge *const *edge_list,
-                   int expected_count, int *e) {
+void State::find_unknowns(grid_edge *const *edge_list,
+                          int expected_count, int *e) const {
     int c = 0;
     while (c < expected_count) {
         int line_index = (*edge_list)->index;
-        if (state.lines[line_index] == LINE_UNKNOWN)
+        if (lines[line_index] == LINE_UNKNOWN)
             e[c++] = line_index;
         ++edge_list;
     }
 }
 
-int parity_deductions(SolverState &sstate, grid_edge *const *edge_list,
-                      int total_parity, int unknown_count) {
-    int diff = DIFF_MAX;
-    DisjointSet &linedsf = *sstate.linedsf;
+int SolverState::parity_deductions(grid_edge *const *edge_list,
+                                   int total_parity, int unknown_count) {
+    int min_diff = DIFF_MAX;
+    DisjointSet &ldsf = *linedsf;
 
     if (unknown_count == 2) {
         int e[2];
-        find_unknowns(sstate.state, edge_list, 2, e);
-        if (merge_lines(sstate, e[0], e[1], total_parity != 0))
-            diff = std::min(diff, static_cast<int>(DIFF_HARD));
+        state.find_unknowns(edge_list, 2, e);
+        if (merge_lines(e[0], e[1], total_parity != 0))
+            min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
     } else if (unknown_count == 3) {
         int e[3], can[3];
         bool inv[3];
-        find_unknowns(sstate.state, edge_list, 3, e);
+        state.find_unknowns(edge_list, 3, e);
         for (int k = 0; k < 3; ++k)
-            can[k] = linedsf.canonify_flip(e[k], inv[k]);
+            can[k] = ldsf.canonify_flip(e[k], inv[k]);
         if (can[0] == can[1]) {
-            if (solver_set_line(sstate, e[2], (total_parity ^ inv[0] ^ inv[1]) ? LINE_YES : LINE_NO))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (solver_set_line(e[2], (total_parity ^ inv[0] ^ inv[1]) ? LINE_YES : LINE_NO))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         }
         if (can[0] == can[2]) {
-            if (solver_set_line(sstate, e[1], (total_parity ^ inv[0] ^ inv[2]) ? LINE_YES : LINE_NO))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (solver_set_line(e[1], (total_parity ^ inv[0] ^ inv[2]) ? LINE_YES : LINE_NO))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         }
         if (can[1] == can[2]) {
-            if (solver_set_line(sstate, e[0], (total_parity ^ inv[1] ^ inv[2]) ? LINE_YES : LINE_NO))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (solver_set_line(e[0], (total_parity ^ inv[1] ^ inv[2]) ? LINE_YES : LINE_NO))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         }
     } else if (unknown_count == 4) {
         int e[4], can[4];
         bool inv[4];
-        find_unknowns(sstate.state, edge_list, 4, e);
+        state.find_unknowns(edge_list, 4, e);
         for (int k = 0; k < 4; ++k)
-            can[k] = linedsf.canonify_flip(e[k], inv[k]);
+            can[k] = ldsf.canonify_flip(e[k], inv[k]);
         if (can[0] == can[1]) {
-            if (merge_lines(sstate, e[2], e[3], (total_parity ^ inv[0] ^ inv[1]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[2], e[3], (total_parity ^ inv[0] ^ inv[1]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         } else if (can[0] == can[2]) {
-            if (merge_lines(sstate, e[1], e[3], (total_parity ^ inv[0] ^ inv[2]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[1], e[3], (total_parity ^ inv[0] ^ inv[2]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         } else if (can[0] == can[3]) {
-            if (merge_lines(sstate, e[1], e[2], (total_parity ^ inv[0] ^ inv[3]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[1], e[2], (total_parity ^ inv[0] ^ inv[3]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         } else if (can[1] == can[2]) {
-            if (merge_lines(sstate, e[0], e[3], (total_parity ^ inv[1] ^ inv[2]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[0], e[3], (total_parity ^ inv[1] ^ inv[2]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         } else if (can[1] == can[3]) {
-            if (merge_lines(sstate, e[0], e[2], (total_parity ^ inv[1] ^ inv[3]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[0], e[2], (total_parity ^ inv[1] ^ inv[3]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         } else if (can[2] == can[3]) {
-            if (merge_lines(sstate, e[0], e[1], (total_parity ^ inv[2] ^ inv[3]) != 0))
-                diff = std::min(diff, static_cast<int>(DIFF_HARD));
+            if (merge_lines(e[0], e[1], (total_parity ^ inv[2] ^ inv[3]) != 0))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
         }
     }
-    return diff;
+    return min_diff;
 }
 
-int trivial_deductions(SolverState &sstate) {
-    State &state = sstate.state;
+int SolverState::trivial_deductions() {
     const grid *g = state.game_grid.get();
-    int diff = DIFF_MAX;
+    int min_diff = DIFF_MAX;
 
     for (int i = 0; i < g->num_faces; ++i) {
         const grid_face *f = g->faces[i];
-        if (sstate.face_solved[i])
+        if (face_solved[i])
             continue;
 
-        int current_yes = sstate.face_yes_count[i];
-        int current_no = sstate.face_no_count[i];
+        int current_yes = face_yes_count[i];
+        int current_no = face_no_count[i];
 
         if (current_yes + current_no == f->order) {
-            sstate.face_solved[i] = true;
+            face_solved[i] = true;
             continue;
         }
         if (state.clues[i] < 0)
             continue;
 
         if (state.clues[i] < current_yes) {
-            sstate.solver_status = SOLVER_MISTAKE;
+            solver_status = SOLVER_MISTAKE;
             return DIFF_EASY;
         }
         if (state.clues[i] == current_yes) {
-            if (face_setall(sstate, i, LINE_UNKNOWN, LINE_NO))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
-            sstate.face_solved[i] = true;
+            if (face_setall(i, LINE_UNKNOWN, LINE_NO))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
+            face_solved[i] = true;
             continue;
         }
 
         if (f->order - state.clues[i] < current_no) {
-            sstate.solver_status = SOLVER_MISTAKE;
+            solver_status = SOLVER_MISTAKE;
             return DIFF_EASY;
         }
         if (f->order - state.clues[i] == current_no) {
-            if (face_setall(sstate, i, LINE_UNKNOWN, LINE_YES))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
-            sstate.face_solved[i] = true;
+            if (face_setall(i, LINE_UNKNOWN, LINE_YES))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
+            face_solved[i] = true;
             continue;
         }
 
@@ -683,10 +721,10 @@ int trivial_deductions(SolverState &sstate) {
                 for (int j = 0; j < f->order; ++j) {
                     int e = f->edges[j]->index;
                     if (state.lines[e] == LINE_UNKNOWN && e != found_e1 && e != found_e2) {
-                        bool r = solver_set_line(sstate, e, LINE_YES);
+                        bool r = solver_set_line(e, LINE_YES);
                         assert(r);
                         (void)r;
-                        diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                        min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                     }
                 }
             }
@@ -695,49 +733,47 @@ int trivial_deductions(SolverState &sstate) {
 
     for (int i = 0; i < g->num_dots; ++i) {
         const grid_dot *d = g->dots[i];
-        if (sstate.dot_solved[i])
+        if (dot_solved[i])
             continue;
 
-        int yes = sstate.dot_yes_count[i];
-        int no = sstate.dot_no_count[i];
+        int yes = dot_yes_count[i];
+        int no = dot_no_count[i];
         int unknown = d->order - yes - no;
 
         if (yes == 0) {
             if (unknown == 0) {
-                sstate.dot_solved[i] = true;
+                dot_solved[i] = true;
             } else if (unknown == 1) {
-                dot_setall(sstate, i, LINE_UNKNOWN, LINE_NO);
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
-                sstate.dot_solved[i] = true;
+                dot_setall(i, LINE_UNKNOWN, LINE_NO);
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
+                dot_solved[i] = true;
             }
         } else if (yes == 1) {
             if (unknown == 0) {
-                sstate.solver_status = SOLVER_MISTAKE;
+                solver_status = SOLVER_MISTAKE;
                 return DIFF_EASY;
             } else if (unknown == 1) {
-                dot_setall(sstate, i, LINE_UNKNOWN, LINE_YES);
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                dot_setall(i, LINE_UNKNOWN, LINE_YES);
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
             }
         } else if (yes == 2) {
             if (unknown > 0) {
-                dot_setall(sstate, i, LINE_UNKNOWN, LINE_NO);
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                dot_setall(i, LINE_UNKNOWN, LINE_NO);
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
             }
-            sstate.dot_solved[i] = true;
+            dot_solved[i] = true;
         } else {
-            sstate.solver_status = SOLVER_MISTAKE;
+            solver_status = SOLVER_MISTAKE;
             return DIFF_EASY;
         }
     }
 
-    return diff;
+    return min_diff;
 }
 
-int dline_deductions(SolverState &sstate) {
-    State &state = sstate.state;
+int SolverState::dline_deductions() {
     const grid *g = state.game_grid.get();
-    auto &dlines = sstate.dlines;
-    int diff = DIFF_MAX;
+    int min_diff = DIFF_MAX;
 
     for (int i = 0; i < g->num_faces; ++i) {
         int maxs[kMaxFaceSize][kMaxFaceSize];
@@ -746,7 +782,7 @@ int dline_deductions(SolverState &sstate) {
         int N = f->order;
         int clue = state.clues[i];
         assert(N <= kMaxFaceSize);
-        if (sstate.face_solved[i] || clue < 0)
+        if (face_solved[i] || clue < 0)
             continue;
 
         for (int j = 0; j < N; ++j) {
@@ -791,23 +827,23 @@ int dline_deductions(SolverState &sstate) {
             int k = (j + 1 >= N) ? 0 : j + 1;
 
             if (mins[k][j] > clue) {
-                sstate.solver_status = SOLVER_MISTAKE;
+                solver_status = SOLVER_MISTAKE;
                 return DIFF_EASY;
             }
             if (mins[k][j] == clue) {
-                solver_set_line(sstate, line_index, LINE_NO);
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                solver_set_line(line_index, LINE_NO);
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
             }
             if (maxs[k][j] < clue - 1) {
-                sstate.solver_status = SOLVER_MISTAKE;
+                solver_status = SOLVER_MISTAKE;
                 return DIFF_EASY;
             }
             if (maxs[k][j] == clue - 1) {
-                solver_set_line(sstate, line_index, LINE_YES);
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                solver_set_line(line_index, LINE_YES);
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
             }
 
-            if (sstate.diff >= DIFF_TRICKY) {
+            if (diff >= DIFF_TRICKY) {
                 if (state.lines[f->edges[k]->index] != LINE_UNKNOWN)
                     continue;
                 int dline_index = dline_index_from_face(f, k);
@@ -815,26 +851,26 @@ int dline_deductions(SolverState &sstate) {
 
                 if (mins[k][j] > clue - 2) {
                     if (set_atmostone(dlines, dline_index))
-                        diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                        min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 }
                 if (maxs[k][j] < clue) {
                     if (set_atleastone(dlines, dline_index))
-                        diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                        min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 }
             }
         }
     }
 
-    if (diff < DIFF_NORMAL)
-        return diff;
+    if (min_diff < DIFF_NORMAL)
+        return min_diff;
 
     for (int i = 0; i < g->num_dots; ++i) {
         const grid_dot *d = g->dots[i];
         int N = d->order;
-        if (sstate.dot_solved[i])
+        if (dot_solved[i])
             continue;
-        int yes = sstate.dot_yes_count[i];
-        int no = sstate.dot_no_count[i];
+        int yes = dot_yes_count[i];
+        int no = dot_no_count[i];
         int unknown = N - yes - no;
 
         for (int j = 0; j < N; ++j) {
@@ -847,30 +883,30 @@ int dline_deductions(SolverState &sstate) {
 
             if (line1 == LINE_NO || line2 == LINE_NO) {
                 if (set_atmostone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
             }
             if (line1 == LINE_YES || line2 == LINE_YES) {
                 if (set_atleastone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
             }
             if (is_atmostone(dlines, dline_index)) {
                 if (line1 == LINE_YES && line2 == LINE_UNKNOWN) {
-                    solver_set_line(sstate, line2_index, LINE_NO);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line2_index, LINE_NO);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
                 if (line2 == LINE_YES && line1 == LINE_UNKNOWN) {
-                    solver_set_line(sstate, line1_index, LINE_NO);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line1_index, LINE_NO);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
             }
             if (is_atleastone(dlines, dline_index)) {
                 if (line1 == LINE_NO && line2 == LINE_UNKNOWN) {
-                    solver_set_line(sstate, line2_index, LINE_YES);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line2_index, LINE_YES);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
                 if (line2 == LINE_NO && line1 == LINE_UNKNOWN) {
-                    solver_set_line(sstate, line1_index, LINE_YES);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line1_index, LINE_YES);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
             }
             if (line1 != LINE_UNKNOWN || line2 != LINE_UNKNOWN)
@@ -878,30 +914,30 @@ int dline_deductions(SolverState &sstate) {
 
             if (yes == 0 && unknown == 2) {
                 if (is_atmostone(dlines, dline_index)) {
-                    solver_set_line(sstate, line1_index, LINE_NO);
-                    solver_set_line(sstate, line2_index, LINE_NO);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line1_index, LINE_NO);
+                    solver_set_line(line2_index, LINE_NO);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
                 if (is_atleastone(dlines, dline_index)) {
-                    solver_set_line(sstate, line1_index, LINE_YES);
-                    solver_set_line(sstate, line2_index, LINE_YES);
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                    solver_set_line(line1_index, LINE_YES);
+                    solver_set_line(line2_index, LINE_YES);
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                 }
             }
             if (yes == 1) {
                 if (set_atmostone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 if (unknown == 2 && set_atleastone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
             }
 
-            if (sstate.diff >= DIFF_TRICKY && is_atleastone(dlines, dline_index)) {
+            if (diff >= DIFF_TRICKY && is_atleastone(dlines, dline_index)) {
                 for (int opp = 0; opp < N; ++opp) {
                     if (opp == j || opp == j + 1 || opp == j - 1) continue;
                     if (j == 0 && opp == N - 1) continue;
                     if (j == N - 1 && opp == 0) continue;
                     if (set_atmostone(dlines, dline_index_from_dot(d, opp)))
-                        diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                        min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 }
                 if (yes == 0 && is_atmostone(dlines, dline_index)) {
                     if (unknown == 3) {
@@ -909,50 +945,48 @@ int dline_deductions(SolverState &sstate) {
                             if (opp == j || opp == k) continue;
                             int opp_index = d->edges[opp]->index;
                             if (state.lines[opp_index] == LINE_UNKNOWN) {
-                                solver_set_line(sstate, opp_index, LINE_YES);
-                                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                                solver_set_line(opp_index, LINE_YES);
+                                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
                             }
                         }
                     } else if (unknown == 4) {
-                        if (dline_set_opp_atleastone(sstate, d, j))
-                            diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                        if (dline_set_opp_atleastone(d, j))
+                            min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                     }
                 }
             }
         }
     }
-    return diff;
+    return min_diff;
 }
 
-int linedsf_deductions(SolverState &sstate) {
-    State &state = sstate.state;
+int SolverState::linedsf_deductions() {
     const grid *g = state.game_grid.get();
-    auto &dlines = sstate.dlines;
-    int diff = DIFF_MAX;
+    int min_diff = DIFF_MAX;
 
     for (int i = 0; i < g->num_faces; ++i) {
-        if (sstate.face_solved[i])
+        if (face_solved[i])
             continue;
         int clue = state.clues[i];
         if (clue < 0)
             continue;
 
         int N = g->faces[i]->order;
-        int yes = sstate.face_yes_count[i];
+        int yes = face_yes_count[i];
         if (yes + 1 == clue) {
-            if (face_setall_identical(sstate, i, LINE_NO))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (face_setall_identical(i, LINE_NO))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         }
-        int no = sstate.face_no_count[i];
+        int no = face_no_count[i];
         if (no + 1 == N - clue) {
-            if (face_setall_identical(sstate, i, LINE_YES))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (face_setall_identical(i, LINE_YES))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         }
 
-        yes = sstate.face_yes_count[i];
+        yes = face_yes_count[i];
         int unknown = N - no - yes;
-        diff = std::min(diff, parity_deductions(sstate, g->faces[i]->edges,
-                                                (clue - yes) % 2, unknown));
+        min_diff = std::min(min_diff, parity_deductions(g->faces[i]->edges,
+                                                        (clue - yes) % 2, unknown));
     }
 
     for (int i = 0; i < g->num_dots; ++i) {
@@ -969,56 +1003,55 @@ int linedsf_deductions(SolverState &sstate) {
                 continue;
 
             bool inv1 = false, inv2 = false;
-            int can1 = sstate.linedsf->canonify_flip(line1_index, inv1);
-            int can2 = sstate.linedsf->canonify_flip(line2_index, inv2);
+            int can1 = linedsf->canonify_flip(line1_index, inv1);
+            int can2 = linedsf->canonify_flip(line2_index, inv2);
             if (can1 == can2 && inv1 != inv2) {
                 if (set_atmostone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 if (set_atleastone(dlines, dline_index))
-                    diff = std::min(diff, static_cast<int>(DIFF_NORMAL));
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_NORMAL));
                 continue;
             }
             if (is_atmostone(dlines, dline_index) && is_atleastone(dlines, dline_index)) {
-                if (merge_lines(sstate, line1_index, line2_index, true))
-                    diff = std::min(diff, static_cast<int>(DIFF_HARD));
+                if (merge_lines(line1_index, line2_index, true))
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_HARD));
             }
         }
 
-        int yes = sstate.dot_yes_count[i];
-        int no = sstate.dot_no_count[i];
+        int yes = dot_yes_count[i];
+        int no = dot_no_count[i];
         int unknown = N - yes - no;
-        diff = std::min(diff, parity_deductions(sstate, d->edges, yes % 2, unknown));
+        min_diff = std::min(min_diff, parity_deductions(d->edges, yes % 2, unknown));
     }
 
     for (int i = 0; i < g->num_edges; ++i) {
         bool inv = false;
-        int can = sstate.linedsf->canonify_flip(i, inv);
+        int can = linedsf->canonify_flip(i, inv);
         if (can == i)
             continue;
         auto s = static_cast<LineState>(state.lines[can]);
         if (s != LINE_UNKNOWN) {
-            if (solver_set_line(sstate, i, inv ? opp_line(s) : s))
-                diff = std::min(diff, static_cast<int>(DIFF_EASY));
+            if (solver_set_line(i, inv ? opp_line(s) : s))
+                min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
         } else {
             s = static_cast<LineState>(state.lines[i]);
             if (s != LINE_UNKNOWN) {
-                if (solver_set_line(sstate, can, inv ? opp_line(s) : s))
-                    diff = std::min(diff, static_cast<int>(DIFF_EASY));
+                if (solver_set_line(can, inv ? opp_line(s) : s))
+                    min_diff = std::min(min_diff, static_cast<int>(DIFF_EASY));
             }
         }
     }
 
-    return diff;
+    return min_diff;
 }
 
-int loop_deductions(SolverState &sstate) {
-    State &state = sstate.state;
+int SolverState::loop_deductions() {
     const grid *g = state.game_grid.get();
     int edgecount = 0, clues = 0, satclues = 0, sm1clues = 0;
 
     for (int i = 0; i < g->num_edges; ++i) {
         if (state.lines[i] == LINE_YES) {
-            merge_dots(sstate, i);
+            merge_dots(i);
             ++edgecount;
         }
     }
@@ -1026,7 +1059,7 @@ int loop_deductions(SolverState &sstate) {
     for (int i = 0; i < g->num_faces; ++i) {
         int c = state.clues[i];
         if (c >= 0) {
-            int o = sstate.face_yes_count[i];
+            int o = face_yes_count[i];
             if (o == c) ++satclues;
             else if (o == c - 1) ++sm1clues;
             ++clues;
@@ -1035,15 +1068,15 @@ int loop_deductions(SolverState &sstate) {
 
     int shortest_chainlen = g->num_dots;
     for (int i = 0; i < g->num_dots; ++i) {
-        int dots_connected = sstate.looplen[sstate.dotdsf.canonify(i)];
+        int dots_connected = looplen[dotdsf.canonify(i)];
         if (dots_connected > 1)
             shortest_chainlen = std::min(shortest_chainlen, dots_connected);
     }
 
-    assert(sstate.solver_status == SOLVER_INCOMPLETE);
+    assert(solver_status == SOLVER_INCOMPLETE);
 
     if (satclues == clues && shortest_chainlen == edgecount) {
-        sstate.solver_status = SOLVER_SOLVED;
+        solver_status = SOLVER_SOLVED;
         return DIFF_EASY;
     }
 
@@ -1053,33 +1086,33 @@ int loop_deductions(SolverState &sstate) {
         if (state.lines[i] != LINE_UNKNOWN)
             continue;
 
-        int eqclass = sstate.dotdsf.canonify(e->dot1->index);
-        if (eqclass != sstate.dotdsf.canonify(e->dot2->index))
+        int eqclass = dotdsf.canonify(e->dot1->index);
+        if (eqclass != dotdsf.canonify(e->dot2->index))
             continue;
 
         LineState val = LINE_NO;
-        if (sstate.looplen[eqclass] == edgecount + 1) {
+        if (looplen[eqclass] == edgecount + 1) {
             int sm1_nearby = 0;
             if (e->face1) {
                 int f = e->face1->index;
                 int c = state.clues[f];
-                if (c >= 0 && sstate.face_yes_count[f] == c - 1)
+                if (c >= 0 && face_yes_count[f] == c - 1)
                     ++sm1_nearby;
             }
             if (e->face2) {
                 int f = e->face2->index;
                 int c = state.clues[f];
-                if (c >= 0 && sstate.face_yes_count[f] == c - 1)
+                if (c >= 0 && face_yes_count[f] == c - 1)
                     ++sm1_nearby;
             }
             if (sm1clues == sm1_nearby && sm1clues + satclues == clues)
                 val = LINE_YES;
         }
 
-        progress = solver_set_line(sstate, i, val);
+        progress = solver_set_line(i, val);
         assert(progress);
         if (val == LINE_YES) {
-            sstate.solver_status = SOLVER_AMBIGUOUS;
+            solver_status = SOLVER_AMBIGUOUS;
             break;
         }
     }
@@ -1087,20 +1120,24 @@ int loop_deductions(SolverState &sstate) {
     return progress ? DIFF_EASY : DIFF_MAX;
 }
 
+namespace {
+
 struct SolverStep {
-    int (*fn)(SolverState &);
+    int (SolverState::*fn)();
     int diff;
 };
 
 constexpr std::array<SolverStep, 4> kSolvers = {{
-    {&trivial_deductions, DIFF_EASY},
-    {&dline_deductions,   DIFF_NORMAL},
-    {&linedsf_deductions, DIFF_HARD},
-    {&loop_deductions,    DIFF_EASY},
+    {&SolverState::trivial_deductions, DIFF_EASY},
+    {&SolverState::dline_deductions,   DIFF_NORMAL},
+    {&SolverState::linedsf_deductions, DIFF_HARD},
+    {&SolverState::loop_deductions,    DIFF_EASY},
 }};
 
-SolverState solve_game_rec(const SolverState &sstate_start) {
-    SolverState sstate = sstate_start;
+} // namespace
+
+SolverState SolverState::solve_game_rec() const {
+    SolverState sstate = *this;
     int i = 0;
     int threshold_diff = 0;
     int threshold_index = 0;
@@ -1114,7 +1151,7 @@ SolverState solve_game_rec(const SolverState &sstate_start) {
 
         if ((kSolvers[i].diff >= threshold_diff || i >= threshold_index) &&
             kSolvers[i].diff <= sstate.diff) {
-            int next_diff = kSolvers[i].fn(sstate);
+            int next_diff = (sstate.*kSolvers[i].fn)();
             if (next_diff != DIFF_MAX) {
                 threshold_diff = next_diff;
                 threshold_index = i;
@@ -1134,8 +1171,8 @@ SolverState solve_game_rec(const SolverState &sstate_start) {
     return sstate;
 }
 
-void add_full_clues(State &state, Random rs) {
-    grid *g = state.game_grid.get();
+void State::add_full_clues(Random rs) {
+    grid *g = game_grid.get();
     std::vector<char> board(static_cast<std::size_t>(g->num_faces));
 
     generate_loop(g, board.data(), rs.raw(), nullptr, nullptr);
@@ -1145,7 +1182,7 @@ void add_full_clues(State &state, Random rs) {
                  : static_cast<int>(FACE_BLACK);
     };
 
-    std::fill(state.clues.begin(), state.clues.end(), static_cast<signed char>(0));
+    std::fill(clues.begin(), clues.end(), static_cast<signed char>(0));
     for (int i = 0; i < g->num_edges; ++i) {
         const grid_edge *e = g->edges[i];
         const grid_face *f1 = e->face1;
@@ -1155,22 +1192,22 @@ void add_full_clues(State &state, Random rs) {
         assert(c1 != FACE_GREY);
         assert(c2 != FACE_GREY);
         if (c1 != c2) {
-            if (f1) state.clues[f1->index]++;
-            if (f2) state.clues[f2->index]++;
+            if (f1) clues[f1->index]++;
+            if (f2) clues[f2->index]++;
         }
     }
 }
 
-bool game_has_unique_soln(const State &state, int diff) {
-    SolverState sstate(state, diff);
-    SolverState sstate_new = solve_game_rec(sstate);
+bool State::game_has_unique_soln(int diff) const {
+    SolverState sstate(*this, diff);
+    SolverState sstate_new = sstate.solve_game_rec();
     assert(sstate_new.solver_status != SOLVER_MISTAKE);
     return sstate_new.solver_status == SOLVER_SOLVED;
 }
 
-State remove_clues(const State &state, Random rs, int diff) {
-    int num_faces = state.game_grid->num_faces;
-    State ret = state;
+State State::remove_clues(Random rs, int diff) const {
+    int num_faces = game_grid->num_faces;
+    State ret = *this;
     std::vector<int> face_list(static_cast<std::size_t>(num_faces));
     for (int n = 0; n < num_faces; ++n)
         face_list[n] = n;
@@ -1179,21 +1216,21 @@ State remove_clues(const State &state, Random rs, int diff) {
     for (int n = 0; n < num_faces; ++n) {
         signed char saved = ret.clues[face_list[n]];
         ret.clues[face_list[n]] = -1;
-        if (!game_has_unique_soln(ret, diff))
+        if (!ret.game_has_unique_soln(diff))
             ret.clues[face_list[n]] = saved;
     }
     return ret;
 }
 
-bool check_completion(State &state) {
-    const grid *g = state.game_grid.get();
+bool State::check_completion() {
+    const grid *g = game_grid.get();
     enum { COMP_NONE, COMP_LOOP, COMP_PATH, COMP_SILLY, COMP_EMPTY };
 
-    std::fill(state.line_errors.begin(), state.line_errors.end(), false);
+    std::fill(line_errors.begin(), line_errors.end(), false);
 
     DisjointSet dsf(g->num_dots);
     for (int i = 0; i < g->num_edges; ++i) {
-        if (state.lines[i] == LINE_YES) {
+        if (lines[i] == LINE_YES) {
             const grid_edge *e = g->edges[i];
             dsf.merge(e->dot1->index, e->dot2->index);
         }
@@ -1205,14 +1242,14 @@ bool check_completion(State &state) {
 
     for (int i = 0; i < g->num_dots; ++i) {
         int comp = dsf.canonify(i);
-        int yes = dot_order(state, i, LINE_YES);
-        int unknown = dot_order(state, i, LINE_UNKNOWN);
+        int yes = dot_order(i, LINE_YES);
+        int unknown = dot_order(i, LINE_UNKNOWN);
         if ((yes == 1 && unknown == 0) || yes >= 3) {
             const grid_dot *d = g->dots[i];
             for (int j = 0; j < d->order; ++j) {
                 int e = d->edges[j]->index;
-                if (state.lines[e] == LINE_YES)
-                    state.line_errors[e] = true;
+                if (lines[e] == LINE_YES)
+                    line_errors[e] = true;
             }
             component_state[comp] = COMP_SILLY;
         } else if (yes == 0) {
@@ -1248,11 +1285,11 @@ bool check_completion(State &state) {
 
     if (nloop > 0 && nloop + npath > 1) {
         for (int i = 0; i < g->num_edges; ++i) {
-            if (state.lines[i] == LINE_YES) {
+            if (lines[i] == LINE_YES) {
                 int comp = dsf.canonify(g->edges[i]->dot1->index);
                 if ((component_state[comp] == COMP_PATH && largest_comp != -1) ||
                     (component_state[comp] == COMP_LOOP && comp != largest_comp))
-                    state.line_errors[i] = true;
+                    line_errors[i] = true;
             }
         }
     }
@@ -1260,17 +1297,17 @@ bool check_completion(State &state) {
     if (nloop == 1 && npath == 0 && nsilly == 0) {
         bool ret = true;
         for (int i = 0; i < g->num_faces; ++i) {
-            int c = state.clues[i];
-            if (c >= 0 && face_order(state, i, LINE_YES) != c) {
+            int c = clues[i];
+            if (c >= 0 && face_order(i, LINE_YES) != c) {
                 ret = false;
                 break;
             }
         }
-        state.exactly_one_loop = true;
+        exactly_one_loop = true;
         return ret;
     }
 
-    state.exactly_one_loop = false;
+    exactly_one_loop = false;
     return false;
 }
 
@@ -1278,52 +1315,41 @@ bool check_completion(State &state) {
  * Drawing helpers
  */
 
-void grid_to_screen(const DrawState &ds, const grid *g,
-                    int grid_x, int grid_y, int &x, int &y) noexcept {
-    x = (grid_x - g->lowest_x) * ds.tilesize / g->tilesize + border_for(ds.tilesize);
-    y = (grid_y - g->lowest_y) * ds.tilesize / g->tilesize + border_for(ds.tilesize);
+void DrawState::grid_to_screen(const grid *g,
+                               int grid_x, int grid_y, int &x, int &y) const noexcept {
+    x = (grid_x - g->lowest_x) * tilesize / g->tilesize + border_for(tilesize);
+    y = (grid_y - g->lowest_y) * tilesize / g->tilesize + border_for(tilesize);
 }
 
-void face_text_pos(DrawState &ds, const grid *g, grid_face *f, int &xret, int &yret) {
+void DrawState::face_text_pos(const grid *g, grid_face *f, int &xret, int &yret) {
     int faceindex = f->index;
-    if (ds.textx[faceindex] >= 0) {
-        xret = ds.textx[faceindex];
-        yret = ds.texty[faceindex];
+    if (textx[faceindex] >= 0) {
+        xret = textx[faceindex];
+        yret = texty[faceindex];
         return;
     }
-    grid_find_incentre(f);
-    grid_to_screen(ds, g, f->ix, f->iy, ds.textx[faceindex], ds.texty[faceindex]);
-    xret = ds.textx[faceindex];
-    yret = ds.texty[faceindex];
+    f->find_incentre();
+    grid_to_screen(g, f->ix, f->iy, textx[faceindex], texty[faceindex]);
+    xret = textx[faceindex];
+    yret = texty[faceindex];
 }
 
-void face_text_bbox(DrawState &ds, const grid *g, grid_face *f,
-                    int &x, int &y, int &w, int &h) {
+void DrawState::face_text_bbox(const grid *g, grid_face *f,
+                               int &x, int &y, int &w, int &h) {
     int xx = 0, yy = 0;
-    face_text_pos(ds, g, f, xx, yy);
-    x = xx - ds.tilesize * 5 / 4 - 1;
-    y = yy - ds.tilesize / 4 - 3;
-    w = ds.tilesize * 5 / 2 + 2;
-    h = ds.tilesize / 2 + 5;
+    face_text_pos(g, f, xx, yy);
+    x = xx - tilesize * 5 / 4 - 1;
+    y = yy - tilesize / 4 - 3;
+    w = tilesize * 5 / 2 + 2;
+    h = tilesize / 2 + 5;
 }
 
-void redraw_clue(Drawing dr, DrawState &ds, const State &state, int i) {
-    const grid *g = state.game_grid.get();
-    grid_face *f = g->faces[i];
-    int x = 0, y = 0;
-    face_text_pos(ds, g, f, x, y);
-    int col = ds.clue_error[i] ? COL_MISTAKE :
-              ds.clue_satisfied[i] ? COL_SATISFIED : COL_FOREGROUND;
-    dr.text(x, y, FONT_VARIABLE, ds.tilesize / 2,
-            ALIGN_VCENTRE | ALIGN_HCENTRE, col, std::to_string(state.clues[i]));
-}
-
-void edge_bbox(const DrawState &ds, const grid *g, const grid_edge *e,
-               int &x, int &y, int &w, int &h) noexcept {
+void DrawState::edge_bbox(const grid *g, const grid_edge *e,
+                          int &x, int &y, int &w, int &h) const noexcept {
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-    grid_to_screen(ds, g, e->dot1->x, e->dot1->y, x1, y1);
-    grid_to_screen(ds, g, e->dot2->x, e->dot2->y, x2, y2);
-    int margin = (ds.tilesize + 15) / 16;
+    grid_to_screen(g, e->dot1->x, e->dot1->y, x1, y1);
+    grid_to_screen(g, e->dot2->x, e->dot2->y, x2, y2);
+    int margin = (tilesize + 15) / 16;
     int xmin = std::min(x1, x2) - margin;
     int xmax = std::max(x1, x2) + margin;
     int ymin = std::min(y1, y2) - margin;
@@ -1334,15 +1360,28 @@ void edge_bbox(const DrawState &ds, const grid *g, const grid_edge *e,
     h = ymax - ymin + 1;
 }
 
-void dot_bbox(const DrawState &ds, const grid *g, const grid_dot *d,
-              int &x, int &y, int &w, int &h) noexcept {
+void DrawState::dot_bbox(const grid *g, const grid_dot *d,
+                         int &x, int &y, int &w, int &h) const noexcept {
     int x1 = 0, y1 = 0;
-    grid_to_screen(ds, g, d->x, d->y, x1, y1);
-    int margin = (ds.tilesize * 5 + 63) / 64;
+    grid_to_screen(g, d->x, d->y, x1, y1);
+    int margin = (tilesize * 5 + 63) / 64;
     x = x1 - margin;
     y = y1 - margin;
     w = 2 * margin + 1;
     h = 2 * margin + 1;
+}
+
+namespace {
+
+void redraw_clue(Drawing dr, DrawState &ds, const State &state, int i) {
+    const grid *g = state.game_grid.get();
+    grid_face *f = g->faces[i];
+    int x = 0, y = 0;
+    ds.face_text_pos(g, f, x, y);
+    int col = ds.clue_error[i] ? COL_MISTAKE :
+              ds.clue_satisfied[i] ? COL_SATISFIED : COL_FOREGROUND;
+    dr.text(x, y, FONT_VARIABLE, ds.tilesize / 2,
+            ALIGN_VCENTRE | ALIGN_HCENTRE, col, std::to_string(state.clues[i]));
 }
 
 constexpr std::array<int, 5> kLineRedrawPhases = {
@@ -1368,8 +1407,8 @@ void redraw_line(Drawing dr, const DrawState &ds, const UI &ui,
         return;
 
     int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-    grid_to_screen(ds, g, e->dot1->x, e->dot1->y, x1, y1);
-    grid_to_screen(ds, g, e->dot2->x, e->dot2->y, x2, y2);
+    ds.grid_to_screen(g, e->dot1->x, e->dot1->y, x1, y1);
+    ds.grid_to_screen(g, e->dot2->x, e->dot2->y, x2, y2);
 
     if (line_colour == COL_FAINT) {
         if (ui.draw_faint_lines)
@@ -1387,7 +1426,7 @@ void redraw_dot(Drawing dr, const DrawState &ds, const State &state, int i) {
     const grid *g = state.game_grid.get();
     const grid_dot *d = g->dots[i];
     int x = 0, y = 0;
-    grid_to_screen(ds, g, d->x, d->y, x, y);
+    ds.grid_to_screen(g, d->x, d->y, x, y);
     dr.circle(x, y, static_cast<int>(ds.tilesize * 2.5 / 32.0),
               COL_FOREGROUND, COL_FOREGROUND);
 }
@@ -1407,20 +1446,20 @@ void redraw_in_rect(Drawing dr, DrawState &ds, const UI &ui, const State &state,
         int bx = 0, by = 0, bw = 0, bh = 0;
         for (int i = 0; i < g->num_faces; ++i) {
             if (state.clues[i] >= 0) {
-                face_text_bbox(ds, g, g->faces[i], bx, by, bw, bh);
+                ds.face_text_bbox(g, g->faces[i], bx, by, bw, bh);
                 if (boxes_intersect(x, y, w, h, bx, by, bw, bh))
                     redraw_clue(dr, ds, state, i);
             }
         }
         for (int phase = 0; phase < static_cast<int>(kLineRedrawPhases.size()); ++phase) {
             for (int i = 0; i < g->num_edges; ++i) {
-                edge_bbox(ds, g, g->edges[i], bx, by, bw, bh);
+                ds.edge_bbox(g, g->edges[i], bx, by, bw, bh);
                 if (boxes_intersect(x, y, w, h, bx, by, bw, bh))
                     redraw_line(dr, ds, ui, state, i, phase);
             }
         }
         for (int i = 0; i < g->num_dots; ++i) {
-            dot_bbox(ds, g, g->dots[i], bx, by, bw, bh);
+            ds.dot_bbox(g, g->dots[i], bx, by, bw, bh);
             if (boxes_intersect(x, y, w, h, bx, by, bw, bh))
                 redraw_dot(dr, ds, state, i);
         }
@@ -1428,15 +1467,12 @@ void redraw_in_rect(Drawing dr, DrawState &ds, const UI &ui, const State &state,
     dr.update(x, y, w, h);
 }
 
-void add_preset_with_title(struct ::preset_menu *menu, const PresetSpec &spec) {
+void add_preset_with_title(PresetMenu *menu, const PresetSpec &spec) {
     auto p = std::make_unique<Params>(spec.w, spec.h, spec.diff, spec.type);
     std::string title = std::to_string(spec.h) + "x" + std::to_string(spec.w) + " " +
                         kGridNames[static_cast<std::size_t>(spec.type)] + " - " +
                         kDiffNames[static_cast<std::size_t>(spec.diff)];
-    preset_menu_add_preset(
-        menu,
-        detail::dup_std_string(title),
-        reinterpret_cast<game_params *>(static_cast<GameParams *>(p.release())));
+    menu->add_preset(std::move(title), std::move(p));
 }
 
 } // namespace
@@ -1463,13 +1499,12 @@ public:
         return std::make_unique<Params>();
     }
 
-    struct ::preset_menu *preset_menu() const override {
-        struct ::preset_menu *top = preset_menu_new();
+    std::unique_ptr<PresetMenu> preset_menu() const override {
+        auto top = std::make_unique<PresetMenu>();
         for (const auto &spec : kPresetsTop)
-            add_preset_with_title(top, spec);
+            add_preset_with_title(top.get(), spec);
 
-        struct ::preset_menu *more =
-            preset_menu_add_submenu(top, detail::dup_std_string("More..."));
+        PresetMenu *more = top->add_submenu("More...");
         for (const auto &spec : kPresetsMore)
             add_preset_with_title(more, spec);
 
@@ -1541,8 +1576,8 @@ public:
             return lim.aerr;
         if (p.w < lim.omin && p.h < lim.omin)
             return lim.oerr;
-        if (const char *err = grid_validate_params(kGridTypes[static_cast<std::size_t>(p.type)],
-                                                   p.w, p.h))
+        if (const char *err = Grid::validate_params(kGridTypes[static_cast<std::size_t>(p.type)],
+                                                    p.w, p.h))
             return err;
         assert(p.diff < DIFF_MAX);
         return nullptr;
@@ -1551,12 +1586,9 @@ public:
     std::string new_desc(const GameParams &gp, Random rs,
                          std::optional<std::string> &, bool) const override {
         const auto &params = static_cast<const Params &>(gp);
-        std::unique_ptr<char, void (*)(void *)> raw_gd(
-            grid_new_desc(kGridTypes[static_cast<std::size_t>(params.type)],
-                          params.w, params.h, rs.raw()),
-            sfree);
-        std::optional<std::string> grid_desc;
-        if (raw_gd) grid_desc = raw_gd.get();
+        std::optional<std::string> grid_desc = Grid::new_desc(
+            kGridTypes[static_cast<std::size_t>(params.type)],
+            params.w, params.h, rs.raw());
 
         State state;
         state.game_grid = make_loopy_grid(params, grid_desc ? grid_desc->c_str() : nullptr);
@@ -1574,17 +1606,17 @@ public:
             state.cheated = false;
 
             do {
-                add_full_clues(state, rs);
-            } while (!game_has_unique_soln(state, params.diff));
+                state.add_full_clues(rs);
+            } while (!state.game_has_unique_soln(params.diff));
 
-            state = remove_clues(state, rs, params.diff);
+            state = state.remove_clues(rs, params.diff);
 
-            if (params.diff > 0 && game_has_unique_soln(state, params.diff - 1))
+            if (params.diff > 0 && state.game_has_unique_soln(params.diff - 1))
                 continue;
             break;
         }
 
-        std::string game_desc = state_to_text(state);
+        std::string game_desc = state.state_to_text();
         std::string retval = grid_desc ? (*grid_desc + kGridDescSep + game_desc) : game_desc;
         assert(!validate_desc(params, retval));
         return retval;
@@ -1593,7 +1625,7 @@ public:
     const char *validate_desc(const GameParams &gp, std::string_view desc) const override {
         const auto &params = static_cast<const Params &>(gp);
         auto grid_desc = extract_grid_desc(desc);
-        if (const char *err = grid_validate_desc(
+        if (const char *err = Grid::validate_desc(
                 kGridTypes[static_cast<std::size_t>(params.type)],
                 params.w, params.h, grid_desc ? grid_desc->c_str() : nullptr))
             return err;
@@ -1661,8 +1693,8 @@ public:
                                      const char *, const char **) const override {
         const auto &state = static_cast<const State &>(orig);
         SolverState sstate(state, DIFF_MAX);
-        SolverState new_sstate = solve_game_rec(sstate);
-        return encode_solve_move(new_sstate.state);
+        SolverState new_sstate = sstate.solve_game_rec();
+        return new_sstate.state.encode_solve_move();
     }
 
     std::string text_format(const GameState &gs) const override {
@@ -1756,7 +1788,7 @@ public:
         x = x * g->tilesize / ds.tilesize + g->lowest_x;
         y = y * g->tilesize / ds.tilesize + g->lowest_y;
 
-        grid_edge *e = grid_nearest_edge(g, x, y);
+        grid_edge *e = g->nearest_edge(x, y);
         if (!e)
             return MoveResult::none();
 
@@ -1855,7 +1887,7 @@ public:
             }
         }
 
-        if (check_completion(*newstate))
+        if (newstate->check_completion())
             newstate->solved = true;
 
         return newstate;
@@ -1865,8 +1897,8 @@ public:
                       int &x, int &y) const override {
         const auto &params = static_cast<const Params &>(gp);
         int g_tilesize = 0, grid_width = 0, grid_height = 0;
-        grid_compute_size(kGridTypes[static_cast<std::size_t>(params.type)],
-                          params.w, params.h, &g_tilesize, &grid_width, &grid_height);
+        Grid::compute_size(kGridTypes[static_cast<std::size_t>(params.type)],
+                           params.w, params.h, &g_tilesize, &grid_width, &grid_height);
         x = grid_width * tilesize / g_tilesize + 2 * border_for(tilesize) + 1;
         y = grid_height * tilesize / g_tilesize + 2 * border_for(tilesize) + 1;
     }
@@ -1921,10 +1953,10 @@ public:
             int n = state.clues[i];
             if (n < 0) continue;
             int sides = g->faces[i]->order;
-            int yes_order = face_order(state, i, LINE_YES);
+            int yes_order = state.face_order(i, LINE_YES);
             int no_order = state.exactly_one_loop
                                ? (sides - yes_order)
-                               : face_order(state, i, LINE_NO);
+                               : state.face_order(i, LINE_NO);
             bool clue_mistake = (yes_order > n || no_order > (sides - n));
             bool clue_satisfied = (yes_order == n && no_order == (sides - n));
 
@@ -1968,12 +2000,12 @@ public:
         } else {
             for (int i = 0; i < nfaces; ++i) {
                 int x = 0, y = 0, w = 0, h = 0;
-                face_text_bbox(ds, g, g->faces[faces[i]], x, y, w, h);
+                ds.face_text_bbox(g, g->faces[faces[i]], x, y, w, h);
                 redraw_in_rect(dr, ds, ui, state, x, y, w, h);
             }
             for (int i = 0; i < nedges; ++i) {
                 int x = 0, y = 0, w = 0, h = 0;
-                edge_bbox(ds, g, g->edges[edges[i]], x, y, w, h);
+                ds.edge_bbox(g, g->edges[edges[i]], x, y, w, h);
                 redraw_in_rect(dr, ds, ui, state, x, y, w, h);
             }
         }
@@ -2007,7 +2039,7 @@ public:
                int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         const grid *g = state.game_grid.get();
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
         DrawState ds;
         ds.tilesize = tilesize;
@@ -2016,14 +2048,14 @@ public:
 
         for (int i = 0; i < g->num_dots; ++i) {
             int x = 0, y = 0;
-            grid_to_screen(ds, g, g->dots[i]->x, g->dots[i]->y, x, y);
+            ds.grid_to_screen(g, g->dots[i]->x, g->dots[i]->y, x, y);
             dr.circle(x, y, ds.tilesize / 15, ink, ink);
         }
 
         for (int i = 0; i < g->num_faces; ++i) {
             if (state.clues[i] >= 0) {
                 int x = 0, y = 0;
-                face_text_pos(ds, g, g->faces[i], x, y);
+                ds.face_text_pos(g, g->faces[i], x, y);
                 dr.text(x, y, FONT_VARIABLE, ds.tilesize / 2,
                         ALIGN_VCENTRE | ALIGN_HCENTRE, ink,
                         std::to_string(state.clues[i]));
@@ -2034,8 +2066,8 @@ public:
             int thickness = (state.lines[i] == LINE_YES) ? 30 : 150;
             const grid_edge *e = g->edges[i];
             int x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-            grid_to_screen(ds, g, e->dot1->x, e->dot1->y, x1, y1);
-            grid_to_screen(ds, g, e->dot2->x, e->dot2->y, x2, y2);
+            ds.grid_to_screen(g, e->dot1->x, e->dot1->y, x1, y1);
+            ds.grid_to_screen(g, e->dot2->x, e->dot2->y, x2, y2);
             if (state.lines[i] == LINE_YES) {
                 double d = std::hypot(static_cast<double>(x1 - x2),
                                       static_cast<double>(y1 - y2));
@@ -2075,7 +2107,7 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-g") == 0) {
+        if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);
@@ -2110,7 +2142,7 @@ int main(int argc, char **argv) {
     int diff = 0;
     for (; diff < DIFF_MAX; ++diff) {
         SolverState sstate(s, diff);
-        SolverState sstate_new = solve_game_rec(sstate);
+        SolverState sstate_new = sstate.solve_game_rec();
 
         if (sstate_new.solver_status == SOLVER_MISTAKE)
             ret = 0;
@@ -2136,7 +2168,7 @@ int main(int argc, char **argv) {
                         kDiffNames[static_cast<std::size_t>(diff)]);
     } else {
         SolverState sstate(s, diff);
-        SolverState sstate_new = solve_game_rec(sstate);
+        SolverState sstate_new = sstate.solve_game_rec();
 
         if (sstate_new.solver_status == SOLVER_MISTAKE) {
             std::printf("Puzzle is inconsistent\n");

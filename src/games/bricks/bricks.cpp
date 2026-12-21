@@ -136,6 +136,15 @@ struct State : Cloneable<State, GameState> {
 
     bool completed = false;
     bool cheated = false;
+
+    int bricks_solver_try();
+    int bricks_solver_recurse(int maxdiff, std::vector<Cell> &temp);
+    ValidateStatus bricks_solve_game(int maxdiff,
+                                     std::vector<Cell> *temp,
+                                     bool clear, bool strict);
+    void bricks_fill_grid(Random rs);
+    int bricks_build_numbers();
+    void bricks_remove_numbers(int maxdiff, std::vector<Cell> &tempgrid, Random rs);
 };
 
 struct UI : GameUI {
@@ -325,51 +334,49 @@ ValidateStatus bricks_validate(Grid2D<Cell> &grid, bool strict) {
     return ret;
 }
 
+} // namespace
+
 /* ****** *
  * Solver *
  * ****** */
 
-int bricks_solver_try(State &state) {
-    int s = state.w * state.h;
+int State::bricks_solver_try() {
+    int s = w * h;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
-        if ((state.grid[i] & COL_MASK) != F_EMPTY)
+        if ((grid[i] & COL_MASK) != F_EMPTY)
             continue;
 
         for (int d = 0; d <= 1; ++d) {
-            state.grid[i] = d ? F_SHADE : F_UNSHADE;
-            if (bricks_validate(state.grid, false) == STATUS_INVALID) {
-                state.grid[i] = d ? F_UNSHADE : F_SHADE;
+            grid[i] = d ? F_SHADE : F_UNSHADE;
+            if (bricks_validate(grid, false) == STATUS_INVALID) {
+                grid[i] = d ? F_UNSHADE : F_SHADE;
                 ++ret;
                 break;
             } else {
-                state.grid[i] = F_EMPTY;
+                grid[i] = F_EMPTY;
             }
         }
     }
     return ret;
 }
 
-ValidateStatus bricks_solve_game(State &state, int maxdiff,
-                                 std::vector<Cell> *temp,
-                                 bool clear, bool strict);
-
-int bricks_solver_recurse(State &state, int maxdiff, std::vector<Cell> &temp) {
-    int s = state.w * state.h;
+int State::bricks_solver_recurse(int maxdiff, std::vector<Cell> &temp) {
+    int s = w * h;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
-        if ((state.grid[i] & COL_MASK) != F_EMPTY)
+        if ((grid[i] & COL_MASK) != F_EMPTY)
             continue;
 
         for (int d = 0; d <= 1; ++d) {
-            std::copy_n(state.grid.data(), s, temp.data());
-            state.grid[i] = d ? F_SHADE : F_UNSHADE;
-            ValidateStatus tempresult = bricks_solve_game(state, maxdiff - 1, nullptr, false, false);
-            std::copy_n(temp.data(), s, state.grid.data());
+            std::copy_n(grid.data(), s, temp.data());
+            grid[i] = d ? F_SHADE : F_UNSHADE;
+            ValidateStatus tempresult = bricks_solve_game(maxdiff - 1, nullptr, false, false);
+            std::copy_n(temp.data(), s, grid.data());
             if (tempresult == STATUS_INVALID) {
-                state.grid[i] = d ? F_UNSHADE : F_SHADE;
+                grid[i] = d ? F_UNSHADE : F_SHADE;
                 ++ret;
                 break;
             }
@@ -378,10 +385,10 @@ int bricks_solver_recurse(State &state, int maxdiff, std::vector<Cell> &temp) {
     return ret;
 }
 
-ValidateStatus bricks_solve_game(State &state, int maxdiff,
-                                 std::vector<Cell> *temp,
-                                 bool clear, bool strict) {
-    int s = state.w * state.h;
+ValidateStatus State::bricks_solve_game(int maxdiff,
+                                        std::vector<Cell> *temp,
+                                        bool clear, bool strict) {
+    int s = w * h;
     std::vector<Cell> local_temp;
     if (!temp && maxdiff >= DIFF_NORMAL) {
         local_temp.resize(static_cast<std::size_t>(s));
@@ -390,20 +397,20 @@ ValidateStatus bricks_solve_game(State &state, int maxdiff,
 
     if (clear) {
         for (int i = 0; i < s; ++i) {
-            if (state.grid[i] & COL_MASK)
-                state.grid[i] = F_EMPTY;
+            if (grid[i] & COL_MASK)
+                grid[i] = F_EMPTY;
         }
     }
 
     ValidateStatus ret = STATUS_UNFINISHED;
-    while ((ret = bricks_validate(state.grid, strict)) == STATUS_UNFINISHED) {
-        if (bricks_solver_try(state))
+    while ((ret = bricks_validate(grid, strict)) == STATUS_UNFINISHED) {
+        if (bricks_solver_try())
             continue;
 
         if (maxdiff < DIFF_NORMAL)
             break;
 
-        if (bricks_solver_recurse(state, maxdiff, *temp))
+        if (bricks_solver_recurse(maxdiff, *temp))
             continue;
 
         break;
@@ -416,44 +423,41 @@ ValidateStatus bricks_solve_game(State &state, int maxdiff,
  * Puzzle Generator *
  * **************** */
 
-void bricks_fill_grid(State &state, Random rs) {
-    int w = state.w, h = state.h;
-
+void State::bricks_fill_grid(Random rs) {
     for (int y = h - 1; y >= 0; --y) {
         int run = 0;
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
-            if (state.grid[i1] & F_BOUND)
+            if (grid[i1] & F_BOUND)
                 continue;
 
             int i2 = (y + 1) * w + x - 1;
             int i3 = (y + 1) * w + x;
 
-            Cell n2 = (x == 0 || y == h - 1) ? F_BOUND : state.grid[i2];
+            Cell n2 = (x == 0 || y == h - 1) ? F_BOUND : grid[i2];
             if (!(n2 & F_BOUND))
                 n2 &= COL_MASK;
-            Cell n3 = (y == h - 1) ? F_BOUND : state.grid[i3];
+            Cell n3 = (y == h - 1) ? F_BOUND : grid[i3];
             if (!(n3 & F_BOUND))
                 n3 &= COL_MASK;
 
             if (run == 2 || (y != h - 1 && n2 != F_SHADE && n3 != F_SHADE) || rs.upto(3) == 0) {
-                state.grid[i1] = F_UNSHADE;
+                grid[i1] = F_UNSHADE;
                 run = 0;
             } else {
-                state.grid[i1] = F_SHADE;
+                grid[i1] = F_SHADE;
                 ++run;
             }
         }
     }
 }
 
-int bricks_build_numbers(State &state) {
+int State::bricks_build_numbers() {
     int total = 0;
-    int w = state.w, h = state.h;
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
-            Cell n = state.grid(x, y);
+            Cell n = grid(x, y);
             if (n == F_SHADE)
                 ++total;
             if (n == F_SHADE || (n & F_BOUND))
@@ -463,19 +467,19 @@ int bricks_build_numbers(State &state) {
             for (const auto &step : kSteps) {
                 int x2 = x + step.dx;
                 int y2 = y + step.dy;
-                if (!state.grid.in_bounds(x2, y2))
+                if (!grid.in_bounds(x2, y2))
                     continue;
-                if ((state.grid(x2, y2) & COL_MASK) == F_SHADE)
+                if ((grid(x2, y2) & COL_MASK) == F_SHADE)
                     ++shade;
             }
-            state.grid(x, y) = shade;
+            grid(x, y) = shade;
         }
     }
     return total;
 }
 
-void bricks_remove_numbers(State &state, int maxdiff, std::vector<Cell> &tempgrid, Random rs) {
-    int s = state.w * state.h;
+void State::bricks_remove_numbers(int maxdiff, std::vector<Cell> &tempgrid, Random rs) {
+    int s = w * h;
     std::vector<int> spaces(static_cast<std::size_t>(s));
     for (int j = 0; j < s; ++j)
         spaces[static_cast<std::size_t>(j)] = j;
@@ -483,15 +487,17 @@ void bricks_remove_numbers(State &state, int maxdiff, std::vector<Cell> &tempgri
     rs.shuffle(std::span<int>(spaces));
     for (int j = 0; j < s; ++j) {
         int i1 = spaces[static_cast<std::size_t>(j)];
-        Cell temp = state.grid[i1];
+        Cell temp = grid[i1];
         if (temp & F_BOUND)
             continue;
-        state.grid[i1] = F_EMPTY;
+        grid[i1] = F_EMPTY;
 
-        if (bricks_solve_game(state, maxdiff, &tempgrid, true, true) != STATUS_COMPLETE)
-            state.grid[i1] = temp;
+        if (bricks_solve_game(maxdiff, &tempgrid, true, true) != STATUS_COMPLETE)
+            grid[i1] = temp;
     }
 }
+
+namespace {
 
 /* **************** *
  * Drawing helpers  *
@@ -546,16 +552,13 @@ public:
         return std::make_unique<Params>(p.a, p.b, p.diff);
     }
 
-    struct ::preset_menu *preset_menu() const override {
-        struct ::preset_menu *menu = preset_menu_new();
+    std::unique_ptr<PresetMenu> preset_menu() const override {
+        auto menu = std::make_unique<PresetMenu>();
         for (const auto &spec : kPresets) {
             auto p = std::make_unique<Params>(spec.a, spec.b, spec.diff);
             std::string title = std::to_string(p->w) + "x" + std::to_string(p->h) +
                                 " " + kDiffNames[static_cast<std::size_t>(p->diff)];
-            preset_menu_add_preset(
-                menu,
-                detail::dup_std_string(title),
-                reinterpret_cast<game_params *>(static_cast<GameParams *>(p.release())));
+            menu->add_preset(std::move(title), std::move(p));
         }
         return menu;
     }
@@ -635,22 +638,22 @@ public:
         while (true) {
             bricks_apply_bounds(state.grid);
 
-            bricks_fill_grid(state, rs);
-            bricks_build_numbers(state);
+            state.bricks_fill_grid(rs);
+            state.bricks_build_numbers();
 
             /* Find ambiguous areas by solving the game, then filling in all unknown squares with a number */
-            bricks_solve_game(state, DIFF_EASY, &tempgrid, true, false);
-            int total = bricks_build_numbers(state);
+            state.bricks_solve_game(DIFF_EASY, &tempgrid, true, false);
+            int total = state.bricks_build_numbers();
 
             /* Enforce minimum percentage of shaded squares */
             if ((total * 1.0f) / spaces < kMinimumShaded)
                 continue;
 
-            bricks_remove_numbers(state, params.diff, tempgrid, rs);
+            state.bricks_remove_numbers(params.diff, tempgrid, rs);
 
             /* Enforce minimum difficulty */
             if (params.diff > DIFF_EASY && spaces > 6 &&
-                bricks_solve_game(state, DIFF_EASY, &tempgrid, true, true) == STATUS_COMPLETE)
+                state.bricks_solve_game(DIFF_EASY, &tempgrid, true, true) == STATUS_COMPLETE)
                 continue;
 
             break;
@@ -773,7 +776,7 @@ public:
         State solved = static_cast<const State &>(orig);
         int s = solved.w * solved.h;
 
-        bricks_solve_game(solved, DIFF_TRICKY, nullptr, true, true);
+        solved.bricks_solve_game(DIFF_TRICKY, nullptr, true, true);
         ValidateStatus result = bricks_validate(solved.grid, false);
 
         if (result == STATUS_INVALID) {
@@ -1233,7 +1236,7 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int w = state.w, h = state.h;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         int offsetx = 0, offsety = 0;
         game_set_offsets(h, tilesize, offsetx, offsety);
 
@@ -1303,7 +1306,7 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
@@ -1330,7 +1333,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::optional<std::string> aux;
@@ -1343,7 +1346,6 @@ int main(int argc, char *argv[]) {
         std::fputs(fmt.c_str(), stdout);
 
         std::printf("Game ID: %s\n", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");
@@ -1354,7 +1356,7 @@ int main(int argc, char *argv[]) {
         auto input = game.new_game(nullptr, *params, desc);
         auto &st = static_cast<State &>(*input);
 
-        bricks_solve_game(st, DIFF_TRICKY, nullptr, true, false);
+        st.bricks_solve_game(DIFF_TRICKY, nullptr, true, false);
 
         std::string fmt = game.text_format(st);
         std::fputs(fmt.c_str(), stdout);

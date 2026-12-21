@@ -92,19 +92,6 @@ constexpr unsigned long DS_NOTNEG     = 0x100;
 constexpr unsigned long DS_NOTNEU     = 0x200;
 constexpr unsigned long DS_FLASH      = 0x400;
 
-struct SFreeDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
-};
-
-MoveResult from_c_move(char *r) {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    if (r == nullptr) return MoveResult::none();
-    std::unique_ptr<char, SFreeDeleter> owned(r);
-    return MoveResult::move(std::string(owned.get()));
-}
-
 struct Params : Cloneable<Params, GameParams> {
     int w = 6;
     int h = 5;
@@ -127,7 +114,21 @@ struct Common {
           colcount(static_cast<std::size_t>(w * 3), 0) {}
 };
 
+enum RowOrCol { ROW, COLUMN };
+
+struct RowCol {
+    int i = 0;
+    int di = 0;
+    int n = 0;
+    int roworcol = ROW;
+    int num = 0;
+    int *targets = nullptr;
+    const char *name = nullptr;
+};
+
 struct State : Cloneable<State, GameState> {
+    using RowColFn = int (State::*)(RowCol, int *);
+
     int w = 0;
     int h = 0;
     int wh = 0;
@@ -146,6 +147,42 @@ struct State : Cloneable<State, GameState> {
     bool possible(int idx, int which) const noexcept {
         return !(flags[idx] & not_flag(which));
     }
+
+    void clear_state();
+    std::string generate_desc() const;
+    void append_hborder(std::string &out) const;
+    std::string format_text() const;
+    void game_debug(const char *desc) const;
+    RowCol mkrowcol(int num, int roworcol) const;
+    int count_rowcol(int num, int roworcol, int which) const;
+    void check_rowcol(int num, int roworcol, int which, bool &wrong, bool &incomplete) const;
+    int check_completion();
+    void solve_clearflags();
+    int solve_unflag(int i, int which, const char *why, const RowCol *rc);
+    int solve_unflag_surrounds(int i, int which);
+    int solve_set(int i, int which, const char *why, const RowCol *rc);
+    void solve_counts(RowCol rc, int *counts, int *unset) const;
+    int solve_checkfull(RowCol rc, int *counts);
+    int solve_startflags();
+    int solve_rowcols(RowColFn fn);
+    int solve_force();
+    int solve_neither();
+    int solve_advancedfull(RowCol rc, int *counts);
+    int solve_nonneutral(RowCol rc, int *counts);
+    int solve_oddlength(RowCol rc, int *counts);
+    int solve_countdominoes_neutral(RowCol rc, int *counts);
+    int solve_domino_count(RowCol rc, int i, int which) const;
+    int solve_countdominoes_nonneutral(RowCol rc, int *counts);
+    int solve_state(int diff);
+    std::string game_state_diff(const State &dst, bool issolve) const;
+    void solve_from_aux(std::string_view aux);
+    int solve_unnumbered();
+    int lay_dominoes(Random rs, std::vector<int> &scratch);
+    void gen_game(Random rs);
+    std::string generate_aux() const;
+    bool is_clue(int x, int y) const noexcept;
+    int clue_index(int x, int y) const noexcept;
+    int get_count_color(int rowcol, int which, int index, int target) const;
 };
 
 struct UI : GameUI {
@@ -184,20 +221,24 @@ constexpr std::array<PresetDef, 8> kPresets = {{
     { 10, 9, DIFF_TRICKY, true  },
 }};
 
-void clear_state(State &ret) {
-    ret.solved = false;
-    ret.completed = false;
-    ret.numbered = false;
+} // namespace
 
-    std::fill(ret.common->rowcount.begin(), ret.common->rowcount.end(), 0);
-    std::fill(ret.common->colcount.begin(), ret.common->colcount.end(), 0);
-    std::fill(ret.counts_done.begin(), ret.counts_done.end(), false);
+void State::clear_state() {
+    solved = false;
+    completed = false;
+    numbered = false;
 
-    ret.grid.fill(EMPTY);
-    ret.flags.fill(0);
-    for (int i = 0; i < ret.wh; ++i)
-        ret.common->dominoes[i] = i;
+    std::fill(common->rowcount.begin(), common->rowcount.end(), 0);
+    std::fill(common->colcount.begin(), common->colcount.end(), 0);
+    std::fill(counts_done.begin(), counts_done.end(), false);
+
+    grid.fill(EMPTY);
+    flags.fill(0);
+    for (int i = 0; i < wh; ++i)
+        common->dominoes[i] = i;
 }
+
+namespace {
 
 std::unique_ptr<State> new_state(int w, int h) {
     auto ret = std::make_unique<State>();
@@ -208,7 +249,7 @@ std::unique_ptr<State> new_state(int w, int h) {
     ret->flags.resize(w, h, 0);
     ret->counts_done.assign(static_cast<std::size_t>((h + w) * 2), false);
     ret->common = std::make_shared<Common>(w, h);
-    clear_state(*ret);
+    ret->clear_state();
     return ret;
 }
 
@@ -339,24 +380,25 @@ std::unique_ptr<State> new_game_int(const Params &params, const char *desc,
     return state;
 }
 
-std::string generate_desc(const State &st) {
-    int w = st.w, h = st.h;
-    std::string desc;
-    desc.reserve(static_cast<std::size_t>(st.wh + 2 * (w + h) + 4));
+} // namespace
 
-    for (int x = 0; x < w; ++x) desc.push_back(n2c(st.common->colcount[x * 3 + POSITIVE]));
+std::string State::generate_desc() const {
+    std::string desc;
+    desc.reserve(static_cast<std::size_t>(wh + 2 * (w + h) + 4));
+
+    for (int x = 0; x < w; ++x) desc.push_back(n2c(common->colcount[x * 3 + POSITIVE]));
     desc.push_back(',');
-    for (int y = 0; y < h; ++y) desc.push_back(n2c(st.common->rowcount[y * 3 + POSITIVE]));
+    for (int y = 0; y < h; ++y) desc.push_back(n2c(common->rowcount[y * 3 + POSITIVE]));
     desc.push_back(',');
-    for (int x = 0; x < w; ++x) desc.push_back(n2c(st.common->colcount[x * 3 + NEGATIVE]));
+    for (int x = 0; x < w; ++x) desc.push_back(n2c(common->colcount[x * 3 + NEGATIVE]));
     desc.push_back(',');
-    for (int y = 0; y < h; ++y) desc.push_back(n2c(st.common->rowcount[y * 3 + NEGATIVE]));
+    for (int y = 0; y < h; ++y) desc.push_back(n2c(common->rowcount[y * 3 + NEGATIVE]));
     desc.push_back(',');
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int idx = y * w + x;
-            int other = st.common->dominoes[idx];
+            int other = common->dominoes[idx];
             if (other == idx) desc.push_back('*');
             else if (other == idx + 1) desc.push_back('L');
             else if (other == idx - 1) desc.push_back('R');
@@ -368,102 +410,89 @@ std::string generate_desc(const State &st) {
     return desc;
 }
 
-void append_hborder(const State &state, std::string &out) {
+void State::append_hborder(std::string &out) const {
     out += " +";
-    out.append(static_cast<std::size_t>(state.w * 2 - 1), '-');
+    out.append(static_cast<std::size_t>(w * 2 - 1), '-');
     out += "+\n";
 }
 
-std::string format_text(const State &state) {
+std::string State::format_text() const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>((state.w * 2 + 4) * (state.h * 2 + 4) + 2));
+    ret.reserve(static_cast<std::size_t>((w * 2 + 4) * (h * 2 + 4) + 2));
 
     ret.push_back('+');
-    for (int x = 0; x < state.w; ++x) {
+    for (int x = 0; x < w; ++x) {
         ret.push_back(' ');
-        ret.push_back(n2c(state.common->colcount[x * 3 + POSITIVE]));
+        ret.push_back(n2c(common->colcount[x * 3 + POSITIVE]));
     }
     ret.push_back('\n');
 
-    append_hborder(state, ret);
+    append_hborder(ret);
 
-    for (int y = 0; y < state.h; ++y) {
-        ret.push_back(n2c(state.common->rowcount[y * 3 + POSITIVE]));
+    for (int y = 0; y < h; ++y) {
+        ret.push_back(n2c(common->rowcount[y * 3 + POSITIVE]));
         ret.push_back('|');
-        for (int x = 0; x < state.w; ++x) {
-            int i = y * state.w + x;
-            char ch = (state.common->dominoes[i] == i) ? '#' :
-                      (state.grid[i] == POSITIVE)      ? '+' :
-                      (state.grid[i] == NEGATIVE)      ? '-' :
-                      (state.flags[i] & GS_SET)        ? '*' : ' ';
+        for (int x = 0; x < w; ++x) {
+            int i = y * w + x;
+            char ch = (common->dominoes[i] == i) ? '#' :
+                      (grid[i] == POSITIVE)      ? '+' :
+                      (grid[i] == NEGATIVE)      ? '-' :
+                      (flags[i] & GS_SET)        ? '*' : ' ';
             ret.push_back(ch);
-            if (x < state.w - 1)
-                ret.push_back(state.common->dominoes[i] == i + 1 ? ' ' : '|');
+            if (x < w - 1)
+                ret.push_back(common->dominoes[i] == i + 1 ? ' ' : '|');
         }
         ret.push_back('|');
-        ret.push_back(n2c(state.common->rowcount[y * 3 + NEGATIVE]));
+        ret.push_back(n2c(common->rowcount[y * 3 + NEGATIVE]));
         ret.push_back('\n');
 
-        if (y < state.h - 1) {
+        if (y < h - 1) {
             ret += " |";
-            for (int x = 0; x < state.w; ++x) {
-                int i = y * state.w + x;
-                ret.push_back(state.common->dominoes[i] == i + state.w ? ' ' : '-');
-                if (x < state.w - 1)
+            for (int x = 0; x < w; ++x) {
+                int i = y * w + x;
+                ret.push_back(common->dominoes[i] == i + w ? ' ' : '-');
+                if (x < w - 1)
                     ret.push_back('+');
             }
             ret += "|\n";
         }
     }
 
-    append_hborder(state, ret);
+    append_hborder(ret);
 
     ret.push_back(' ');
-    for (int x = 0; x < state.w; ++x) {
+    for (int x = 0; x < w; ++x) {
         ret.push_back(' ');
-        ret.push_back(n2c(state.common->colcount[x * 3 + NEGATIVE]));
+        ret.push_back(n2c(common->colcount[x * 3 + NEGATIVE]));
     }
     ret += " -\n";
     return ret;
 }
 
-void game_debug(const State &state, const char *desc) {
+void State::game_debug(const char *desc) const {
 #ifdef DEBUGGING
-    std::string fmt = format_text(state);
+    std::string fmt = format_text();
     debug(("%s:\n%s\n", desc, fmt.c_str()));
 #else
-    (void)state;
     (void)desc;
 #endif
 }
 
-enum RowOrCol { ROW, COLUMN };
-
-struct RowCol {
-    int i = 0;
-    int di = 0;
-    int n = 0;
-    int roworcol = ROW;
-    int num = 0;
-    int *targets = nullptr;
-    const char *name = nullptr;
-};
-
-RowCol mkrowcol(const State &state, int num, int roworcol) {
+RowCol State::mkrowcol(int num, int roworcol) const {
     RowCol rc;
     rc.roworcol = roworcol;
     rc.num = num;
     if (roworcol == ROW) {
-        rc.i = num * state.w;
+        rc.i = num * w;
         rc.di = 1;
-        rc.n = state.w;
-        rc.targets = &state.common->rowcount[num * 3];
+        rc.n = w;
+        rc.targets = &common->rowcount[num * 3];
         rc.name = "row";
     } else if (roworcol == COLUMN) {
         rc.i = num;
-        rc.di = state.w;
-        rc.n = state.h;
-        rc.targets = &state.common->colcount[num * 3];
+        rc.di = w;
+        rc.n = h;
+        rc.targets = &common->colcount[num * 3];
         rc.name = "column";
     } else {
         assert(!"unknown roworcol");
@@ -471,42 +500,41 @@ RowCol mkrowcol(const State &state, int num, int roworcol) {
     return rc;
 }
 
-int count_rowcol(const State &state, int num, int roworcol, int which) {
+int State::count_rowcol(int num, int roworcol, int which) const {
     int count = 0;
-    RowCol rc = mkrowcol(state, num, roworcol);
+    RowCol rc = mkrowcol(num, roworcol);
     for (int j = 0; j < rc.n; ++j, rc.i += rc.di) {
         if (which < 0) {
-            if (state.grid[rc.i] == EMPTY && !(state.flags[rc.i] & GS_SET))
+            if (grid[rc.i] == EMPTY && !(flags[rc.i] & GS_SET))
                 ++count;
-        } else if (state.grid[rc.i] == which) {
+        } else if (grid[rc.i] == which) {
             ++count;
         }
     }
     return count;
 }
 
-void check_rowcol(const State &state, int num, int roworcol, int which,
-                  bool &wrong, bool &incomplete) {
-    int target = mkrowcol(state, num, roworcol).targets[which];
+void State::check_rowcol(int num, int roworcol, int which,
+                         bool &wrong, bool &incomplete) const {
+    int target = mkrowcol(num, roworcol).targets[which];
     if (target == -1) return;
-    int count = count_rowcol(state, num, roworcol, which);
+    int count = count_rowcol(num, roworcol, which);
     if (count < target) incomplete = true;
     if (count > target) wrong = true;
 }
 
-int check_completion(State &state) {
-    int w = state.w, h = state.h;
+int State::check_completion() {
     bool wrong = false, incomplete = false;
 
     for (int which = POSITIVE, j = 0; j < 2; which = opposite(which), ++j) {
         for (int i = 0; i < w; ++i)
-            check_rowcol(state, i, COLUMN, which, wrong, incomplete);
+            check_rowcol(i, COLUMN, which, wrong, incomplete);
         for (int i = 0; i < h; ++i)
-            check_rowcol(state, i, ROW, which, wrong, incomplete);
+            check_rowcol(i, ROW, which, wrong, incomplete);
     }
 
-    for (int i = 0; i < state.wh; ++i)
-        state.flags[i] &= ~GS_ERROR;
+    for (int i = 0; i < wh; ++i)
+        flags[i] &= ~GS_ERROR;
 
     constexpr std::array<int, 4> kDx = { 0, 0, -1, 1 };
     constexpr std::array<int, 4> kDy = { -1, 1, 0, 0 };
@@ -514,18 +542,18 @@ int check_completion(State &state) {
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
             int idx = y * w + x;
-            if (state.common->dominoes[idx] == idx)
+            if (common->dominoes[idx] == idx)
                 continue;
-            if (!(state.flags[idx] & GS_SET))
+            if (!(flags[idx] & GS_SET))
                 incomplete = true;
-            int which = state.grid[idx];
+            int which = grid[idx];
             if (which != NEUTRAL) {
                 for (int d = 0; d < 4; ++d) {
                     int xx = x + kDx[d], yy = y + kDy[d];
-                    if (state.in_grid(xx, yy) && state.grid(xx, yy) == which) {
+                    if (in_grid(xx, yy) && grid(xx, yy) == which) {
                         wrong = true;
-                        state.flags(xx, yy) |= GS_ERROR;
-                        state.flags[idx] |= GS_ERROR;
+                        flags(xx, yy) |= GS_ERROR;
+                        flags[idx] |= GS_ERROR;
                     }
                 }
             }
@@ -534,47 +562,48 @@ int check_completion(State &state) {
     return wrong ? -1 : incomplete ? 0 : 1;
 }
 
+namespace {
+
 constexpr std::array<int, 4> kDx = { -1, 1, 0, 0 };
 constexpr std::array<int, 4> kDy = { 0, 0, -1, 1 };
 
-void solve_clearflags(State &state) {
-    for (int i = 0; i < state.wh; ++i) {
-        state.flags[i] &= ~GS_NOTMASK;
-        if (state.common->dominoes[i] != i)
-            state.flags[i] &= ~GS_SET;
+} // namespace
+
+void State::solve_clearflags() {
+    for (int i = 0; i < wh; ++i) {
+        flags[i] &= ~GS_NOTMASK;
+        if (common->dominoes[i] != i)
+            flags[i] &= ~GS_SET;
     }
 }
 
-int solve_unflag(State &state, int i, int which, const char *why, const RowCol *rc) {
+int State::solve_unflag(int i, int which, const char *why, const RowCol *rc) {
     int ret = 0;
-#if defined DEBUGGING || defined STANDALONE_SOLVER
-    int w = state.w;
-#endif
-    assert(i >= 0 && i < state.wh);
-    int ii = state.common->dominoes[i];
+    assert(i >= 0 && i < wh);
+    int ii = common->dominoes[i];
     if (ii == i) return 0;
 
     if (rc)
         debug(("solve_unflag: (%d,%d) for %s %d", i % w, i / w, rc->name, rc->num));
 
-    if ((state.flags[i] & GS_SET) && (state.grid[i] == which)) {
+    if ((flags[i] & GS_SET) && (grid[i] == which)) {
         debug(("solve_unflag: (%d,%d) already %s, cannot unflag (for %s).",
                i % w, i / w, cell_name(which), why));
         return -1;
     }
-    if ((state.flags[ii] & GS_SET) && (state.grid[ii] == opposite(which))) {
+    if ((flags[ii] & GS_SET) && (grid[ii] == opposite(which))) {
         debug(("solve_unflag: (%d,%d) opposite already %s, cannot unflag (for %s).",
                ii % w, ii / w, cell_name(opposite(which)), why));
         return -1;
     }
-    if (state.possible(i, which)) {
-        state.flags[i] |= not_flag(which);
+    if (possible(i, which)) {
+        flags[i] |= not_flag(which);
         ++ret;
         debug(("solve_unflag: (%d,%d) CANNOT be %s (%s)",
                i % w, i / w, cell_name(which), why));
     }
-    if (state.possible(ii, opposite(which))) {
-        state.flags[ii] |= not_flag(opposite(which));
+    if (possible(ii, opposite(which))) {
+        flags[ii] |= not_flag(opposite(which));
         ++ret;
         debug(("solve_unflag: (%d,%d) CANNOT be %s (%s, other half)",
                ii % w, ii / w, cell_name(opposite(which)), why));
@@ -592,42 +621,39 @@ int solve_unflag(State &state, int i, int which, const char *why, const RowCol *
     return ret;
 }
 
-int solve_unflag_surrounds(State &state, int i, int which) {
-    int x = i % state.w, y = i / state.w;
-    assert(state.in_grid(x, y));
+int State::solve_unflag_surrounds(int i, int which) {
+    int x = i % w, y = i / w;
+    assert(in_grid(x, y));
     for (int j = 0; j < 4; ++j) {
         int xx = x + kDx[j], yy = y + kDy[j];
-        if (!state.in_grid(xx, yy)) continue;
-        int ii = yy * state.w + xx;
-        if (solve_unflag(state, ii, which, "adjacent to set cell", nullptr) < 0)
+        if (!in_grid(xx, yy)) continue;
+        int ii = yy * w + xx;
+        if (solve_unflag(ii, which, "adjacent to set cell", nullptr) < 0)
             return -1;
     }
     return 0;
 }
 
-int solve_set(State &state, int i, int which, const char *why, const RowCol *rc) {
-#if defined DEBUGGING || defined STANDALONE_SOLVER
-    int w = state.w;
-#endif
-    int ii = state.common->dominoes[i];
+int State::solve_set(int i, int which, const char *why, const RowCol *rc) {
+    int ii = common->dominoes[i];
 
-    if (state.flags[i] & GS_SET) {
-        if (state.grid[i] == which)
+    if (flags[i] & GS_SET) {
+        if (grid[i] == which)
             return 0;
         debug(("solve_set: (%d,%d) is held and %s, cannot set to %s",
-               i % w, i / w, cell_name(state.grid[i]), cell_name(which)));
+               i % w, i / w, cell_name(grid[i]), cell_name(which)));
         return -1;
     }
-    if ((state.flags[ii] & GS_SET) && state.grid[ii] != opposite(which)) {
+    if ((flags[ii] & GS_SET) && grid[ii] != opposite(which)) {
         debug(("solve_set: (%d,%d) opposite is held and %s, cannot set to %s",
-               ii % w, ii / w, cell_name(state.grid[ii]), cell_name(opposite(which))));
+               ii % w, ii / w, cell_name(grid[ii]), cell_name(opposite(which))));
         return -1;
     }
-    if (!state.possible(i, which)) {
+    if (!possible(i, which)) {
         debug(("solve_set: (%d,%d) NOT %s, cannot set.", i % w, i / w, cell_name(which)));
         return -1;
     }
-    if (!state.possible(ii, opposite(which))) {
+    if (!possible(ii, opposite(which))) {
         debug(("solve_set: (%d,%d) NOT %s, cannot set (%d,%d).",
                ii % w, ii / w, cell_name(opposite(which)), i % w, i / w));
         return -1;
@@ -650,20 +676,20 @@ int solve_set(State &state, int i, int which, const char *why, const RowCol *rc)
            i % w, i / w, cell_name(which), why));
 
     if (which != NEUTRAL) {
-        if (solve_unflag_surrounds(state, i, which) < 0) return -1;
-        if (solve_unflag_surrounds(state, ii, opposite(which)) < 0) return -1;
+        if (solve_unflag_surrounds(i, which) < 0) return -1;
+        if (solve_unflag_surrounds(ii, opposite(which)) < 0) return -1;
     }
 
-    state.grid[i] = which;
-    state.grid[ii] = opposite(which);
-    state.flags[i] |= GS_SET;
-    state.flags[ii] |= GS_SET;
+    grid[i] = which;
+    grid[ii] = opposite(which);
+    flags[i] |= GS_SET;
+    flags[ii] |= GS_SET;
 
     debug(("solve_set: (%d,%d) set to %s (%s)", i % w, i / w, cell_name(which), why));
     return 1;
 }
 
-void solve_counts(const State &state, RowCol rc, int *counts, int *unset) {
+void State::solve_counts(RowCol rc, int *counts, int *unset) const {
     assert(counts);
     for (int i = 0; i < 4; ++i) {
         counts[i] = 0;
@@ -671,23 +697,23 @@ void solve_counts(const State &state, RowCol rc, int *counts, int *unset) {
     }
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) {
-            assert(state.grid[i] < 3);
-            ++counts[state.grid[i]];
+        if (flags[i] & GS_SET) {
+            assert(grid[i] < 3);
+            ++counts[grid[i]];
         } else if (unset) {
             for (int which = 0; which <= 2; ++which)
-                if (state.possible(i, which))
+                if (possible(i, which))
                     ++unset[which];
         }
     }
 }
 
-int solve_checkfull(State &state, RowCol rc, int *counts) {
+int State::solve_checkfull(RowCol rc, int *counts) {
     int starti = rc.i, didsth = 0;
     int unset[4];
 
-    assert(state.numbered);
-    solve_counts(state, rc, counts, unset);
+    assert(numbered);
+    solve_counts(rc, counts, unset);
 
     for (int which = 0; which <= 2; ++which) {
         int target = rc.targets[which];
@@ -700,17 +726,17 @@ int solve_checkfull(State &state, RowCol rc, int *counts) {
         }
         if (target == counts[which]) {
             for (rc.i = starti; rc.i < starti + rc.n * rc.di; rc.i += rc.di) {
-                if (state.flags[rc.i] & GS_SET) continue;
-                if (!state.possible(rc.i, which)) continue;
-                if (solve_unflag(state, rc.i, which, "row/col full", &rc) < 0)
+                if (flags[rc.i] & GS_SET) continue;
+                if (!possible(rc.i, which)) continue;
+                if (solve_unflag(rc.i, which, "row/col full", &rc) < 0)
                     return -1;
                 didsth = 1;
             }
         } else if ((target - counts[which]) == unset[which]) {
             for (rc.i = starti; rc.i < starti + rc.n * rc.di; rc.i += rc.di) {
-                if (state.flags[rc.i] & GS_SET) continue;
-                if (!state.possible(rc.i, which)) continue;
-                if (solve_set(state, rc.i, which, "row/col needs all unset", &rc) < 0)
+                if (flags[rc.i] & GS_SET) continue;
+                if (!possible(rc.i, which)) continue;
+                if (solve_set(rc.i, which, "row/col needs all unset", &rc) < 0)
                     return -1;
                 didsth = 1;
             }
@@ -719,13 +745,13 @@ int solve_checkfull(State &state, RowCol rc, int *counts) {
     return didsth;
 }
 
-int solve_startflags(State &state) {
-    for (int x = 0; x < state.w; ++x) {
-        for (int y = 0; y < state.h; ++y) {
-            int i = y * state.w + x;
-            if (state.common->dominoes[i] == i) continue;
-            if (state.grid[i] != NEUTRAL || (state.flags[i] & GS_SET)) {
-                if (solve_set(state, i, state.grid[i], "initial set-and-hold", nullptr) < 0)
+int State::solve_startflags() {
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int i = y * w + x;
+            if (common->dominoes[i] == i) continue;
+            if (grid[i] != NEUTRAL || (flags[i] & GS_SET)) {
+                if (solve_set(i, grid[i], "initial set-and-hold", nullptr) < 0)
                     return -1;
             }
         }
@@ -733,42 +759,40 @@ int solve_startflags(State &state) {
     return 0;
 }
 
-using RowColFn = int (*)(State &, RowCol, int *);
-
-int solve_rowcols(State &state, RowColFn fn) {
+int State::solve_rowcols(RowColFn fn) {
     int didsth = 0;
     int counts[4];
 
-    for (int x = 0; x < state.w; ++x) {
-        RowCol rc = mkrowcol(state, x, COLUMN);
-        solve_counts(state, rc, counts, nullptr);
-        int ret = fn(state, rc, counts);
+    for (int x = 0; x < w; ++x) {
+        RowCol rc = mkrowcol(x, COLUMN);
+        solve_counts(rc, counts, nullptr);
+        int ret = (this->*fn)(rc, counts);
         if (ret < 0) return ret;
         didsth += ret;
     }
-    for (int y = 0; y < state.h; ++y) {
-        RowCol rc = mkrowcol(state, y, ROW);
-        solve_counts(state, rc, counts, nullptr);
-        int ret = fn(state, rc, counts);
+    for (int y = 0; y < h; ++y) {
+        RowCol rc = mkrowcol(y, ROW);
+        solve_counts(rc, counts, nullptr);
+        int ret = (this->*fn)(rc, counts);
         if (ret < 0) return ret;
         didsth += ret;
     }
     return didsth;
 }
 
-int solve_force(State &state) {
+int State::solve_force() {
     int didsth = 0;
-    for (int i = 0; i < state.wh; ++i) {
-        if (state.flags[i] & GS_SET) continue;
-        if (state.common->dominoes[i] == i) continue;
+    for (int i = 0; i < wh; ++i) {
+        if (flags[i] & GS_SET) continue;
+        if (common->dominoes[i] == i) continue;
 
-        unsigned int f = state.flags[i] & GS_NOTMASK;
+        unsigned int f = flags[i] & GS_NOTMASK;
         int which = -1;
         if (f == (GS_NOTPOSITIVE | GS_NOTNEGATIVE)) which = NEUTRAL;
         if (f == (GS_NOTPOSITIVE | GS_NOTNEUTRAL))  which = NEGATIVE;
         if (f == (GS_NOTNEGATIVE | GS_NOTNEUTRAL))  which = POSITIVE;
         if (which != -1) {
-            if (solve_set(state, i, which, "forced by flags", nullptr) < 0)
+            if (solve_set(i, which, "forced by flags", nullptr) < 0)
                 return -1;
             didsth = 1;
         }
@@ -776,16 +800,16 @@ int solve_force(State &state) {
     return didsth;
 }
 
-int solve_neither(State &state) {
+int State::solve_neither() {
     int didsth = 0;
-    for (int i = 0; i < state.wh; ++i) {
-        if (state.flags[i] & GS_SET) continue;
-        int j = state.common->dominoes[i];
+    for (int i = 0; i < wh; ++i) {
+        if (flags[i] & GS_SET) continue;
+        int j = common->dominoes[i];
         if (i == j) continue;
 
-        if (((state.flags[i] & GS_NOTPOSITIVE) && (state.flags[j] & GS_NOTPOSITIVE)) ||
-            ((state.flags[i] & GS_NOTNEGATIVE) && (state.flags[j] & GS_NOTNEGATIVE))) {
-            if (solve_set(state, i, NEUTRAL, "neither tile magnet", nullptr) < 0)
+        if (((flags[i] & GS_NOTPOSITIVE) && (flags[j] & GS_NOTPOSITIVE)) ||
+            ((flags[i] & GS_NOTNEGATIVE) && (flags[j] & GS_NOTNEGATIVE))) {
+            if (solve_set(i, NEUTRAL, "neither tile magnet", nullptr) < 0)
                 return -1;
             didsth = 1;
         }
@@ -793,7 +817,7 @@ int solve_neither(State &state) {
     return didsth;
 }
 
-int solve_advancedfull(State &state, RowCol rc, int *counts) {
+int State::solve_advancedfull(RowCol rc, int *counts) {
     int nfound = 0, ret = 0;
     bool clearpos = false, clearneg = false;
 
@@ -804,19 +828,19 @@ int solve_advancedfull(State &state, RowCol rc, int *counts) {
         return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j)
-        state.flags[i] &= ~GS_MARK;
+        flags[i] &= ~GS_MARK;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) continue;
-        if (state.common->dominoes[i] != i + rc.di) continue;
-        if (((state.flags[i] & GS_NOTMASK) != GS_NOTNEUTRAL) ||
-            ((state.flags[i + rc.di] & GS_NOTMASK) != GS_NOTNEUTRAL))
+        if (flags[i] & GS_SET) continue;
+        if (common->dominoes[i] != i + rc.di) continue;
+        if (((flags[i] & GS_NOTMASK) != GS_NOTNEUTRAL) ||
+            ((flags[i + rc.di] & GS_NOTMASK) != GS_NOTNEUTRAL))
             continue;
 
         debug(("Domino in %s %d at (%d,%d) must be polarised.",
-               rc.name, rc.num, i % state.w, i / state.w));
-        state.flags[i] |= GS_MARK;
-        state.flags[i + rc.di] |= GS_MARK;
+               rc.name, rc.num, i % w, i / w));
+        flags[i] |= GS_MARK;
+        flags[i + rc.di] |= GS_MARK;
         ++nfound;
     }
     if (nfound == 0) return 0;
@@ -835,16 +859,16 @@ int solve_advancedfull(State &state, RowCol rc, int *counts) {
     if (!clearpos && !clearneg) return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) continue;
-        if (state.flags[i] & GS_MARK) continue;
+        if (flags[i] & GS_SET) continue;
+        if (flags[i] & GS_MARK) continue;
 
-        if (clearpos && !(state.flags[i] & GS_NOTPOSITIVE)) {
-            if (solve_unflag(state, i, POSITIVE, "row/col full (+ve) [tricky]", &rc) < 0)
+        if (clearpos && !(flags[i] & GS_NOTPOSITIVE)) {
+            if (solve_unflag(i, POSITIVE, "row/col full (+ve) [tricky]", &rc) < 0)
                 return -1;
             ++ret;
         }
-        if (clearneg && !(state.flags[i] & GS_NOTNEGATIVE)) {
-            if (solve_unflag(state, i, NEGATIVE, "row/col full (-ve) [tricky]", &rc) < 0)
+        if (clearneg && !(flags[i] & GS_NOTNEGATIVE)) {
+            if (solve_unflag(i, NEGATIVE, "row/col full (-ve) [tricky]", &rc) < 0)
                 return -1;
             ++ret;
         }
@@ -852,16 +876,16 @@ int solve_advancedfull(State &state, RowCol rc, int *counts) {
     return ret;
 }
 
-int solve_nonneutral(State &state, RowCol rc, int *counts) {
+int State::solve_nonneutral(RowCol rc, int *counts) {
     int ret = 0;
     if (rc.targets[NEUTRAL] != counts[NEUTRAL] + 1)
         return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) continue;
-        if (state.common->dominoes[i] != i + rc.di) continue;
-        if (!(state.flags[i] & GS_NOTNEUTRAL)) {
-            if (solve_unflag(state, i, NEUTRAL, "single neutral in row/col [tricky]", &rc) < 0)
+        if (flags[i] & GS_SET) continue;
+        if (common->dominoes[i] != i + rc.di) continue;
+        if (!(flags[i] & GS_NOTNEUTRAL)) {
+            if (solve_unflag(i, NEUTRAL, "single neutral in row/col [tricky]", &rc) < 0)
                 return -1;
             ++ret;
         }
@@ -869,7 +893,7 @@ int solve_nonneutral(State &state, RowCol rc, int *counts) {
     return ret;
 }
 
-int solve_oddlength(State &state, RowCol rc, int *counts) {
+int State::solve_oddlength(RowCol rc, int *counts) {
     int start = -1, length = 0, startodd = -1;
     bool inempty = false;
 
@@ -884,13 +908,13 @@ int solve_oddlength(State &state, RowCol rc, int *counts) {
     else return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) {
+        if (flags[i] & GS_SET) {
             if (inempty) {
                 if (length % 2) {
                     if (startodd != -1) {
                         debug(("%s %d has >1 odd-length sections, starting at %d,%d and %d,%d.",
-                               rc.name, rc.num, startodd % state.w, startodd / state.w,
-                               start % state.w, start / state.w));
+                               rc.name, rc.num, startodd % w, startodd / w,
+                               start % w, start / w));
                         return 0;
                     }
                     startodd = start;
@@ -910,19 +934,19 @@ int solve_oddlength(State &state, RowCol rc, int *counts) {
     if (inempty && (length % 2)) {
         if (startodd != -1) {
             debug(("%s %d has >1 odd-length sections, starting at %d,%d and %d,%d.",
-                   rc.name, rc.num, startodd % state.w, startodd / state.w,
-                   start % state.w, start / state.w));
+                   rc.name, rc.num, startodd % w, startodd / w,
+                   start % w, start / w));
             return 0;
         }
         startodd = start;
     }
     if (startodd != -1)
-        return solve_set(state, startodd, extra, "odd-length section start", &rc);
+        return solve_set(startodd, extra, "odd-length section start", &rc);
 
     return 0;
 }
 
-int solve_countdominoes_neutral(State &state, RowCol rc, int *counts) {
+int State::solve_countdominoes_neutral(RowCol rc, int *counts) {
     int ndom = 0, ret = 0;
     bool nonn = false;
 
@@ -930,9 +954,9 @@ int solve_countdominoes_neutral(State &state, RowCol rc, int *counts) {
         return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) continue;
-        assert(state.grid[i] == EMPTY);
-        if (state.common->dominoes[i] == i || state.common->dominoes[i] == i - rc.di)
+        if (flags[i] & GS_SET) continue;
+        assert(grid[i] == EMPTY);
+        if (common->dominoes[i] == i || common->dominoes[i] == i - rc.di)
             continue;
         ++ndom;
     }
@@ -944,9 +968,9 @@ int solve_countdominoes_neutral(State &state, RowCol rc, int *counts) {
     if (!nonn) return 0;
 
     for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-        if (state.flags[i] & GS_SET) continue;
-        if (!(state.flags[i] & GS_NOTNEUTRAL)) {
-            if (solve_unflag(state, i, NEUTRAL, "all dominoes +/- [tricky]", &rc) < 0)
+        if (flags[i] & GS_SET) continue;
+        if (!(flags[i] & GS_NOTNEUTRAL)) {
+            if (solve_unflag(i, NEUTRAL, "all dominoes +/- [tricky]", &rc) < 0)
                 return -1;
             ++ret;
         }
@@ -954,28 +978,28 @@ int solve_countdominoes_neutral(State &state, RowCol rc, int *counts) {
     return ret;
 }
 
-int solve_domino_count(const State &state, RowCol rc, int i, int which) {
-    if (state.common->dominoes[i] == i || state.common->dominoes[i] == i - rc.di)
+int State::solve_domino_count(RowCol rc, int i, int which) const {
+    if (common->dominoes[i] == i || common->dominoes[i] == i - rc.di)
         return 0;
-    if (state.flags[i] & GS_SET)
+    if (flags[i] & GS_SET)
         return 0;
 
     int nposs = 0;
-    if (state.possible(i, which))
+    if (possible(i, which))
         ++nposs;
-    if (state.common->dominoes[i] == i + rc.di && state.possible(i + rc.di, which))
+    if (common->dominoes[i] == i + rc.di && possible(i + rc.di, which))
         ++nposs;
     return nposs;
 }
 
-int solve_countdominoes_nonneutral(State &state, RowCol rc, int *counts) {
+int State::solve_countdominoes_nonneutral(RowCol rc, int *counts) {
     int ndom = 0, didsth = 0;
 
-    for (int which = POSITIVE, w = 0; w < 2; which = opposite(which), ++w) {
+    for (int which = POSITIVE, wi = 0; wi < 2; which = opposite(which), ++wi) {
         if (rc.targets[which] == -1) continue;
 
         for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-            if (solve_domino_count(state, rc, i, which) > 0)
+            if (solve_domino_count(rc, i, which) > 0)
                 ++ndom;
         }
 
@@ -983,16 +1007,16 @@ int solve_countdominoes_nonneutral(State &state, RowCol rc, int *counts) {
             continue;
 
         for (int i = rc.i, j = 0; j < rc.n; i += rc.di, ++j) {
-            if (solve_domino_count(state, rc, i, which) == 1) {
+            if (solve_domino_count(rc, i, which) == 1) {
                 int toset;
-                if (state.possible(i, which)) {
+                if (possible(i, which)) {
                     toset = i;
                 } else {
-                    assert(state.common->dominoes[i] == i + rc.di);
-                    assert(state.possible(i + rc.di, which));
+                    assert(common->dominoes[i] == i + rc.di);
+                    assert(possible(i + rc.di, which));
                     toset = i + rc.di;
                 }
-                if (solve_set(state, toset, which, "all empty dominoes need +/- [tricky]", &rc) < 0)
+                if (solve_set(toset, which, "all empty dominoes need +/- [tricky]", &rc) < 0)
                     return -1;
                 ++didsth;
             }
@@ -1001,64 +1025,64 @@ int solve_countdominoes_nonneutral(State &state, RowCol rc, int *counts) {
     return didsth;
 }
 
-int solve_state(State &state, int diff) {
+int State::solve_state(int diff) {
     debug(("solve_state, difficulty %s", kDiffNames[diff]));
 
-    solve_clearflags(state);
-    if (solve_startflags(state) < 0) return -1;
+    solve_clearflags();
+    if (solve_startflags() < 0) return -1;
 
     while (true) {
-        int ret = solve_force(state);
+        int ret = solve_force();
         if (ret > 0) continue;
         if (ret < 0) return -1;
 
-        ret = solve_neither(state);
+        ret = solve_neither();
         if (ret > 0) continue;
         if (ret < 0) return -1;
 
-        ret = solve_rowcols(state, solve_checkfull);
+        ret = solve_rowcols(&State::solve_checkfull);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
-        ret = solve_rowcols(state, solve_oddlength);
+        ret = solve_rowcols(&State::solve_oddlength);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
         if (diff < DIFF_TRICKY) break;
 
-        ret = solve_rowcols(state, solve_advancedfull);
+        ret = solve_rowcols(&State::solve_advancedfull);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
-        ret = solve_rowcols(state, solve_nonneutral);
+        ret = solve_rowcols(&State::solve_nonneutral);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
-        ret = solve_rowcols(state, solve_countdominoes_neutral);
+        ret = solve_rowcols(&State::solve_countdominoes_neutral);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
-        ret = solve_rowcols(state, solve_countdominoes_nonneutral);
+        ret = solve_rowcols(&State::solve_countdominoes_nonneutral);
         if (ret < 0) return -1;
         if (ret > 0) continue;
 
         break;
     }
-    return check_completion(state);
+    return check_completion();
 }
 
-std::string game_state_diff(const State &src, const State &dst, bool issolve) {
-    assert(src.w == dst.w && src.h == dst.h);
+std::string State::game_state_diff(const State &dst, bool issolve) const {
+    assert(w == dst.w && h == dst.h);
     std::string ret;
     if (issolve) ret += "S;";
 
     for (int x = 0; x < dst.w; ++x) {
         for (int y = 0; y < dst.h; ++y) {
             int i = y * dst.w + x;
-            if (src.common->dominoes[i] == i) continue;
+            if (common->dominoes[i] == i) continue;
 
-            if ((src.grid[i] != dst.grid[i]) ||
-                ((src.flags[i] & GS_SET) != (dst.flags[i] & GS_SET))) {
+            if ((grid[i] != dst.grid[i]) ||
+                ((flags[i] & GS_SET) != (dst.flags[i] & GS_SET))) {
                 char c = (dst.grid[i] == EMPTY && !(dst.flags[i] & GS_SET))
                     ? ' ' : grid2char(dst.grid[i]);
                 ret.push_back(c);
@@ -1070,58 +1094,58 @@ std::string game_state_diff(const State &src, const State &dst, bool issolve) {
     return ret;
 }
 
-void solve_from_aux(State &state, std::string_view aux) {
-    assert(static_cast<int>(aux.size()) == state.wh);
-    for (int i = 0; i < state.wh; ++i) {
-        state.grid[i] = char2grid(aux[i]);
-        state.flags[i] |= GS_SET;
+void State::solve_from_aux(std::string_view aux) {
+    assert(static_cast<int>(aux.size()) == wh);
+    for (int i = 0; i < wh; ++i) {
+        grid[i] = char2grid(aux[i]);
+        flags[i] |= GS_SET;
     }
 }
 
-int solve_unnumbered(State &state) {
+int State::solve_unnumbered() {
     while (true) {
-        int ret = solve_force(state);
+        int ret = solve_force();
         if (ret > 0) continue;
         if (ret < 0) return -1;
 
-        ret = solve_neither(state);
+        ret = solve_neither();
         if (ret > 0) continue;
         if (ret < 0) return -1;
 
         break;
     }
-    for (int i = 0; i < state.wh; ++i)
-        if (!(state.flags[i] & GS_SET)) return 0;
+    for (int i = 0; i < wh; ++i)
+        if (!(flags[i] & GS_SET)) return 0;
     return 1;
 }
 
-int lay_dominoes(State &state, Random rs, std::vector<int> &scratch) {
-    for (int i = 0; i < state.wh; ++i) {
+int State::lay_dominoes(Random rs, std::vector<int> &scratch) {
+    for (int i = 0; i < wh; ++i) {
         scratch[i] = i;
-        state.grid[i] = EMPTY;
-        state.flags[i] = (state.common->dominoes[i] == i) ? GS_SET : 0;
+        grid[i] = EMPTY;
+        flags[i] = (common->dominoes[i] == i) ? GS_SET : 0;
     }
     rs.shuffle(std::span<int>(scratch));
 
-    int n_initial_neutral = (state.wh > 100) ? 5 : (state.wh / 10);
+    int n_initial_neutral = (wh > 100) ? 5 : (wh / 10);
     int ret = 0, nlaid = 0;
 
-    for (int n = 0; n < state.wh; ++n) {
+    for (int n = 0; n < wh; ++n) {
         int i = scratch[n];
-        if (state.flags[i] & GS_SET) continue;
+        if (flags[i] & GS_SET) continue;
 
-        debug(("Laying domino at i:%d, (%d,%d)\n", i, i % state.w, i / state.w));
-        assert(!(state.flags[i] & GS_NOTNEUTRAL));
+        debug(("Laying domino at i:%d, (%d,%d)\n", i, i % w, i / w));
+        assert(!(flags[i] & GS_NOTNEUTRAL));
 
         if (n < n_initial_neutral) {
-            ret = solve_set(state, i, NEUTRAL, "layout initial neutral", nullptr);
+            ret = solve_set(i, NEUTRAL, "layout initial neutral", nullptr);
         } else {
-            if (!(state.flags[i] & GS_NOTPOSITIVE))
-                ret = solve_set(state, i, POSITIVE, "layout", nullptr);
-            else if (!(state.flags[i] & GS_NOTNEGATIVE))
-                ret = solve_set(state, i, NEGATIVE, "layout", nullptr);
+            if (!(flags[i] & GS_NOTPOSITIVE))
+                ret = solve_set(i, POSITIVE, "layout", nullptr);
+            else if (!(flags[i] & GS_NOTNEGATIVE))
+                ret = solve_set(i, NEGATIVE, "layout", nullptr);
             else
-                ret = solve_set(state, i, NEUTRAL, "layout", nullptr);
+                ret = solve_set(i, NEUTRAL, "layout", nullptr);
         }
         if (!ret) {
             ret = -1;
@@ -1129,64 +1153,63 @@ int lay_dominoes(State &state, Random rs, std::vector<int> &scratch) {
         }
 
         ++nlaid;
-        ret = solve_unnumbered(state);
+        ret = solve_unnumbered();
         if (ret != 0)
             break;
     }
 
     (void)nlaid;
-    game_debug(state, "Final layout");
+    game_debug("Final layout");
     return ret;
 }
 
-void gen_game(State &st, Random rs) {
-    std::vector<int> scratch(static_cast<std::size_t>(st.wh));
+void State::gen_game(Random rs) {
+    std::vector<int> scratch(static_cast<std::size_t>(wh));
 
 #ifdef STANDALONE_SOLVER
     if (verbose) std::printf("Generating new game...\n");
 #endif
 
-    clear_state(st);
-    {
-        std::unique_ptr<int, SFreeDeleter> raw(domino_layout(st.w, st.h, rs.raw()));
-        st.common->dominoes.assign(raw.get(), raw.get() + st.wh);
-    }
+    clear_state();
+    common->dominoes = domino_layout_vec(w, h, rs);
 
     int ret;
     do {
-        ret = lay_dominoes(st, rs, scratch);
+        ret = lay_dominoes(rs, scratch);
     } while (ret == -1);
 
-    std::fill(st.common->colcount.begin(), st.common->colcount.end(), 0);
-    std::fill(st.common->rowcount.begin(), st.common->rowcount.end(), 0);
-    for (int x = 0; x < st.w; ++x) {
-        for (int y = 0; y < st.h; ++y) {
-            int val = st.grid(x, y);
-            ++st.common->colcount[x * 3 + val];
-            ++st.common->rowcount[y * 3 + val];
+    std::fill(common->colcount.begin(), common->colcount.end(), 0);
+    std::fill(common->rowcount.begin(), common->rowcount.end(), 0);
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int val = grid(x, y);
+            ++common->colcount[x * 3 + val];
+            ++common->rowcount[y * 3 + val];
         }
     }
-    st.numbered = true;
+    numbered = true;
 }
 
-std::string generate_aux(const State &st) {
+std::string State::generate_aux() const {
     std::string aux;
-    aux.reserve(static_cast<std::size_t>(st.wh));
-    for (int i = 0; i < st.wh; ++i)
-        aux.push_back(grid2char(st.grid[i]));
+    aux.reserve(static_cast<std::size_t>(wh));
+    for (int i = 0; i < wh; ++i)
+        aux.push_back(grid2char(grid[i]));
     return aux;
 }
+
+namespace {
 
 int check_difficulty(const Params &params, State &st, Random rs) {
     st.grid.fill(EMPTY);
 
     if (params.diff > DIFF_EASY) {
-        if (solve_state(st, params.diff - 1) > 0) {
+        if (st.solve_state(params.diff - 1) > 0) {
             debug(("Puzzle is too easy."));
             return -1;
         }
     }
-    if (solve_state(st, params.diff) <= 0) {
+    if (st.solve_state(params.diff) <= 0) {
         debug(("Puzzle is not soluble at requested difficulty."));
         return -1;
     }
@@ -1208,15 +1231,15 @@ int check_difficulty(const Params &params, State &st, Random rs) {
         if (num < st.w) { roworcol = COLUMN; }
         else { roworcol = ROW; num -= st.w; }
 
-        RowCol rc = mkrowcol(st, num, roworcol);
+        RowCol rc = st.mkrowcol(num, roworcol);
         int target = rc.targets[which];
         int targetn = rc.targets[NEUTRAL];
         rc.targets[which] = -1;
         rc.targets[NEUTRAL] = -1;
 
-        game_debug(st, "removed clue, new board:");
+        st.game_debug("removed clue, new board:");
         st.grid.fill(EMPTY);
-        int ret = solve_state(st, params.diff);
+        int ret = st.solve_state(params.diff);
         assert(ret != -1);
 
         if (ret == 0 || st.grid != grid_correct) {
@@ -1229,20 +1252,22 @@ int check_difficulty(const Params &params, State &st, Random rs) {
     return 0;
 }
 
-bool is_clue(const State &state, int x, int y) noexcept {
-    int h = state.h, w = state.w;
+} // namespace
+
+bool State::is_clue(int x, int y) const noexcept {
     return (((x == -1 || x == w) && y >= 0 && y < h) ||
             ((y == -1 || y == h) && x >= 0 && x < w));
 }
 
-int clue_index(const State &state, int x, int y) noexcept {
-    int h = state.h, w = state.w;
+int State::clue_index(int x, int y) const noexcept {
     if (y == -1) return x;
     if (x == w)  return w + y;
     if (y == h)  return 2 * w + h - x - 1;
     if (x == -1) return 2 * (w + h) - y - 1;
     return -1;
 }
+
+namespace {
 
 void draw_num(Drawing dr, const DrawState &ds, int rowcol, int which,
               int idx, int colbg, int col, int num) {
@@ -1382,20 +1407,20 @@ void draw_tile(Drawing dr, const DrawState &ds, const std::vector<int> &dominoes
     dr.update(cx, cy, ts, ts);
 }
 
-int get_count_color(const State &state, int rowcol, int which, int index, int target) {
-    int count = count_rowcol(state, index, rowcol, which);
+} // namespace
+
+int State::get_count_color(int rowcol, int which, int index, int target) const {
+    int count = count_rowcol(index, rowcol, which);
     if ((count > target) ||
-        (count < target && !count_rowcol(state, index, rowcol, -1))) {
+        (count < target && !count_rowcol(index, rowcol, -1))) {
         return COL_ERROR;
     }
     int idx = (rowcol == COLUMN)
-        ? clue_index(state, index, which == POSITIVE ? -1 : state.h)
-        : clue_index(state, which == POSITIVE ? -1 : state.w, index);
+        ? clue_index(index, which == POSITIVE ? -1 : h)
+        : clue_index(which == POSITIVE ? -1 : w, index);
 
-    return state.counts_done[idx] ? COL_DONE : COL_TEXT;
+    return counts_done[idx] ? COL_DONE : COL_TEXT;
 }
-
-} // namespace
 
 class MagnetsGame final : public Game {
 public:
@@ -1512,12 +1537,12 @@ public:
         std::string aux;
 
         do {
-            gen_game(*st, rs);
-            aux = generate_aux(*st);
+            st->gen_game(rs);
+            aux = st->generate_aux();
         } while (check_difficulty(params, *st, rs) < 0);
 
         aux_r = std::move(aux);
-        return generate_desc(*st);
+        return st->generate_desc();
     }
 
     const char *validate_desc(const GameParams &gp, std::string_view desc) const override {
@@ -1545,17 +1570,17 @@ public:
 
         auto solved = std::make_unique<State>(currstate);
         if (aux && static_cast<int>(std::strlen(aux)) == state.wh) {
-            solve_from_aux(*solved, aux);
-            return game_state_diff(currstate, *solved, true);
+            solved->solve_from_aux(aux);
+            return currstate.game_state_diff(*solved, true);
         }
 
-        if (solve_state(*solved, DIFFCOUNT) > 0)
-            return game_state_diff(currstate, *solved, true);
+        if (solved->solve_state(DIFFCOUNT) > 0)
+            return currstate.game_state_diff(*solved, true);
 
         solved = std::make_unique<State>(state);
-        int ret = solve_state(*solved, DIFFCOUNT);
+        int ret = solved->solve_state(DIFFCOUNT);
         if (ret > 0)
-            return game_state_diff(currstate, *solved, true);
+            return currstate.game_state_diff(*solved, true);
 
         if (error)
             *error = (ret < 0) ? "Puzzle is impossible." : "Unable to solve puzzle.";
@@ -1563,7 +1588,7 @@ public:
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -1619,7 +1644,7 @@ public:
         enum { CYCLE_MAGNET, CYCLE_NEUTRAL } action;
 
         if (IS_CURSOR_MOVE(button)) {
-            return from_c_move(move_cursor(button, &ui.cur_x, &ui.cur_y,
+            return MoveResult::from_legacy(move_cursor(button, &ui.cur_x, &ui.cur_y,
                                            state.w, state.h, false, &ui.cur_visible));
         } else if (IS_CURSOR_SELECT(button)) {
             if (!ui.cur_visible) {
@@ -1636,7 +1661,7 @@ public:
                 nullret = MoveResult::ui_update();
             }
             action = (button == LEFT_BUTTON) ? CYCLE_MAGNET : CYCLE_NEUTRAL;
-        } else if (button == LEFT_BUTTON && is_clue(state, gx, gy)) {
+        } else if (button == LEFT_BUTTON && state.is_clue(gx, gy)) {
             return MoveResult::move("D" + std::to_string(gx) + "," + std::to_string(gy));
         } else {
             return MoveResult::none();
@@ -1711,8 +1736,8 @@ public:
                     ret->flags[idx2] |= GS_SET;
                 }
             } else if (c == 'D' && std::sscanf(move, "%d,%d%n", &x, &y, &n) == 2 &&
-                       is_clue(*ret, x, y)) {
-                int ci = clue_index(*ret, x, y);
+                       ret->is_clue(x, y)) {
+                int ci = ret->clue_index(x, y);
                 ret->counts_done[ci] = !ret->counts_done[ci];
             } else {
                 return nullptr;
@@ -1723,7 +1748,7 @@ public:
             else if (*move) return nullptr;
         }
 
-        if (check_completion(*ret) == 1)
+        if (ret->check_completion() == 1)
             ret->completed = true;
 
         return ret;
@@ -1813,7 +1838,7 @@ public:
             for (int i = 0; i < w; ++i) {
                 int index = i * 3 + which;
                 int target = state.common->colcount[index];
-                int color = get_count_color(state, COLUMN, which, i, target);
+                int color = state.get_count_color(COLUMN, which, i, target);
                 if (static_cast<unsigned long>(color) != ds.colwhat[index] || !ds.started) {
                     draw_num(dr, ds, COLUMN, which, i, COL_BACKGROUND, color, target);
                     ds.colwhat[index] = static_cast<unsigned long>(color);
@@ -1822,7 +1847,7 @@ public:
             for (int i = 0; i < h; ++i) {
                 int index = i * 3 + which;
                 int target = state.common->rowcount[index];
-                int color = get_count_color(state, ROW, which, i, target);
+                int color = state.get_count_color(ROW, which, i, target);
                 if (static_cast<unsigned long>(color) != ds.rowwhat[index] || !ds.started) {
                     draw_num(dr, ds, ROW, which, i, COL_BACKGROUND, color, target);
                     ds.rowwhat[index] = static_cast<unsigned long>(color);
@@ -1871,8 +1896,8 @@ public:
                int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int w = state.w, h = state.h;
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_mono_colour(dr.raw(), 1);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_mono_colour( 1);
 
         DrawState ds;
         ds.tilesize = tilesize;
@@ -1880,7 +1905,7 @@ public:
         ds.h = h;
         int ts = ds.tilesize;
 
-        print_line_width(dr.raw(), ts / 12);
+        dr.print_line_width( ts / 12);
 
         draw_sym(dr, ds, -1, -1, POSITIVE, ink);
         draw_sym(dr, ds, state.w, state.h, NEGATIVE, ink);
@@ -1902,7 +1927,7 @@ public:
                     int dy = 3 - dx;
                     int cx = ds.coord(x), cy = ds.coord(y);
 
-                    print_line_width(dr.raw(), 0);
+                    dr.print_line_width( 0);
 
                     for (int yy = 0; yy < 2; ++yy)
                         for (int xx = 0; xx < 2; ++xx)
@@ -1953,7 +1978,7 @@ void usage(FILE *out) {
 }
 
 void doprint(const puzzles::magnets_game::State &state) {
-    std::printf("%s", puzzles::magnets_game::format_text(state).c_str());
+    std::printf("%s", state.format_text().c_str());
 }
 
 void pnum(int n, int ntot, const char *desc) {
@@ -1977,30 +2002,30 @@ void start_soak(const puzzles::magnets_game::Params &p, puzzles::Random rs) {
     auto s = new_state(p.w, p.h);
 
     while (true) {
-        gen_game(*s, rs);
+        s->gen_game(rs);
 
         long nn = 0;
         for (int i = 0; i < s->wh; ++i)
             if (s->grid[i] == NEUTRAL) ++nn;
 
-        std::string aux = generate_aux(*s);
+        std::string aux = s->generate_aux();
         s->grid.fill(EMPTY);
         auto s2 = std::make_unique<State>(*s);
 
-        int ret = solve_state(*s, DIFFCOUNT);
+        int ret = s->solve_state(DIFFCOUNT);
 
         ++n;
         nn_total += nn;
         if (ret > 0) {
             ++nsolved;
             nn_solved += nn;
-            if (solve_state(*s2, DIFF_EASY) <= 0) {
+            if (s2->solve_state(DIFF_EASY) <= 0) {
                 ++ntricky;
                 nn_tricky += nn;
             }
         } else if (ret < 0) {
-            std::string desc = generate_desc(*s);
-            solve_from_aux(*s, aux);
+            std::string desc = s->generate_desc();
+            s->solve_from_aux(aux);
             std::printf("Game considered impossible:\n  %dx%d:%s\n",
                         p.w, p.h, desc.c_str());
             doprint(*s);
@@ -2047,16 +2072,16 @@ int main(int argc, char *argv[]) {
     quis = argv[0];
     while (--argc > 0) {
         char *arg = *++argv;
-        if (std::strcmp(arg, "-v") == 0 || std::strcmp(arg, "--verbose") == 0) {
+        if (std::string_view(arg) == "-v" || std::string_view(arg) == "--verbose") {
             verbose = true;
-        } else if (std::strcmp(arg, "--csv") == 0) {
+        } else if (std::string_view(arg) == "--csv") {
             csv = true;
-        } else if (std::strcmp(arg, "-e") == 0 || std::strcmp(arg, "--seed") == 0) {
+        } else if (std::string_view(arg) == "-e" || std::string_view(arg) == "--seed") {
             seed = std::atoi(*++argv);
             --argc;
-        } else if (std::strcmp(arg, "-p") == 0 || std::strcmp(arg, "--print") == 0) {
+        } else if (std::string_view(arg) == "-p" || std::string_view(arg) == "--print") {
             print = true;
-        } else if (std::strcmp(arg, "-s") == 0 || std::strcmp(arg, "--soak") == 0) {
+        } else if (std::string_view(arg) == "-s" || std::string_view(arg) == "--soak") {
             soak = true;
         } else if (*arg == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", quis, arg);
@@ -2067,13 +2092,12 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    random_state *rs_raw = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::RandomState rs_raw(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
     puzzles::Random rs(rs_raw);
 
     if (!id) {
         std::fprintf(stderr, "usage: %s [-v] [--soak] <params> | <game_id>\n", quis);
-        random_free(rs_raw);
-        return 0;
+            return 0;
     }
 
     char *desc_c = std::strchr(id, ':');
@@ -2084,19 +2108,16 @@ int main(int argc, char *argv[]) {
     game.decode_params(p, id);
     if (const char *err = game.validate_params(p, true)) {
         std::fprintf(stderr, "%s: %s\n", quis, err);
-        random_free(rs_raw);
-        return 0;
+            return 0;
     }
 
     if (soak) {
         if (desc_c) {
             std::fprintf(stderr, "%s: --soak needs parameters, not description.\n", quis);
-            random_free(rs_raw);
-            return 0;
+                    return 0;
         }
         start_soak(p, rs);
-        random_free(rs_raw);
-        return 0;
+            return 0;
     }
 
     std::string desc_str;
@@ -2109,8 +2130,7 @@ int main(int argc, char *argv[]) {
 
     if (const char *err = game.validate_desc(p, desc_str)) {
         std::fprintf(stderr, "%s: %s\nDescription: %s\n", quis, err, desc_str.c_str());
-        random_free(rs_raw);
-        return 0;
+            return 0;
     }
 
     auto gs = game.new_game(nullptr, p, desc_str);
@@ -2119,13 +2139,13 @@ int main(int argc, char *argv[]) {
     if (aux) {
         if (verbose || print) {
             doprint(s);
-            solve_from_aux(s, *aux);
+            s.solve_from_aux(*aux);
             solved = true;
         }
     } else {
         doprint(s);
         verbose = true;
-        int ret = solve_state(s, DIFFCOUNT);
+        int ret = s.solve_state(DIFFCOUNT);
         if (ret < 0) std::printf("Puzzle is impossible.\n");
         else if (ret == 0) std::printf("Puzzle is ambiguous.\n");
         else std::printf("Puzzle was solved.\n");
@@ -2134,7 +2154,6 @@ int main(int argc, char *argv[]) {
     }
     if (solved) doprint(s);
 
-    random_free(rs_raw);
     return 0;
 }
 

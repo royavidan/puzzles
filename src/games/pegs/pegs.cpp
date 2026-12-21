@@ -92,7 +92,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (drag_background)
-            blitter_free(dr, drag_background);
+            dr->blitter_free( drag_background);
     }
 
     int border() const noexcept { return tilesize / 2; }
@@ -291,7 +291,7 @@ public:
             params.h = params.w;
         }
         for (int i = 0; i < TYPECOUNT; ++i)
-            if (std::strcmp(p, kLowerTypes[i]) == 0)
+            if (std::string_view(p) == kLowerTypes[i])
                 params.type = i;
     }
 
@@ -635,7 +635,7 @@ public:
         assert(tilesize > 0);
         assert(!ds.drag_background);
         ds.dr = dr.raw();
-        ds.drag_background = blitter_new(dr.raw(), tilesize, tilesize);
+        ds.drag_background = dr.blitter_new( tilesize, tilesize);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -674,7 +674,7 @@ public:
 
         if (ds.dragging) {
             assert(ds.drag_background);
-            blitter_load(dr.raw(), ds.drag_background, ds.dragx, ds.dragy);
+            dr.blitter_load( ds.drag_background, ds.dragx, ds.dragy);
             dr.update(ds.dragx, ds.dragy, ts, ts);
             ds.dragging = false;
         }
@@ -761,7 +761,7 @@ public:
             ds.dragging = true;
             ds.dragx = ui.dx - ts / 2;
             ds.dragy = ui.dy - ts / 2;
-            blitter_save(dr.raw(), ds.drag_background, ds.dragx, ds.dragy);
+            dr.blitter_save( ds.drag_background, ds.dragx, ds.dragy);
             draw_tile(dr, ds, ds.dragx, ds.dragy, kGridPeg, -1);
         }
 

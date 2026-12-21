@@ -82,6 +82,16 @@ struct Params : Cloneable<Params, GameParams> {
     Params(int w_, int h_) : w(w_), h(h_) {}
 };
 
+struct Square {
+    int r = 0;
+    int c = 0;
+};
+
+struct SolverMove {
+    Square sq;
+    int colour = M_BLACK;
+};
+
 struct State : Cloneable<State, GameState> {
     Params params;
     bool has_cheated = false;
@@ -95,6 +105,24 @@ struct State : Cloneable<State, GameState> {
     bool out_of_bounds(int r, int c) const noexcept {
         return r < 0 || r >= params.h || c < 0 || c >= params.w;
     }
+
+    std::vector<Square> find_clues() const;
+    bool solver_reasoning_not_too_big(const std::vector<Square> &clues,
+                                      std::vector<SolverMove> &moves);
+    bool solver_reasoning_adjacency(const std::vector<Square> &,
+                                    std::vector<SolverMove> &moves);
+    bool solver_reasoning_connectedness(const std::vector<Square> &,
+                                        std::vector<SolverMove> &moves);
+    bool solver_reasoning_recursion(const std::vector<Square> &clues,
+                                    std::vector<SolverMove> &moves);
+    bool do_solve(const std::vector<Square> &clues,
+                  std::vector<SolverMove> &moves, int difficulty);
+    bool solve_internal(std::vector<SolverMove> &moves, int diff) const;
+    int dfs_count_white(int cell);
+    void newdesc_choose_black_squares(const std::vector<int> &shuffle_1toN);
+    void newdesc_compute_clues();
+    int newdesc_strip_clues(std::vector<int> &shuffle_1toN);
+    bool find_errors(std::vector<bool> *report) const;
 };
 
 struct UI : GameUI {
@@ -119,16 +147,6 @@ struct DrawState : GameDrawState {
 
     int border() const noexcept { return tilesize / 2; }
     int from_coord(int x) const noexcept { return (x - border()) / tilesize; }
-};
-
-struct Square {
-    int r = 0;
-    int c = 0;
-};
-
-struct SolverMove {
-    Square sq;
-    int colour = M_BLACK;
 };
 
 namespace {
@@ -177,23 +195,22 @@ void solver_makemove(int r, int c, int colour, State &state,
     state.grid[cell] = static_cast<PuzzleSize>(colour == M_BLACK ? BLACK : WHITE);
 }
 
-std::vector<Square> find_clues(const State &state) {
+} // namespace
+
+std::vector<Square> State::find_clues() const {
     std::vector<Square> clues;
-    int w = state.width(), h = state.height();
+    int w = width(), h = height();
     for (int r = 0, i = 0; r < h; ++r) {
         for (int c = 0; c < w; ++c, ++i) {
-            if (state.grid[i] > 0)
+            if (grid[i] > 0)
                 clues.push_back({r, c});
         }
     }
     return clues;
 }
 
-bool do_solve(State &state, const std::vector<Square> &clues,
-              std::vector<SolverMove> &moves, int difficulty);
-
-bool solver_reasoning_not_too_big(State &state, const std::vector<Square> &clues,
-                                  std::vector<SolverMove> &moves) {
+bool State::solver_reasoning_not_too_big(const std::vector<Square> &clues,
+                                         std::vector<SolverMove> &moves) {
     static constexpr std::array<int, 4> kRunMasks = {
         ~(cell_mask(BLACK) | cell_mask(EMPTY)),
         cell_mask(EMPTY),
@@ -206,13 +223,13 @@ bool solver_reasoning_not_too_big(State &state, const std::vector<Square> &clues
 
     for (const Square &clue_sq : clues) {
         int row = clue_sq.r, col = clue_sq.c;
-        int clue = state.grid[state.idx(row, col)];
+        int clue = grid[idx(row, col)];
 
         for (int j = 0; j < 4; ++j) {
             int r = row + kDr[j], c = col + kDc[j];
             runlengths[RUN_SPACE][j] = 0;
             for (int k = 0; k <= RUN_SPACE; ++k) {
-                int l = runlength(r, c, kDr[j], kDc[j], state, kRunMasks[k]);
+                int l = runlength(r, c, kDr[j], kDc[j], *this, kRunMasks[k]);
                 if (k < RUN_SPACE) {
                     runlengths[k][j] = l;
                     r += kDr[j] * l;
@@ -232,13 +249,13 @@ bool solver_reasoning_not_too_big(State &state, const std::vector<Square> &clues
             int c = col + delta * kDc[j];
 
             if (whites == clue) {
-                solver_makemove(r, c, M_BLACK, state, moves);
+                solver_makemove(r, c, M_BLACK, *this, moves);
                 continue;
             }
 
             if (runlengths[RUN_EMPTY][j] == 1 &&
                 whites + runlengths[RUN_EMPTY][j] + runlengths[RUN_BEYOND][j] > clue) {
-                solver_makemove(r, c, M_BLACK, state, moves);
+                solver_makemove(r, c, M_BLACK, *this, moves);
                 continue;
             }
 
@@ -246,7 +263,7 @@ bool solver_reasoning_not_too_big(State &state, const std::vector<Square> &clues
                 runlengths[RUN_SPACE][j] =
                     runlengths[RUN_WHITE][j] + runlengths[RUN_EMPTY][j] - 1;
                 if (runlengths[RUN_EMPTY][j] == 1)
-                    solver_makemove(r, c, M_BLACK, state, moves);
+                    solver_makemove(r, c, M_BLACK, *this, moves);
             }
         }
 
@@ -260,25 +277,27 @@ bool solver_reasoning_not_too_big(State &state, const std::vector<Square> &clues
             if (k >= clue)
                 continue;
             for (; k < clue; ++k, r += kDr[j], c += kDc[j])
-                solver_makemove(r, c, M_WHITE, state, moves);
+                solver_makemove(r, c, M_WHITE, *this, moves);
         }
     }
     return true;
 }
 
-bool solver_reasoning_adjacency(State &state, const std::vector<Square> &,
-                                std::vector<SolverMove> &moves) {
-    int w = state.width(), h = state.height();
+bool State::solver_reasoning_adjacency(const std::vector<Square> &,
+                                       std::vector<SolverMove> &moves) {
+    int w = width(), h = height();
     for (int r = 0; r < h; ++r) {
         for (int c = 0; c < w; ++c) {
-            if (state.grid[state.idx(r, c)] != BLACK)
+            if (grid[idx(r, c)] != BLACK)
                 continue;
             for (int i = 0; i < 4; ++i)
-                solver_makemove(r + kDr[i], c + kDc[i], M_WHITE, state, moves);
+                solver_makemove(r + kDr[i], c + kDc[i], M_WHITE, *this, moves);
         }
     }
     return true;
 }
+
+namespace {
 
 int dfs_biconnect_visit(int r, int c, State &state,
                         std::vector<Square> &dfs_parent,
@@ -318,39 +337,41 @@ int dfs_biconnect_visit(int r, int c, State &state,
     return lowpoint;
 }
 
-bool solver_reasoning_connectedness(State &state, const std::vector<Square> &,
-                                    std::vector<SolverMove> &moves) {
-    int w = state.width(), n = state.area();
+} // namespace
+
+bool State::solver_reasoning_connectedness(const std::vector<Square> &,
+                                           std::vector<SolverMove> &moves) {
+    int w = width(), n = area();
     std::vector<Square> dfs_parent(static_cast<std::size_t>(n), {kNotVisited, 0});
     std::vector<int> dfs_depth(static_cast<std::size_t>(n), -n);
 
     int i = 0;
-    while (i < n && state.grid[i] == BLACK)
+    while (i < n && grid[i] == BLACK)
         ++i;
     if (i == n)
         return true;
 
     dfs_parent[i] = {i / w, i % w};
     dfs_depth[i] = 0;
-    dfs_biconnect_visit(i / w, i % w, state, dfs_parent, dfs_depth, moves);
+    dfs_biconnect_visit(i / w, i % w, *this, dfs_parent, dfs_depth, moves);
     return true;
 }
 
-bool solver_reasoning_recursion(State &state, const std::vector<Square> &clues,
-                                std::vector<SolverMove> &moves) {
-    int w = state.width(), n = state.area();
+bool State::solver_reasoning_recursion(const std::vector<Square> &clues,
+                                       std::vector<SolverMove> &moves) {
+    int w = width(), n = area();
 
     for (int cell = 0; cell < n; ++cell) {
-        if (state.grid[cell] != EMPTY)
+        if (grid[cell] != EMPTY)
             continue;
         int r = cell / w, c = cell % w;
 
         for (int colour = M_BLACK; colour <= M_WHITE; ++colour) {
-            State newstate = state;
+            State newstate = *this;
             newstate.grid[cell] = static_cast<PuzzleSize>(colour == M_BLACK ? BLACK : WHITE);
             std::vector<SolverMove> sub_moves;
-            if (!do_solve(newstate, clues, sub_moves, DIFF_RECURSION)) {
-                solver_makemove(r, c, M_BLACK + M_WHITE - colour, state, moves);
+            if (!newstate.do_solve(clues, sub_moves, DIFF_RECURSION)) {
+                solver_makemove(r, c, M_BLACK + M_WHITE - colour, *this, moves);
                 return true;
             }
             int i = 0;
@@ -363,36 +384,42 @@ bool solver_reasoning_recursion(State &state, const std::vector<Square> &clues,
     return true;
 }
 
-using ReasoningFn = bool (*)(State &, const std::vector<Square> &, std::vector<SolverMove> &);
+namespace {
+
+using ReasoningFn = bool (State::*)(const std::vector<Square> &, std::vector<SolverMove> &);
 
 constexpr std::array<ReasoningFn, 4> kReasonings = {
-    solver_reasoning_not_too_big,
-    solver_reasoning_adjacency,
-    solver_reasoning_connectedness,
-    solver_reasoning_recursion
+    &State::solver_reasoning_not_too_big,
+    &State::solver_reasoning_adjacency,
+    &State::solver_reasoning_connectedness,
+    &State::solver_reasoning_recursion
 };
 
-bool do_solve(State &state, const std::vector<Square> &clues,
-              std::vector<SolverMove> &moves, int difficulty) {
+} // namespace
+
+bool State::do_solve(const std::vector<Square> &clues,
+                     std::vector<SolverMove> &moves, int difficulty) {
     std::size_t old_count;
     do {
         old_count = moves.size();
         for (int i = 0; i < static_cast<int>(kReasonings.size()) && i <= difficulty; ++i) {
             if (i == DIFF_RECURSION && moves.size() > old_count)
                 continue;
-            if (!kReasonings[i](state, clues, moves))
+            if (!(this->*kReasonings[i])(clues, moves))
                 return false;
         }
     } while (moves.size() > old_count);
     return true;
 }
 
-bool solve_internal(const State &state, std::vector<SolverMove> &moves, int diff) {
-    auto clues = find_clues(state);
-    State dup = state;
+bool State::solve_internal(std::vector<SolverMove> &moves, int diff) const {
+    auto clues = find_clues();
+    State dup = *this;
     moves.clear();
-    return do_solve(dup, clues, moves, diff);
+    return dup.do_solve(clues, moves, diff);
 }
+
+namespace {
 
 int dfs_count_rec(Grid2D<PuzzleSize> &grid, int r, int c, int w, int h) {
     if (r < 0 || r >= h || c < 0 || c >= w)
@@ -408,18 +435,20 @@ int dfs_count_rec(Grid2D<PuzzleSize> &grid, int r, int c, int w, int h) {
            dfs_count_rec(grid, r - 1, c, w, h);
 }
 
-int dfs_count_white(State &state, int cell) {
-    int w = state.width(), h = state.height(), n = state.area();
-    int k = dfs_count_rec(state.grid, cell / w, cell % w, w, h);
+} // namespace
+
+int State::dfs_count_white(int cell) {
+    int w = width(), h = height(), n = area();
+    int k = dfs_count_rec(grid, cell / w, cell % w, w, h);
     for (int i = 0; i < n; ++i)
-        if (state.grid[i] == EMPTY)
-            state.grid[i] = WHITE;
+        if (grid[i] == EMPTY)
+            grid[i] = WHITE;
     return k;
 }
 
-void newdesc_choose_black_squares(State &state, const std::vector<int> &shuffle_1toN) {
-    int w = state.width(), n = state.area();
-    state.grid.fill(WHITE);
+void State::newdesc_choose_black_squares(const std::vector<int> &shuffle_1toN) {
+    int w = width(), n = area();
+    grid.fill(WHITE);
 
     int any_white_cell = shuffle_1toN[n - 1];
     int n_black_cells = 0;
@@ -431,9 +460,9 @@ void newdesc_choose_black_squares(State &state, const std::vector<int> &shuffle_
         bool has_black_neighbour = false;
         for (int j = 0; j < 4; ++j) {
             int rr = r + kDr[j], cc = c + kDc[j];
-            if (state.out_of_bounds(rr, cc))
+            if (out_of_bounds(rr, cc))
                 continue;
-            if (state.grid[state.idx(rr, cc)] == BLACK) {
+            if (grid[idx(rr, cc)] == BLACK) {
                 has_black_neighbour = true;
                 break;
             }
@@ -441,26 +470,26 @@ void newdesc_choose_black_squares(State &state, const std::vector<int> &shuffle_
         if (has_black_neighbour)
             continue;
 
-        state.grid[i] = BLACK;
+        grid[i] = BLACK;
         ++n_black_cells;
 
-        if (dfs_count_white(state, any_white_cell) + n_black_cells < n) {
-            state.grid[i] = WHITE;
+        if (dfs_count_white(any_white_cell) + n_black_cells < n) {
+            grid[i] = WHITE;
             --n_black_cells;
         }
     }
 }
 
-void newdesc_compute_clues(State &state) {
-    int w = state.width(), h = state.height();
+void State::newdesc_compute_clues() {
+    int w = width(), h = height();
 
     for (int r = 0; r < h; ++r) {
         int run_size = 0;
         for (int c = 0; c <= w; ++c) {
-            if (c == w || state.grid[state.idx(r, c)] == BLACK) {
+            if (c == w || grid[idx(r, c)] == BLACK) {
                 for (int cc = c - run_size; cc < c; ++cc)
-                    state.grid[state.idx(r, cc)] = static_cast<PuzzleSize>(
-                        state.grid[state.idx(r, cc)] + run_size);
+                    grid[idx(r, cc)] = static_cast<PuzzleSize>(
+                        grid[idx(r, cc)] + run_size);
                 run_size = 0;
             } else {
                 ++run_size;
@@ -471,10 +500,10 @@ void newdesc_compute_clues(State &state) {
     for (int c = 0; c < w; ++c) {
         int run_size = 0;
         for (int r = 0; r <= h; ++r) {
-            if (r == h || state.grid[state.idx(r, c)] == BLACK) {
+            if (r == h || grid[idx(r, c)] == BLACK) {
                 for (int rr = r - run_size; rr < r; ++rr)
-                    state.grid[state.idx(rr, c)] = static_cast<PuzzleSize>(
-                        state.grid[state.idx(rr, c)] + run_size);
+                    grid[idx(rr, c)] = static_cast<PuzzleSize>(
+                        grid[idx(rr, c)] + run_size);
                 run_size = 0;
             } else {
                 ++run_size;
@@ -483,65 +512,67 @@ void newdesc_compute_clues(State &state) {
     }
 }
 
-int newdesc_strip_clues(State &state, std::vector<int> &shuffle_1toN) {
-    int n = state.area();
+int State::newdesc_strip_clues(std::vector<int> &shuffle_1toN) {
+    int n = area();
     auto rotate = [n](int x) noexcept { return n - 1 - x; };
 
     int left = 0, right = n;
     for (int k = 0; ; ++k) {
-        while (k < right && state.grid[shuffle_1toN[k]] == BLACK) {
+        while (k < right && grid[shuffle_1toN[k]] == BLACK) {
             --right;
             std::swap(shuffle_1toN[right], shuffle_1toN[k]);
-            assert(state.grid[shuffle_1toN[right]] == BLACK);
+            assert(grid[shuffle_1toN[right]] == BLACK);
         }
         if (k >= right)
             break;
         assert(k >= left);
-        if (state.grid[rotate(shuffle_1toN[k])] == BLACK) {
+        if (grid[rotate(shuffle_1toN[k])] == BLACK) {
             std::swap(shuffle_1toN[k], shuffle_1toN[left]);
             ++left;
         }
-        assert(state.grid[rotate(shuffle_1toN[k])] != BLACK || k == left - 1);
+        assert(grid[rotate(shuffle_1toN[k])] != BLACK || k == left - 1);
     }
 
     for (int k = 0; k < left; ++k) {
-        assert(state.grid[rotate(shuffle_1toN[k])] == BLACK);
-        state.grid[shuffle_1toN[k]] = EMPTY;
+        assert(grid[rotate(shuffle_1toN[k])] == BLACK);
+        grid[shuffle_1toN[k]] = EMPTY;
     }
     for (int k = left; k < right; ++k) {
-        assert(state.grid[rotate(shuffle_1toN[k])] != BLACK);
-        assert(state.grid[shuffle_1toN[k]] != BLACK);
+        assert(grid[rotate(shuffle_1toN[k])] != BLACK);
+        assert(grid[shuffle_1toN[k]] != BLACK);
     }
     for (int k = right; k < n; ++k) {
-        assert(state.grid[shuffle_1toN[k]] == BLACK);
-        state.grid[shuffle_1toN[k]] = EMPTY;
+        assert(grid[shuffle_1toN[k]] == BLACK);
+        grid[shuffle_1toN[k]] = EMPTY;
     }
 
     int clues_removed = left + (n - right);
 
     std::vector<SolverMove> moves;
     moves.reserve(static_cast<std::size_t>(n));
-    bool ok = solve_internal(state, moves, DIFF_RECURSION - 1);
+    bool ok = solve_internal(moves, DIFF_RECURSION - 1);
     if (!ok || static_cast<int>(moves.size()) < clues_removed)
         return -1;
 
     for (int k = left; k < right; ++k) {
         int i = shuffle_1toN[k], j = rotate(i);
-        PuzzleSize clue = state.grid[i], clue_rot = state.grid[j];
+        PuzzleSize clue = grid[i], clue_rot = grid[j];
         if (clue == BLACK)
             continue;
-        state.grid[i] = state.grid[j] = EMPTY;
-        ok = solve_internal(state, moves, DIFF_RECURSION - 1);
+        grid[i] = grid[j] = EMPTY;
+        ok = solve_internal(moves, DIFF_RECURSION - 1);
         clues_removed += 2 - (i == j);
         if (ok && static_cast<int>(moves.size()) == clues_removed)
             continue;
-        state.grid[i] = clue;
-        state.grid[j] = clue_rot;
+        grid[i] = clue;
+        grid[j] = clue_rot;
         clues_removed -= 2 - (i == j);
     }
 
     return clues_removed;
 }
+
+namespace {
 
 std::string newdesc_encode_game_description(const Grid2D<PuzzleSize> &grid) {
     int area = grid.size();
@@ -571,21 +602,23 @@ std::string newdesc_encode_game_description(const Grid2D<PuzzleSize> &grid) {
     return desc;
 }
 
-bool find_errors(const State &state, std::vector<bool> *report) {
-    int w = state.width(), h = state.height(), n = state.area();
+} // namespace
+
+bool State::find_errors(std::vector<bool> *report) const {
+    int w = width(), h = height(), n = area();
     int nblack = 0;
     int any_white_cell = -1;
 
     for (int r = 0, i = 0; r < h; ++r) {
         for (int c = 0; c < w; ++c, ++i) {
-            switch (state.grid[i]) {
+            switch (grid[i]) {
                 case BLACK: {
                     ++nblack;
                     for (int j = 0; j < 4; ++j) {
                         int rr = r + kDr[j], cc = c + kDc[j];
-                        if (state.out_of_bounds(rr, cc))
+                        if (out_of_bounds(rr, cc))
                             continue;
-                        if (state.grid[state.idx(rr, cc)] != BLACK)
+                        if (grid[idx(rr, cc)] != BLACK)
                             continue;
                         if (!report)
                             return true;
@@ -598,18 +631,18 @@ bool find_errors(const State &state, std::vector<bool> *report) {
                     int runs = 1;
                     for (int j = 0; j < 4; ++j)
                         runs += runlength(r + kDr[j], c + kDc[j], kDr[j], kDc[j],
-                                          state, ~cell_mask(BLACK));
+                                          *this, ~cell_mask(BLACK));
                     if (!report) {
-                        if (runs != state.grid[i])
+                        if (runs != grid[i])
                             return true;
-                    } else if (runs < state.grid[i]) {
+                    } else if (runs < grid[i]) {
                         (*report)[i] = true;
                     } else {
                         runs = 1;
                         for (int j = 0; j < 4; ++j)
                             runs += runlength(r + kDr[j], c + kDc[j], kDr[j], kDc[j],
-                                              state, ~(cell_mask(BLACK) | cell_mask(EMPTY)));
-                        if (runs > state.grid[i])
+                                              *this, ~(cell_mask(BLACK) | cell_mask(EMPTY)));
+                        if (runs > grid[i])
                             (*report)[i] = true;
                     }
                     [[fallthrough]];
@@ -625,11 +658,11 @@ bool find_errors(const State &state, std::vector<bool> *report) {
     DisjointSet dsf(n);
     for (int r = 0; r < h - 1; ++r)
         for (int c = 0; c < w; ++c)
-            if (state.grid[r * w + c] != BLACK && state.grid[(r + 1) * w + c] != BLACK)
+            if (grid[r * w + c] != BLACK && grid[(r + 1) * w + c] != BLACK)
                 dsf.merge(r * w + c, (r + 1) * w + c);
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w - 1; ++c)
-            if (state.grid[r * w + c] != BLACK && state.grid[r * w + (c + 1)] != BLACK)
+            if (grid[r * w + c] != BLACK && grid[r * w + (c + 1)] != BLACK)
                 dsf.merge(r * w + c, r * w + (c + 1));
 
     if (any_white_cell != -1 && nblack + dsf.component_size(any_white_cell) < n) {
@@ -639,7 +672,7 @@ bool find_errors(const State &state, std::vector<bool> *report) {
         int canonical = -1;
         int biggest = 0;
         for (int i = 0; i < n; ++i) {
-            if (state.grid[i] != BLACK) {
+            if (grid[i] != BLACK) {
                 int sz = dsf.component_size(i);
                 if (sz > biggest) {
                     biggest = sz;
@@ -648,13 +681,15 @@ bool find_errors(const State &state, std::vector<bool> *report) {
             }
         }
         for (int i = 0; i < n; ++i) {
-            if (state.grid[i] != BLACK && dsf.canonify(i) != canonical)
+            if (grid[i] != BLACK && dsf.canonify(i) != canonical)
                 (*report)[i] = true;
         }
     }
 
     return false;
 }
+
+namespace {
 
 void legacy_prefs_override(UI &ui_out) {
     static bool initialised = false;
@@ -797,11 +832,11 @@ public:
 
         while (true) {
             rs.shuffle<int>(shuffle_1toN);
-            newdesc_choose_black_squares(state, shuffle_1toN);
-            newdesc_compute_clues(state);
+            state.newdesc_choose_black_squares(shuffle_1toN);
+            state.newdesc_compute_clues();
 
             rs.shuffle<int>(shuffle_1toN);
-            if (newdesc_strip_clues(state, shuffle_1toN) >= 0)
+            if (state.newdesc_strip_clues(shuffle_1toN) >= 0)
                 break;
         }
 
@@ -878,7 +913,7 @@ public:
         std::vector<SolverMove> moves;
         moves.reserve(static_cast<std::size_t>(orig.area()));
 
-        if (!solve_internal(orig, moves, DIFF_RECURSION)) {
+        if (!orig.solve_internal(moves, DIFF_RECURSION)) {
             if (error)
                 *error = "This puzzle instance contains a contradiction";
             return std::nullopt;
@@ -1084,7 +1119,7 @@ public:
         if (action == ACT_HINT) {
             std::vector<SolverMove> moves;
             moves.reserve(static_cast<std::size_t>(state.area()));
-            if (solve_internal(state, moves, DIFF_RECURSION) && !moves.empty()) {
+            if (state.solve_internal(moves, DIFF_RECURSION) && !moves.empty()) {
                 const SolverMove &m = moves.front();
                 std::string s;
                 s.push_back(m.colour == M_BLACK ? 'B' : 'W');
@@ -1147,7 +1182,7 @@ public:
         }
 
         if (!ret->was_solved)
-            ret->was_solved = !find_errors(*ret, nullptr);
+            ret->was_solved = !ret->find_errors(nullptr);
 
         return ret;
     }
@@ -1216,7 +1251,7 @@ public:
         bool flash = (static_cast<int>(flashtime * 5.0f / kFlashTime) % 2) != 0;
 
         std::vector<bool> errors(static_cast<std::size_t>(n), false);
-        find_errors(state, &errors);
+        state.find_errors(&errors);
 
         assert(oldstate == nullptr);
         (void)oldstate;
@@ -1249,18 +1284,18 @@ public:
         ds.tilesize = tilesize;
 
         int colour;
-        colour = print_mono_colour(dr.raw(), 1); assert(colour == COL_BACKGROUND);
-        colour = print_mono_colour(dr.raw(), 0); assert(colour == COL_GRID);
-        colour = print_mono_colour(dr.raw(), 1); assert(colour == COL_ERROR);
-        colour = print_mono_colour(dr.raw(), 0); assert(colour == COL_LOWLIGHT);
-        colour = print_mono_colour(dr.raw(), 0); assert(colour == NCOLOURS);
+        colour = dr.print_mono_colour( 1); assert(colour == COL_BACKGROUND);
+        colour = dr.print_mono_colour( 0); assert(colour == COL_GRID);
+        colour = dr.print_mono_colour( 1); assert(colour == COL_ERROR);
+        colour = dr.print_mono_colour( 0); assert(colour == COL_LOWLIGHT);
+        colour = dr.print_mono_colour( 0); assert(colour == NCOLOURS);
         (void)colour;
 
         for (int r = 0, i = 0; r < h; ++r)
             for (int c = 0; c < w; ++c, ++i)
                 draw_cell(dr, ds, r, c, DrawCell{state.grid[i], false, false, false});
 
-        print_line_width(dr.raw(), 3 * tilesize / 40);
+        dr.print_line_width( 3 * tilesize / 40);
         dr.rect_outline(ds.border(), ds.border(), w * tilesize, h * tilesize, COL_GRID);
     }
 };

@@ -17,7 +17,7 @@
 
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 #undef grid
 
 #include <algorithm>
@@ -152,25 +152,6 @@ struct DrawState : GameDrawState {
 
 namespace {
 
-struct CDeleter {
-    void operator()(void *p) const noexcept { ::sfree(p); }
-};
-
-struct LatinSolverGuard {
-    struct latin_solver solver{};
-    bool active = false;
-
-    explicit LatinSolverGuard(digit *grid, int order) {
-        latin_solver_alloc(&solver, grid, order);
-        active = true;
-    }
-    ~LatinSolverGuard() {
-        if (active) latin_solver_free(&solver);
-    }
-    LatinSolverGuard(const LatinSolverGuard &) = delete;
-    LatinSolverGuard &operator=(const LatinSolverGuard &) = delete;
-};
-
 constexpr std::array<std::tuple<int, int, int, int>, 11> kPresets = {{
     {4, 3, GAMEMODE_LETTERS, DIFF_EASY},
     {5, 3, GAMEMODE_LETTERS, DIFF_EASY},
@@ -203,7 +184,7 @@ void free_ctx(void *vctx) {
     delete static_cast<SolverCtx *>(vctx);
 }
 
-int latinholes_solver_sync(struct latin_solver *solver, SolverCtx *sctx) {
+int latinholes_solver_sync(LatinSolver *solver, SolverCtx *sctx) {
     // Check the marks for each square, and see if it confirms a square
     // being empty or not empty.
     int o = solver->o;
@@ -255,7 +236,7 @@ int latinholes_solver_sync(struct latin_solver *solver, SolverCtx *sctx) {
     return nchanged;
 }
 
-int latinholes_solver_place_cross(struct latin_solver *solver, SolverCtx *sctx, int x, int y) {
+int latinholes_solver_place_cross(LatinSolver *solver, SolverCtx *sctx, int x, int y) {
     int nchanged = 0;
     int nums = sctx->nums;
 
@@ -274,7 +255,7 @@ int latinholes_solver_place_cross(struct latin_solver *solver, SolverCtx *sctx, 
     return nchanged;
 }
 
-int latinholes_solver_place_circle(struct latin_solver *solver, SolverCtx *sctx, int x, int y) {
+int latinholes_solver_place_circle(LatinSolver *solver, SolverCtx *sctx, int x, int y) {
     int nchanged = 0;
     int o = solver->o;
     int nums = sctx->nums;
@@ -294,7 +275,7 @@ int latinholes_solver_place_circle(struct latin_solver *solver, SolverCtx *sctx,
     return nchanged;
 }
 
-int latinholes_solver_count(struct latin_solver *solver, SolverCtx *sctx) {
+int latinholes_solver_count(LatinSolver *solver, SolverCtx *sctx) {
     int o = solver->o;
     int nums = sctx->nums;
     int x = 0, y = 0;
@@ -388,7 +369,7 @@ bool latinholes_check(const State &state) {
  * Salad Letters solver *
  * ******************** */
 
-int salad_letters_solver_dir(struct latin_solver *solver, SolverCtx *sctx,
+int salad_letters_solver_dir(LatinSolver *solver, SolverCtx *sctx,
                              int si, int di, int ei, int cd) {
     digit clue = sctx->state->borderclues[cd];
     if (!clue)
@@ -453,7 +434,7 @@ int salad_letters_solver_dir(struct latin_solver *solver, SolverCtx *sctx,
     return nchanged;
 }
 
-int salad_letters_solver(struct latin_solver *solver, SolverCtx *sctx) {
+int salad_letters_solver(LatinSolver *solver, SolverCtx *sctx) {
     int nchanged = 0;
     int o = solver->o;
     int o2 = o * o;
@@ -472,7 +453,7 @@ int salad_letters_solver(struct latin_solver *solver, SolverCtx *sctx) {
     return nchanged;
 }
 
-int salad_solver_easy(struct latin_solver *solver, void *vctx) {
+int salad_solver_easy(LatinSolver *solver, void *vctx) {
     auto *ctx = static_cast<SolverCtx *>(vctx);
     int nchanged = 0;
 
@@ -525,7 +506,7 @@ bool salad_checkborders(const State &state) {
     return true;
 }
 
-bool salad_valid(struct latin_solver *, void *) {
+bool salad_valid(LatinSolver *, void *) {
     return true;
 }
 
@@ -545,8 +526,9 @@ int salad_solve(State &state, int maxdiff) {
         std::printf("Allocate solver\n");
 #endif
 
-    LatinSolverGuard guard(state.grid.data(), o);
-    struct latin_solver *solver = &guard.solver;
+    LatinSolver solver_obj;
+    solver_obj.init(state.grid.data(), o);
+    LatinSolver *solver = &solver_obj;
 
     for (int i = 0; i < o2; ++i) {
         digit clue = state.gridclues[i];
@@ -556,7 +538,7 @@ int salad_solve(State &state, int maxdiff) {
             if (solver_show_working)
                 std::printf("Place clue %c at %d,%d\n", clue + '0', i % o, i / o);
 #endif
-            latin_solver_place(solver, i % o, i / o, clue);
+            solver->place(i % o, i / o, clue);
         } else if (clue == static_cast<digit>(kLatinHCross)) {
             latinholes_solver_place_cross(solver, &ctx, i % o, i / o);
         } else if (clue == static_cast<digit>(kLatinHCircle)) {
@@ -571,7 +553,7 @@ int salad_solve(State &state, int maxdiff) {
 
     bool solved = false;
     if (maxdiff != DIFF_HOLESONLY) {
-        latin_solver_main(solver, maxdiff,
+        solver->solve(maxdiff,
                           DIFF_EASY, DIFF_HARD, DIFF_HARD,
                           DIFF_HARD, DIFF_IMPOSSIBLE,
                           kSaladSolvers, salad_valid, &ctx, clone_ctx, free_ctx);
@@ -772,11 +754,11 @@ std::string salad_new_numbers_desc(const Params &params, Random rs) {
     while (true) {
         State state(params);
         {
-            std::unique_ptr<digit, CDeleter> grid(latin_generate(o, rs.raw()));
+            auto grid = latin_generate_vec(o, rs.raw());
             for (int i = 0; i < o2; ++i) {
-                state.gridclues[i] = (grid.get()[i] > nums)
+                state.gridclues[i] = (grid[i] > nums)
                     ? static_cast<digit>(kLatinHCross)
-                    : grid.get()[i];
+                    : grid[i];
             }
         }
 
@@ -839,10 +821,10 @@ std::string salad_new_letters_desc(const Params &params, Random rs) {
     while (true) {
         State state(params);
         {
-            std::unique_ptr<digit, CDeleter> grid(latin_generate(o, rs.raw()));
+            auto grid = latin_generate_vec(o, rs.raw());
             for (int i = 0; i < o2; ++i) {
-                state.gridclues[i] = (grid.get()[i] <= nums)
-                    ? grid.get()[i]
+                state.gridclues[i] = (grid[i] <= nums)
+                    ? grid[i]
                     : static_cast<digit>(kLatinHCross);
             }
         }
@@ -1064,12 +1046,12 @@ public:
         std::vector<Preset> out;
         out.reserve(kPresets.size());
         for (const auto &[order, nums, mode, diff] : kPresets) {
-            char buf[64];
-            if (mode == GAMEMODE_LETTERS)
-                std::snprintf(buf, sizeof(buf), "Letters: %dx%d A~%c", order, order, nums + 'A' - 1);
-            else
-                std::snprintf(buf, sizeof(buf), "Numbers: %dx%d 1~%c", order, order, nums + '0');
-            out.push_back({buf, std::make_unique<Params>(order, nums, mode, diff)});
+            std::string title = (mode == GAMEMODE_LETTERS)
+                ? "Letters: " + std::to_string(order) + "x" + std::to_string(order) +
+                  " A~" + static_cast<char>(nums + 'A' - 1)
+                : "Numbers: " + std::to_string(order) + "x" + std::to_string(order) +
+                  " 1~" + static_cast<char>(nums + '0');
+            out.push_back({std::move(title), std::make_unique<Params>(order, nums, mode, diff)});
         }
         return out;
     }
@@ -1619,9 +1601,9 @@ public:
         if (ds.redraw) {
             dr.rect(0, 0, (o + 2) * ts, (o + 2) * ts, COL_BACKGROUND);
 #ifndef STYLUS_BASED
-            char statusbuf[80];
-            std::snprintf(statusbuf, sizeof(statusbuf), "%c~%c", base + 1, base + state.params.nums);
-            dr.status_bar(statusbuf);
+            std::string status{static_cast<char>(base + 1), '~',
+                               static_cast<char>(base + state.params.nums)};
+            dr.status_bar(status);
 #endif
             dr.update(0, 0, (o + 2) * ts, (o + 2) * ts);
         }
@@ -1764,18 +1746,18 @@ public:
         int mode = state.params.mode;
         char base = (mode == GAMEMODE_LETTERS) ? ('A' - 1) : '0';
 
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_mono_colour(dr.raw(), 1);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_mono_colour( 1);
 
         // Draw character range
         {
             int tx = tilesize / 2;
             int ty = (o + 1) * tilesize + tilesize / 2;
-            char rangebuf[80];
-            std::snprintf(rangebuf, sizeof(rangebuf), "%c~%c", base + 1, base + state.params.nums);
+            std::string range{static_cast<char>(base + 1), '~',
+                              static_cast<char>(base + state.params.nums)};
             dr.text(tx + tilesize / 2, ty + tilesize / 2,
                     FONT_VARIABLE, tilesize / 2, ALIGN_HCENTRE | ALIGN_VCENTRE,
-                    ink, rangebuf);
+                    ink, range);
         }
 
         char buf[2] = {0, '\0'};
@@ -1869,12 +1851,6 @@ void usage_exit(const char *msg) {
     std::exit(1);
 }
 
-struct RandomDeleter {
-    void operator()(random_state *rs) const noexcept {
-        if (rs) random_free(rs);
-    }
-};
-
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -1892,14 +1868,14 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_show_working = true;
-        } else if (std::strcmp(p, "--soak") == 0) {
+        } else if (std::string_view(p) == "--soak") {
             attempts = 10000;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1922,8 +1898,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        std::unique_ptr<random_state, RandomDeleter> rs(
-            random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t)));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::string encoded = game.encode_params(*params, true);
@@ -1931,7 +1906,7 @@ int main(int argc, char *argv[]) {
 
         for (int i = 0; i < attempts; ++i) {
             std::optional<std::string> aux;
-            std::string desc_gen = game.new_desc(*params, puzzles::Random(rs.get()), aux, false);
+            std::string desc_gen = game.new_desc(*params, puzzles::Random(rs), aux, false);
             std::printf("Game ID: %s\n", desc_gen.c_str());
 
             const char *fail = nullptr;

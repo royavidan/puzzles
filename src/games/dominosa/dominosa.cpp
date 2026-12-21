@@ -5,6 +5,7 @@
  */
 
 #include "puzzles/dsf.hpp"
+#include "puzzles/findloop.hpp"
 #include "puzzles/game.hpp"
 
 #include <algorithm>
@@ -205,12 +206,6 @@ struct SolverSquare {
 #endif
 };
 
-struct FindloopDeleter {
-    void operator()(findloopstate *fls) const noexcept {
-        if (fls) findloop_free_state(fls);
-    }
-};
-
 struct SolverScratch {
     int n = 0, dc = 0, w = 0, h = 0, wh = 0, pc = 0;
     int max_diff_used = DIFF_TRIVIAL;
@@ -219,7 +214,7 @@ struct SolverScratch {
     std::vector<SolverSquare> squares;
     std::vector<SolverPlacement *> domino_placement_lists;
     std::vector<SolverSquare *> squares_by_number;
-    std::unique_ptr<findloopstate, FindloopDeleter> fls;
+    LoopFinder fls;
     bool squares_by_number_initialised = false;
     std::vector<int> wh_scratch, pc_scratch, pc_scratch2, dc_scratch;
     std::optional<DisjointSet> dsf_scratch;
@@ -235,7 +230,7 @@ struct SolverScratch {
           placements(static_cast<std::size_t>(pc)),
           squares(static_cast<std::size_t>(wh)),
           domino_placement_lists(static_cast<std::size_t>(pc)),
-          fls(findloop_new_state(wh))
+          fls(wh)
     {
         int di = 0;
         for (int hi = 0; hi <= n; ++hi) {
@@ -321,42 +316,54 @@ struct SolverScratch {
 
     SolverScratch(const SolverScratch &) = delete;
     SolverScratch &operator=(const SolverScratch &) = delete;
+
+    void solver_setup_grid(const std::vector<int> &numbers);
+    void rule_out_placement(SolverPlacement *p);
+    bool deduce_domino_single_placement(int di);
+    bool deduce_square_single_placement(int si);
+    bool deduce_square_single_domino(int si);
+    bool deduce_domino_must_overlap(int di);
+    bool deduce_local_duplicate(int pi);
+    bool deduce_local_duplicate_2(int pi);
+    bool deduce_parity();
+    bool deduce_set(bool doubles);
+    bool deduce_forcing_chain();
+    int run_solver(int max_diff_allowed);
+    std::string solution_move_string() const;
 };
 
-namespace {
-
-void solver_setup_grid(SolverScratch &sc, const std::vector<int> &numbers) {
-    for (int i = 0; i < sc.wh; ++i) {
-        sc.squares[i].nplacements = 0;
-        sc.squares[i].number = numbers[static_cast<std::size_t>(sc.squares[i].index)];
+void SolverScratch::solver_setup_grid(const std::vector<int> &numbers) {
+    for (int i = 0; i < wh; ++i) {
+        squares[i].nplacements = 0;
+        squares[i].number = numbers[static_cast<std::size_t>(squares[i].index)];
     }
 
-    for (int i = 0; i < sc.pc; ++i) {
-        SolverPlacement *p = &sc.placements[i];
+    for (int i = 0; i < pc; ++i) {
+        SolverPlacement *p = &placements[i];
         int di = dindex(p->squares[0]->number, p->squares[1]->number);
-        p->domino = &sc.dominoes[di];
+        p->domino = &dominoes[di];
     }
 
-    for (int i = 0; i < sc.dc; ++i)
-        sc.dominoes[i].nplacements = 0;
-    for (int i = 0; i < sc.pc; ++i)
-        sc.placements[i].domino->nplacements++;
-    for (int i = 0, j = 0; i < sc.dc; ++i) {
-        sc.dominoes[i].placements = sc.domino_placement_lists.data() + j;
-        j += sc.dominoes[i].nplacements;
-        sc.dominoes[i].nplacements = 0;
+    for (int i = 0; i < dc; ++i)
+        dominoes[i].nplacements = 0;
+    for (int i = 0; i < pc; ++i)
+        placements[i].domino->nplacements++;
+    for (int i = 0, j = 0; i < dc; ++i) {
+        dominoes[i].placements = domino_placement_lists.data() + j;
+        j += dominoes[i].nplacements;
+        dominoes[i].nplacements = 0;
     }
-    for (int i = 0; i < sc.pc; ++i) {
-        SolverPlacement *p = &sc.placements[i];
+    for (int i = 0; i < pc; ++i) {
+        SolverPlacement *p = &placements[i];
         p->dpi = p->domino->nplacements;
         p->domino->placements[p->domino->nplacements++] = p;
         p->active = true;
     }
 
-    for (int i = 0; i < sc.wh; ++i)
-        sc.squares[i].nplacements = 0;
-    for (int i = 0; i < sc.pc; ++i) {
-        SolverPlacement *p = &sc.placements[i];
+    for (int i = 0; i < wh; ++i)
+        squares[i].nplacements = 0;
+    for (int i = 0; i < pc; ++i) {
+        SolverPlacement *p = &placements[i];
         for (int j = 0; j < 2; ++j) {
             SolverSquare *sq = p->squares[j];
             p->spi[j] = sq->nplacements;
@@ -364,15 +371,19 @@ void solver_setup_grid(SolverScratch &sc, const std::vector<int> &numbers) {
         }
     }
 
-    sc.max_diff_used = DIFF_TRIVIAL;
-    sc.squares_by_number_initialised = false;
+    max_diff_used = DIFF_TRIVIAL;
+    squares_by_number_initialised = false;
 }
+
+namespace {
 
 int common_square_index(const SolverPlacement *p, const SolverPlacement *q) noexcept {
     return (p->squares[0] == q->squares[0] || p->squares[0] == q->squares[1]) ? 0 : 1;
 }
 
-void rule_out_placement(SolverScratch &, SolverPlacement *p) {
+} // namespace
+
+void SolverScratch::rule_out_placement(SolverPlacement *p) {
     SolverDomino *d = p->domino;
 
 #ifdef SOLVER_DIAGNOSTICS
@@ -402,8 +413,8 @@ void rule_out_placement(SolverScratch &, SolverPlacement *p) {
     }
 }
 
-bool deduce_domino_single_placement(SolverScratch &sc, int di) {
-    SolverDomino *d = &sc.dominoes[di];
+bool SolverScratch::deduce_domino_single_placement(int di) {
+    SolverDomino *d = &dominoes[di];
     if (d->nplacements != 1)
         return false;
     SolverPlacement *p = d->placements[0];
@@ -420,14 +431,14 @@ bool deduce_domino_single_placement(SolverScratch &sc, int di) {
                                 d->name.c_str(), p->name.c_str());
 #endif
             }
-            rule_out_placement(sc, q);
+            rule_out_placement(q);
         }
     }
     return done_something;
 }
 
-bool deduce_square_single_placement(SolverScratch &sc, int si) {
-    SolverSquare *sq = &sc.squares[si];
+bool SolverScratch::deduce_square_single_placement(int si) {
+    SolverSquare *sq = &squares[si];
     if (sq->nplacements != 1)
         return false;
     SolverPlacement *p = sq->placements[0];
@@ -443,13 +454,13 @@ bool deduce_square_single_placement(SolverScratch &sc, int si) {
 #endif
 
     while (d->nplacements > 1)
-        rule_out_placement(sc, d->placements[0] == p ? d->placements[1] : d->placements[0]);
+        rule_out_placement(d->placements[0] == p ? d->placements[1] : d->placements[0]);
 
     return true;
 }
 
-bool deduce_square_single_domino(SolverScratch &sc, int si) {
-    SolverSquare *sq = &sc.squares[si];
+bool SolverScratch::deduce_square_single_domino(int si) {
+    SolverSquare *sq = &squares[si];
     if (sq->nplacements < 2)
         return false;
 
@@ -470,14 +481,14 @@ bool deduce_square_single_domino(SolverScratch &sc, int si) {
     for (int i = d->nplacements; i-- > 0;) {
         SolverPlacement *p = d->placements[i];
         if (p->squares[0] != sq && p->squares[1] != sq)
-            rule_out_placement(sc, p);
+            rule_out_placement(p);
     }
 
     return true;
 }
 
-bool deduce_domino_must_overlap(SolverScratch &sc, int di) {
-    SolverDomino *d = &sc.dominoes[di];
+bool SolverScratch::deduce_domino_must_overlap(int di) {
+    SolverDomino *d = &dominoes[di];
     if (d->nplacements < 2)
         return false;
 
@@ -522,14 +533,14 @@ bool deduce_domino_must_overlap(SolverScratch &sc, int di) {
             std::printf("\n");
         }
 #endif
-        rule_out_placement(sc, p);
+        rule_out_placement(p);
     }
 
     return true;
 }
 
-bool deduce_local_duplicate(SolverScratch &sc, int pi) {
-    SolverPlacement *p = &sc.placements[pi];
+bool SolverScratch::deduce_local_duplicate(int pi) {
+    SolverPlacement *p = &placements[pi];
     if (!p->active)
         return false;
     SolverDomino *d = p->domino;
@@ -557,15 +568,15 @@ bool deduce_local_duplicate(SolverScratch &sc, int pi) {
                         d->name.c_str(), sq->name.c_str());
         }
 #endif
-        rule_out_placement(sc, p);
+        rule_out_placement(p);
         return true;
     }
 
     return false;
 }
 
-bool deduce_local_duplicate_2(SolverScratch &sc, int pi) {
-    SolverPlacement *p = &sc.placements[pi];
+bool SolverScratch::deduce_local_duplicate_2(int pi) {
+    SolverPlacement *p = &placements[pi];
     if (!p->active)
         return false;
 
@@ -623,13 +634,15 @@ bool deduce_local_duplicate_2(SolverScratch &sc, int pi) {
                             sqi->name.c_str(), sqj->name.c_str(), di->name.c_str());
             }
 #endif
-            rule_out_placement(sc, p);
+            rule_out_placement(p);
             return true;
         }
     }
 
     return false;
 }
+
+namespace {
 
 struct ParityFindloopCtx {
     SolverScratch *sc = nullptr;
@@ -655,18 +668,20 @@ int parity_neighbour(int vertex, void *vctx) {
     return p->squares[0]->index + p->squares[1]->index - ctx->sq->index;
 }
 
-bool deduce_parity(SolverScratch &sc) {
-    ParityFindloopCtx pflctx{&sc, nullptr, 0};
-    findloop_run(sc.fls.get(), sc.wh, parity_neighbour, &pflctx);
+} // namespace
+
+bool SolverScratch::deduce_parity() {
+    ParityFindloopCtx pflctx{this, nullptr, 0};
+    fls.run(wh, [&](int v) { return parity_neighbour(v, &pflctx); });
 
     bool done_something = false;
-    for (int pi = 0; pi < sc.pc; ++pi) {
-        SolverPlacement *p = &sc.placements[pi];
+    for (int pi = 0; pi < pc; ++pi) {
+        SolverPlacement *p = &placements[pi];
         if (!p->active)
             continue;
         int size0 = 0, size1 = 0;
-        if (!findloop_is_bridge(sc.fls.get(), p->squares[0]->index,
-                                p->squares[1]->index, &size0, &size1))
+        if (!fls.is_bridge(p->squares[0]->index,
+                           p->squares[1]->index, &size0, &size1))
             continue;
         if ((size0 | size1) & 1)
             continue;
@@ -677,38 +692,38 @@ bool deduce_parity(SolverScratch &sc) {
                         "areas\n", p->name.c_str(), p->domino->name.c_str());
         }
 #endif
-        rule_out_placement(sc, p);
+        rule_out_placement(p);
         done_something = true;
     }
 
     return done_something;
 }
 
-bool deduce_set(SolverScratch &sc, bool doubles) {
+bool SolverScratch::deduce_set(bool doubles) {
     std::array<unsigned long, 16> domino_sets{}, adjacent{};
     std::array<SolverDomino *, 16> ds{};
     bool done_something = false;
 
-    if (sc.squares_by_number.empty())
-        sc.squares_by_number.resize(static_cast<std::size_t>(sc.wh));
-    if (sc.wh_scratch.empty())
-        sc.wh_scratch.resize(static_cast<std::size_t>(sc.wh));
+    if (squares_by_number.empty())
+        squares_by_number.resize(static_cast<std::size_t>(wh));
+    if (wh_scratch.empty())
+        wh_scratch.resize(static_cast<std::size_t>(wh));
 
-    if (!sc.squares_by_number_initialised) {
-        for (int i = 0; i < sc.wh; ++i)
-            sc.squares_by_number[i] = &sc.squares[i];
-        std::sort(sc.squares_by_number.begin(), sc.squares_by_number.end(),
+    if (!squares_by_number_initialised) {
+        for (int i = 0; i < wh; ++i)
+            squares_by_number[i] = &squares[i];
+        std::sort(squares_by_number.begin(), squares_by_number.end(),
                   [](const SolverSquare *a, const SolverSquare *b) {
                       if (a->number != b->number) return a->number < b->number;
                       return a->index < b->index;
                   });
-        sc.squares_by_number_initialised = true;
+        squares_by_number_initialised = true;
     }
 
-    SolverSquare **sqp = sc.squares_by_number.data();
-    SolverSquare **sqe = sqp + sc.wh;
+    SolverSquare **sqp = squares_by_number.data();
+    SolverSquare **sqe = sqp + wh;
 
-    for (int num = 0; num <= sc.n; ++num) {
+    for (int num = 0; num <= n; ++num) {
         SolverSquare **sqs = sqp;
         while (sqp < sqe && (*sqp)->number == num)
             ++sqp;
@@ -718,7 +733,7 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
             continue;
 
         for (int i = 0; i < nsq; ++i)
-            sc.wh_scratch[sqs[i]->index] = i;
+            wh_scratch[sqs[i]->index] = i;
 
         for (int i = 0; i < nsq; ++i)
             adjacent[i] = 0;
@@ -734,8 +749,8 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
                 ds[othernum] = p->domino;
 
                 if (othernum == num) {
-                    int i2 = sc.wh_scratch[p->squares[0]->index +
-                                           p->squares[1]->index - sq->index];
+                    int i2 = wh_scratch[p->squares[0]->index +
+                                        p->squares[1]->index - sq->index];
                     adjacent[i] |= 1UL << i2;
                     adjacent[i2] |= 1UL << i;
                 }
@@ -746,26 +761,26 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
 
         unsigned long squares_done = 0;
 
-        for (unsigned long squares = 0; squares < (1UL << nsq); ++squares) {
-            if (squares & squares_done)
+        for (unsigned long sq_mask = 0; sq_mask < (1UL << nsq); ++sq_mask) {
+            if (sq_mask & squares_done)
                 continue;
 
-            unsigned long dominoes = 0;
+            unsigned long dom_mask = 0;
             int nsquares = 0;
             bool got_adj_squares = false;
 
             for (int bitpos = 0; bitpos < nsq; ++bitpos) {
-                if (!(1UL & (squares >> bitpos)))
+                if (!(1UL & (sq_mask >> bitpos)))
                     continue;
-                if (adjacent[bitpos] & squares)
+                if (adjacent[bitpos] & sq_mask)
                     got_adj_squares = true;
-                dominoes |= domino_sets[bitpos];
+                dom_mask |= domino_sets[bitpos];
                 ++nsquares;
             }
 
             int ndominoes = 0;
             for (int bitpos = 0; bitpos < nsq; ++bitpos)
-                ndominoes += static_cast<int>(1UL & (dominoes >> bitpos));
+                ndominoes += static_cast<int>(1UL & (dom_mask >> bitpos));
 
             bool rule_out_nondoubles = false;
             int min_nused_for_double = 0;
@@ -806,11 +821,11 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
                 continue;
 
             if (rule_out_nondoubles)
-                squares_done |= squares;
+                squares_done |= sq_mask;
 
             bool reported = false;
             for (int bitpos = 0; bitpos < nsq; ++bitpos) {
-                if (!(1UL & (dominoes >> bitpos)))
+                if (!(1UL & (dom_mask >> bitpos)))
                     continue;
                 SolverDomino *d = ds[bitpos];
 
@@ -820,7 +835,7 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
                     for (int si = 0; si < 2; ++si) {
                         SolverSquare *sq2 = p->squares[si];
                         if (sq2->number == num &&
-                            (1UL & (squares >> sc.wh_scratch[sq2->index])))
+                            (1UL & (sq_mask >> wh_scratch[sq2->index])))
                             ++nused;
                     }
 
@@ -835,13 +850,13 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
                     if (!reported) {
                         reported = true;
                         done_something = true;
-                        squares_done |= squares;
+                        squares_done |= sq_mask;
 #ifdef SOLVER_DIAGNOSTICS
                         if (solver_diagnostics) {
                             const char *sep = "";
                             std::printf("squares {");
                             for (int b = 0; b < nsq; ++b) {
-                                if (1UL & (squares >> b)) {
+                                if (1UL & (sq_mask >> b)) {
                                     std::printf("%s%s", sep, sqs[b]->name.c_str());
                                     sep = ",";
                                 }
@@ -849,7 +864,7 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
                             std::printf("} can contain only dominoes {");
                             sep = "";
                             for (int b = 0; b < nsq; ++b) {
-                                if (1UL & (dominoes >> b)) {
+                                if (1UL & (dom_mask >> b)) {
                                     std::printf("%s%s", sep, ds[b]->name.c_str());
                                     sep = ",";
                                 }
@@ -859,7 +874,7 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
 #endif
                     }
 
-                    rule_out_placement(sc, p);
+                    rule_out_placement(p);
                 }
             }
         }
@@ -868,54 +883,54 @@ bool deduce_set(SolverScratch &sc, bool doubles) {
     return done_something;
 }
 
-bool deduce_forcing_chain(SolverScratch &sc) {
+bool SolverScratch::deduce_forcing_chain() {
     bool done_something = false;
 
-    if (sc.wh_scratch.empty())
-        sc.wh_scratch.resize(static_cast<std::size_t>(sc.wh));
-    if (sc.pc_scratch.empty())
-        sc.pc_scratch.resize(static_cast<std::size_t>(sc.pc));
-    if (sc.pc_scratch2.empty())
-        sc.pc_scratch2.resize(static_cast<std::size_t>(sc.pc));
-    if (sc.dc_scratch.empty())
-        sc.dc_scratch.resize(static_cast<std::size_t>(sc.dc));
-    if (!sc.dsf_scratch)
-        sc.dsf_scratch.emplace(sc.pc, DisjointSet::Mode::TrackFlip);
+    if (wh_scratch.empty())
+        wh_scratch.resize(static_cast<std::size_t>(wh));
+    if (pc_scratch.empty())
+        pc_scratch.resize(static_cast<std::size_t>(pc));
+    if (pc_scratch2.empty())
+        pc_scratch2.resize(static_cast<std::size_t>(pc));
+    if (dc_scratch.empty())
+        dc_scratch.resize(static_cast<std::size_t>(dc));
+    if (!dsf_scratch)
+        dsf_scratch.emplace(pc, DisjointSet::Mode::TrackFlip);
 
-    sc.dsf_scratch->reinit();
-    for (int si = 0; si < sc.wh; ++si) {
-        SolverSquare &sq = sc.squares[si];
+    dsf_scratch->reinit();
+    for (int si = 0; si < wh; ++si) {
+        SolverSquare &sq = squares[si];
         if (sq.nplacements == 2)
-            sc.dsf_scratch->merge_flip(sq.placements[0]->index,
-                                       sq.placements[1]->index, true);
+            dsf_scratch->merge_flip(sq.placements[0]->index,
+                                    sq.placements[1]->index, true);
     }
 
-    for (int pi = 0; pi < sc.pc; ++pi) {
+    for (int pi = 0; pi < pc; ++pi) {
         bool inv = false;
-        int c = sc.dsf_scratch->canonify_flip(pi, inv);
-        sc.pc_scratch[pi] = c * 2 + (inv ? 1 : 0);
+        int c = dsf_scratch->canonify_flip(pi, inv);
+        pc_scratch[pi] = c * 2 + (inv ? 1 : 0);
     }
 
-    for (int pi = 0; pi < sc.pc; ++pi)
-        sc.pc_scratch2[pi] = pi;
-    std::sort(sc.pc_scratch2.begin(), sc.pc_scratch2.end(),
-              [&sc](int a, int b) {
-                  if (sc.pc_scratch[a] != sc.pc_scratch[b])
-                      return sc.pc_scratch[a] < sc.pc_scratch[b];
-                  return sc.placements[a].domino->index < sc.placements[b].domino->index;
+    for (int pi = 0; pi < pc; ++pi)
+        pc_scratch2[pi] = pi;
+    std::sort(pc_scratch2.begin(), pc_scratch2.end(),
+              [this](int a, int b) {
+                  if (pc_scratch[a] != pc_scratch[b])
+                      return pc_scratch[a] < pc_scratch[b];
+                  return placements[a].domino->index < placements[b].domino->index;
               });
 
-    for (int j = 0; j < sc.pc;) {
+    for (int j = 0; j < pc;) {
         SolverDomino *duplicated_domino = nullptr;
-        int ci = sc.pc_scratch[sc.pc_scratch2[j]];
+        int ci = pc_scratch[pc_scratch2[j]];
         int cstart = j;
-        while (j < sc.pc && sc.pc_scratch[sc.pc_scratch2[j]] == ci)
+        while (j < pc && pc_scratch[pc_scratch2[j]] == ci)
             ++j;
         int climit = j;
 
         for (int k = cstart; k + 1 < climit; ++k) {
-            SolverPlacement *p = &sc.placements[sc.pc_scratch2[k]];
-            SolverPlacement *q = &sc.placements[sc.pc_scratch2[k + 1]];
+            SolverPlacement *p = &placements[pc_scratch2[k]];
+            SolverPlacement *q = &placements[pc_scratch2[k + 1]];
             if (p->domino == q->domino) {
                 duplicated_domino = p->domino;
                 break;
@@ -930,13 +945,13 @@ bool deduce_forcing_chain(SolverScratch &sc) {
             std::printf("domino %s occurs more than once in forced chain:",
                         duplicated_domino->name.c_str());
             for (int k = cstart; k < climit; ++k)
-                std::printf(" %s", sc.placements[sc.pc_scratch2[k]].name.c_str());
+                std::printf(" %s", placements[pc_scratch2[k]].name.c_str());
             std::printf("\n");
         }
 #endif
 
         for (int k = cstart; k < climit; ++k)
-            rule_out_placement(sc, &sc.placements[sc.pc_scratch2[k]]);
+            rule_out_placement(&placements[pc_scratch2[k]]);
 
         done_something = true;
     }
@@ -944,27 +959,27 @@ bool deduce_forcing_chain(SolverScratch &sc) {
     if (done_something)
         return true;
 
-    for (int pi = 0; pi < sc.pc; ++pi)
-        sc.pc_scratch2[pi] = pi;
-    std::sort(sc.pc_scratch2.begin(), sc.pc_scratch2.end(),
-              [&sc](int a, int b) {
-                  int da = sc.placements[a].domino->index;
-                  int db = sc.placements[b].domino->index;
+    for (int pi = 0; pi < pc; ++pi)
+        pc_scratch2[pi] = pi;
+    std::sort(pc_scratch2.begin(), pc_scratch2.end(),
+              [this](int a, int b) {
+                  int da = placements[a].domino->index;
+                  int db = placements[b].domino->index;
                   if (da != db) return da < db;
-                  return sc.pc_scratch[a] < sc.pc_scratch[b];
+                  return pc_scratch[a] < pc_scratch[b];
               });
 
     int di = 0;
-    for (int j = 0; j < sc.pc; ++j) {
-        while (di <= sc.placements[sc.pc_scratch2[j]].domino->index) {
-            assert(di < sc.dc);
-            sc.dc_scratch[di++] = j;
+    for (int j = 0; j < pc; ++j) {
+        while (di <= placements[pc_scratch2[j]].domino->index) {
+            assert(di < dc);
+            dc_scratch[di++] = j;
         }
     }
-    assert(di == sc.dc);
+    assert(di == dc);
 
-    for (int si = 0; si < sc.wh; ++si) {
-        SolverSquare &sq = sc.squares[si];
+    for (int si = 0; si < wh; ++si) {
+        SolverSquare &sq = squares[si];
         if (sq.nplacements < 2)
             continue;
 
@@ -972,27 +987,27 @@ bool deduce_forcing_chain(SolverScratch &sc) {
         assert(sq.nplacements <= static_cast<int>(exclude.size()));
         int n_exclude = 0;
         for (int j = 0; j < sq.nplacements; ++j)
-            exclude[n_exclude++] = sc.pc_scratch[sq.placements[j]->index];
+            exclude[n_exclude++] = pc_scratch[sq.placements[j]->index];
 
         int listsize = 0;
         for (int j = 0; j < sq.nplacements; ++j) {
             SolverDomino *d = sq.placements[j]->domino;
             int listout = 0, listpos = 0;
 
-            for (int k = sc.dc_scratch[d->index];
-                 k < sc.pc && sc.placements[sc.pc_scratch2[k]].domino == d;
+            for (int k = dc_scratch[d->index];
+                 k < pc && placements[pc_scratch2[k]].domino == d;
                  ++k) {
-                int chain = sc.pc_scratch[sc.pc_scratch2[k]];
-                if (!sc.placements[sc.pc_scratch2[k]].active)
+                int chain = pc_scratch[pc_scratch2[k]];
+                if (!placements[pc_scratch2[k]].active)
                     continue;
 
                 bool keep = false;
                 if (j == 0) {
                     keep = true;
                 } else {
-                    while (listpos < listsize && sc.wh_scratch[listpos] < chain)
+                    while (listpos < listsize && wh_scratch[listpos] < chain)
                         ++listpos;
-                    keep = (listpos < listsize && sc.wh_scratch[listpos] == chain);
+                    keep = (listpos < listsize && wh_scratch[listpos] == chain);
                 }
 
                 for (int m = 0; m < n_exclude; ++m)
@@ -1000,7 +1015,7 @@ bool deduce_forcing_chain(SolverScratch &sc) {
                         keep = false;
 
                 if (keep)
-                    sc.wh_scratch[listout++] = chain;
+                    wh_scratch[listout++] = chain;
             }
 
             listsize = listout;
@@ -1009,52 +1024,52 @@ bool deduce_forcing_chain(SolverScratch &sc) {
         }
 
         for (int listpos = 0; listpos < listsize; ++listpos) {
-            int chain = sc.wh_scratch[listpos];
+            int chain = wh_scratch[listpos];
 #ifdef SOLVER_DIAGNOSTICS
             if (solver_diagnostics) {
                 std::printf("all choices for square %s would be ruled out "
                             "by forced chain:", sq.name.c_str());
-                for (int pi = 0; pi < sc.pc; ++pi)
-                    if (sc.pc_scratch[pi] == chain)
-                        std::printf(" %s", sc.placements[pi].name.c_str());
+                for (int pi = 0; pi < pc; ++pi)
+                    if (pc_scratch[pi] == chain)
+                        std::printf(" %s", placements[pi].name.c_str());
                 std::printf("\n");
             }
 #endif
-            for (int pi = 0; pi < sc.pc; ++pi)
-                if (sc.pc_scratch[pi] == chain)
-                    rule_out_placement(sc, &sc.placements[pi]);
+            for (int pi = 0; pi < pc; ++pi)
+                if (pc_scratch[pi] == chain)
+                    rule_out_placement(&placements[pi]);
             done_something = true;
         }
     }
 
-    for (di = 0; di < sc.dc; ++di) {
-        SolverDomino &d = sc.dominoes[di];
+    for (di = 0; di < dc; ++di) {
+        SolverDomino &d = dominoes[di];
         if (d.nplacements <= 2)
             continue;
 
         bool found = false;
         for (int j = 0; j + 1 < d.nplacements && !found; ++j) {
-            int cj = sc.pc_scratch[d.placements[j]->index];
+            int cj = pc_scratch[d.placements[j]->index];
             for (int k = j + 1; k < d.nplacements; ++k) {
-                int ck = sc.pc_scratch[d.placements[k]->index];
+                int ck = pc_scratch[d.placements[k]->index];
                 if ((cj ^ ck) == 1) {
 #ifdef SOLVER_DIAGNOSTICS
                     if (solver_diagnostics) {
                         std::printf("domino %s occurs in both complementary "
                                     "forced chains:", d.name.c_str());
-                        for (int i = 0; i < sc.pc; ++i)
-                            if (sc.pc_scratch[i] == cj)
-                                std::printf(" %s", sc.placements[i].name.c_str());
+                        for (int i = 0; i < pc; ++i)
+                            if (pc_scratch[i] == cj)
+                                std::printf(" %s", placements[i].name.c_str());
                         std::printf(" and");
-                        for (int i = 0; i < sc.pc; ++i)
-                            if (sc.pc_scratch[i] == ck)
-                                std::printf(" %s", sc.placements[i].name.c_str());
+                        for (int i = 0; i < pc; ++i)
+                            if (pc_scratch[i] == ck)
+                                std::printf(" %s", placements[i].name.c_str());
                         std::printf("\n");
                     }
 #endif
                     for (int i = d.nplacements; i-- > 0;)
                         if (i != j && i != k)
-                            rule_out_placement(sc, d.placements[i]);
+                            rule_out_placement(d.placements[i]);
 
                     done_something = true;
                     found = true;
@@ -1067,12 +1082,12 @@ bool deduce_forcing_chain(SolverScratch &sc) {
     return done_something;
 }
 
-int run_solver(SolverScratch &sc, int max_diff_allowed) {
+int SolverScratch::run_solver(int max_diff_allowed) {
 #ifdef SOLVER_DIAGNOSTICS
     if (solver_diagnostics) {
         std::printf("Initial possible placements:\n");
-        for (int di = 0; di < sc.dc; ++di) {
-            SolverDomino &d = sc.dominoes[di];
+        for (int di = 0; di < dc; ++di) {
+            SolverDomino &d = dominoes[di];
             std::printf("  %s:", d.name.c_str());
             for (int j = 0; j < d.nplacements; ++j)
                 std::printf(" %s", d.placements[j]->name.c_str());
@@ -1085,88 +1100,88 @@ int run_solver(SolverScratch &sc, int max_diff_allowed) {
     do {
         done_something = false;
 
-        for (int di = 0; di < sc.dc; ++di)
-            if (deduce_domino_single_placement(sc, di))
+        for (int di = 0; di < dc; ++di)
+            if (deduce_domino_single_placement(di))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_TRIVIAL));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_TRIVIAL));
             continue;
         }
 
-        for (int si = 0; si < sc.wh; ++si)
-            if (deduce_square_single_placement(sc, si))
+        for (int si = 0; si < wh; ++si)
+            if (deduce_square_single_placement(si))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_TRIVIAL));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_TRIVIAL));
             continue;
         }
 
         if (max_diff_allowed <= DIFF_TRIVIAL)
             continue;
 
-        for (int si = 0; si < sc.wh; ++si)
-            if (deduce_square_single_domino(sc, si))
+        for (int si = 0; si < wh; ++si)
+            if (deduce_square_single_domino(si))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_BASIC));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_BASIC));
             continue;
         }
 
-        for (int di = 0; di < sc.dc; ++di)
-            if (deduce_domino_must_overlap(sc, di))
+        for (int di = 0; di < dc; ++di)
+            if (deduce_domino_must_overlap(di))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_BASIC));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_BASIC));
             continue;
         }
 
-        for (int pi = 0; pi < sc.pc; ++pi)
-            if (deduce_local_duplicate(sc, pi))
+        for (int pi = 0; pi < pc; ++pi)
+            if (deduce_local_duplicate(pi))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_BASIC));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_BASIC));
             continue;
         }
 
-        for (int pi = 0; pi < sc.pc; ++pi)
-            if (deduce_local_duplicate_2(sc, pi))
+        for (int pi = 0; pi < pc; ++pi)
+            if (deduce_local_duplicate_2(pi))
                 done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_BASIC));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_BASIC));
             continue;
         }
 
-        if (deduce_parity(sc))
+        if (deduce_parity())
             done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_BASIC));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_BASIC));
             continue;
         }
 
         if (max_diff_allowed <= DIFF_BASIC)
             continue;
 
-        if (deduce_set(sc, false))
+        if (deduce_set(false))
             done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_HARD));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_HARD));
             continue;
         }
 
         if (max_diff_allowed <= DIFF_HARD)
             continue;
 
-        if (deduce_set(sc, true))
+        if (deduce_set(true))
             done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_EXTREME));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_EXTREME));
             continue;
         }
 
-        if (deduce_forcing_chain(sc))
+        if (deduce_forcing_chain())
             done_something = true;
         if (done_something) {
-            sc.max_diff_used = std::max(sc.max_diff_used, static_cast<int>(DIFF_EXTREME));
+            max_diff_used = std::max(max_diff_used, static_cast<int>(DIFF_EXTREME));
             continue;
         }
     } while (done_something);
@@ -1174,8 +1189,8 @@ int run_solver(SolverScratch &sc, int max_diff_allowed) {
 #ifdef SOLVER_DIAGNOSTICS
     if (solver_diagnostics) {
         std::printf("Final possible placements:\n");
-        for (int di = 0; di < sc.dc; ++di) {
-            SolverDomino &d = sc.dominoes[di];
+        for (int di = 0; di < dc; ++di) {
+            SolverDomino &d = dominoes[di];
             std::printf("  %s:", d.name.c_str());
             for (int j = 0; j < d.nplacements; ++j)
                 std::printf(" %s", d.placements[j]->name.c_str());
@@ -1184,21 +1199,21 @@ int run_solver(SolverScratch &sc, int max_diff_allowed) {
     }
 #endif
 
-    for (int di = 0; di < sc.dc; ++di)
-        if (sc.dominoes[di].nplacements == 0)
+    for (int di = 0; di < dc; ++di)
+        if (dominoes[di].nplacements == 0)
             return 0;
-    for (int di = 0; di < sc.dc; ++di)
-        if (sc.dominoes[di].nplacements > 1)
+    for (int di = 0; di < dc; ++di)
+        if (dominoes[di].nplacements > 1)
             return 2;
     return 1;
 }
 
-std::string solution_move_string(const SolverScratch &sc) {
+std::string SolverScratch::solution_move_string() const {
     std::string ret = "S";
     for (int pass = 0; pass < 2; ++pass) {
         char type = (pass == 0) ? 'E' : 'D';
-        for (int i = 0; i < sc.pc; ++i) {
-            const SolverPlacement &p = sc.placements[i];
+        for (int i = 0; i < pc; ++i) {
+            const SolverPlacement &p = placements[i];
             if (pass == 0) {
                 if (p.active) continue;
             } else {
@@ -1213,6 +1228,8 @@ std::string solution_move_string(const SolverScratch &sc) {
     }
     return ret;
 }
+
+namespace {
 
 /* ----------------------------------------------------------------------
  * Candidate puzzle generator.
@@ -1257,52 +1274,58 @@ struct AllocScratch {
             }
         }
     }
+
+    void alloc_make_layout(Random rs);
+    void alloc_trivial(Random rs);
+    bool alloc_find_neighbour(int p0, int p1, int &n0, int &n1) const noexcept;
+    bool alloc_try_unique(Random rs);
+    bool alloc_try_hard(Random rs);
 };
 
-void alloc_make_layout(AllocScratch &as, Random rs) {
-    domino_layout_prealloc(as.w, as.h, rs.raw(),
-                           as.layout.data(), as.wh_scratch.data(),
-                           as.wh2_scratch.data());
+void AllocScratch::alloc_make_layout(Random rs) {
+    domino_layout_prealloc(w, h, rs.raw(),
+                           layout.data(), wh_scratch.data(),
+                           wh2_scratch.data());
 
     int pos = 0;
-    for (int i = 0; i < as.wh; ++i) {
-        if (as.layout[i] > i) {
-            assert(pos < as.dc);
-            as.locs[pos].sq[0] = i;
-            as.locs[pos].sq[1] = as.layout[i];
+    for (int i = 0; i < wh; ++i) {
+        if (layout[i] > i) {
+            assert(pos < dc);
+            locs[pos].sq[0] = i;
+            locs[pos].sq[1] = layout[i];
             ++pos;
         }
     }
-    assert(pos == as.dc);
+    assert(pos == dc);
 }
 
-void alloc_trivial(AllocScratch &as, Random rs) {
-    for (int i = 0; i < as.dc; ++i)
-        as.wh_scratch[i] = i;
-    rs.shuffle(std::span<int>(as.wh_scratch.data(), static_cast<std::size_t>(as.dc)));
+void AllocScratch::alloc_trivial(Random rs) {
+    for (int i = 0; i < dc; ++i)
+        wh_scratch[i] = i;
+    rs.shuffle(std::span<int>(wh_scratch.data(), static_cast<std::size_t>(dc)));
 
-    for (int i = 0; i < as.dc; ++i) {
-        const AllocVal &val = as.vals[as.wh_scratch[i]];
-        const AllocLoc &loc = as.locs[i];
+    for (int i = 0; i < dc; ++i) {
+        const AllocVal &val = vals[wh_scratch[i]];
+        const AllocLoc &loc = locs[i];
         int which_lo = static_cast<int>(rs.upto(2));
         int which_hi = 1 - which_lo;
-        as.numbers[loc.sq[which_lo]] = val.lo;
-        as.numbers[loc.sq[which_hi]] = val.hi;
+        numbers[loc.sq[which_lo]] = val.lo;
+        numbers[loc.sq[which_hi]] = val.hi;
     }
 }
 
-bool alloc_find_neighbour(const AllocScratch &as, int p0, int p1, int &n0, int &n1) noexcept {
-    int x0 = p0 % as.w, y0 = p0 / as.w, x1 = p1 % as.w, y1 = p1 / as.w;
+bool AllocScratch::alloc_find_neighbour(int p0, int p1, int &n0, int &n1) const noexcept {
+    int x0 = p0 % w, y0 = p0 / w, x1 = p1 % w, y1 = p1 / w;
     int dy = y1 - y0, dx = x1 - x0;
     int nx0 = x0 + dy, ny0 = y0 - dx, nx1 = x1 + dy, ny1 = y1 - dx;
 
-    if (!(nx0 >= 0 && nx0 < as.w && ny0 >= 0 && ny0 < as.h &&
-          nx1 >= 1 && nx1 < as.w && ny1 >= 1 && ny1 < as.h))
+    if (!(nx0 >= 0 && nx0 < w && ny0 >= 0 && ny0 < h &&
+          nx1 >= 1 && nx1 < w && ny1 >= 1 && ny1 < h))
         return false;
 
-    int np0 = ny0 * as.w + nx0;
-    int np1 = ny1 * as.w + nx1;
-    if (as.layout[np0] != np1)
+    int np0 = ny0 * w + nx0;
+    int np1 = ny1 * w + nx1;
+    if (layout[np0] != np1)
         return false;
 
     n0 = np0;
@@ -1310,27 +1333,27 @@ bool alloc_find_neighbour(const AllocScratch &as, int p0, int p1, int &n0, int &
     return true;
 }
 
-bool alloc_try_unique(AllocScratch &as, Random rs) {
-    for (int i = 0; i < as.dc; ++i)
-        as.wh_scratch[i] = i;
-    rs.shuffle(std::span<int>(as.wh_scratch.data(), static_cast<std::size_t>(as.dc)));
-    for (int i = 0; i < as.dc; ++i)
-        as.wh2_scratch[i] = i;
-    rs.shuffle(std::span<int>(as.wh2_scratch.data(), static_cast<std::size_t>(as.dc)));
+bool AllocScratch::alloc_try_unique(Random rs) {
+    for (int i = 0; i < dc; ++i)
+        wh_scratch[i] = i;
+    rs.shuffle(std::span<int>(wh_scratch.data(), static_cast<std::size_t>(dc)));
+    for (int i = 0; i < dc; ++i)
+        wh2_scratch[i] = i;
+    rs.shuffle(std::span<int>(wh2_scratch.data(), static_cast<std::size_t>(dc)));
 
-    std::fill(as.numbers.begin(), as.numbers.end(), -1);
+    std::fill(numbers.begin(), numbers.end(), -1);
 
-    for (int i = 0; i < as.dc; ++i) {
-        const AllocVal &val = as.vals[as.wh_scratch[i]];
-        const AllocLoc &loc = as.locs[as.wh2_scratch[i]];
+    for (int i = 0; i < dc; ++i) {
+        const AllocVal &val = vals[wh_scratch[i]];
+        const AllocLoc &loc = locs[wh2_scratch[i]];
         bool can_lo_0 = true, can_lo_1 = true;
         int n0 = 0, n1 = 0;
 
-        if (alloc_find_neighbour(as, loc.sq[0], loc.sq[1], n0, n1) &&
-            (as.numbers[n0] == val.hi || as.numbers[n1] == val.lo))
+        if (alloc_find_neighbour(loc.sq[0], loc.sq[1], n0, n1) &&
+            (numbers[n0] == val.hi || numbers[n1] == val.lo))
             can_lo_0 = false;
-        if (alloc_find_neighbour(as, loc.sq[1], loc.sq[0], n0, n1) &&
-            (as.numbers[n0] == val.hi || as.numbers[n1] == val.lo))
+        if (alloc_find_neighbour(loc.sq[1], loc.sq[0], n0, n1) &&
+            (numbers[n0] == val.hi || numbers[n1] == val.lo))
             can_lo_1 = false;
 
         int which_lo = 0;
@@ -1342,77 +1365,77 @@ bool alloc_try_unique(AllocScratch &as, Random rs) {
             which_lo = can_lo_0 ? 0 : 1;
 
         int which_hi = 1 - which_lo;
-        as.numbers[loc.sq[which_lo]] = val.lo;
-        as.numbers[loc.sq[which_hi]] = val.hi;
+        numbers[loc.sq[which_lo]] = val.lo;
+        numbers[loc.sq[which_hi]] = val.hi;
     }
 
     return true;
 }
 
-bool alloc_try_hard(AllocScratch &as, Random rs) {
-    std::fill(as.numbers.begin(), as.numbers.end(), -1);
+bool AllocScratch::alloc_try_hard(Random rs) {
+    std::fill(numbers.begin(), numbers.end(), -1);
 
-    for (int i = 0; i < as.dc; ++i)
-        as.wh2_scratch[i] = i;
-    rs.shuffle(std::span<int>(as.wh2_scratch.data(), static_cast<std::size_t>(as.dc)));
+    for (int i = 0; i < dc; ++i)
+        wh2_scratch[i] = i;
+    rs.shuffle(std::span<int>(wh2_scratch.data(), static_cast<std::size_t>(dc)));
 
-    for (int i = 0; i <= as.n; ++i)
-        as.wh_scratch[i] = dindex(i, i);
-    rs.shuffle(std::span<int>(as.wh_scratch.data(), static_cast<std::size_t>(as.n + 1)));
-    for (int i = 0; i <= as.n; ++i) {
-        const AllocLoc &loc = as.locs[as.wh2_scratch[i]];
-        as.numbers[loc.sq[0]] = as.numbers[loc.sq[1]] = i;
+    for (int i = 0; i <= n; ++i)
+        wh_scratch[i] = dindex(i, i);
+    rs.shuffle(std::span<int>(wh_scratch.data(), static_cast<std::size_t>(n + 1)));
+    for (int i = 0; i <= n; ++i) {
+        const AllocLoc &loc = locs[wh2_scratch[i]];
+        numbers[loc.sq[0]] = numbers[loc.sq[1]] = i;
     }
 
-    for (int i = 0; i < as.dc; ++i)
-        as.vals[i].confounder = false;
+    for (int i = 0; i < dc; ++i)
+        vals[i].confounder = false;
 
-    for (int y = 0; y < as.h; ++y) {
-        for (int x = 0; x < as.w; ++x) {
-            int p = y * as.w + x;
-            if (as.numbers[p] == -1)
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int p = y * w + x;
+            if (numbers[p] == -1)
                 continue;
 
-            if (x + 1 < as.w) {
-                int p1 = y * as.w + (x + 1);
-                if (as.layout[p] != p1 && as.numbers[p1] != -1)
-                    as.vals[dindex(as.numbers[p], as.numbers[p1])].confounder = true;
+            if (x + 1 < w) {
+                int p1 = y * w + (x + 1);
+                if (layout[p] != p1 && numbers[p1] != -1)
+                    vals[dindex(numbers[p], numbers[p1])].confounder = true;
             }
-            if (y + 1 < as.h) {
-                int p1 = (y + 1) * as.w + x;
-                if (as.layout[p] != p1 && as.numbers[p1] != -1)
-                    as.vals[dindex(as.numbers[p], as.numbers[p1])].confounder = true;
+            if (y + 1 < h) {
+                int p1 = (y + 1) * w + x;
+                if (layout[p] != p1 && numbers[p1] != -1)
+                    vals[dindex(numbers[p], numbers[p1])].confounder = true;
             }
         }
     }
 
     int confounders_needed = 0;
-    for (int i = 0; i < as.dc; ++i)
-        if (!as.vals[i].confounder)
+    for (int i = 0; i < dc; ++i)
+        if (!vals[i].confounder)
             ++confounders_needed;
 
-    int vals = 0;
-    for (int hi = 0; hi <= as.n; ++hi)
+    int nvals = 0;
+    for (int hi = 0; hi <= n; ++hi)
         for (int lo = 0; lo < hi; ++lo)
-            as.wh_scratch[vals++] = dindex(hi, lo);
-    rs.shuffle(std::span<int>(as.wh_scratch.data(), static_cast<std::size_t>(vals)));
+            wh_scratch[nvals++] = dindex(hi, lo);
+    rs.shuffle(std::span<int>(wh_scratch.data(), static_cast<std::size_t>(nvals)));
 
-    int locs = as.dc;
+    int nlocs = dc;
 
-    while (vals > 0) {
-        int oldvals = vals;
+    while (nvals > 0) {
+        int oldvals = nvals;
         int valout = 0;
 
-        for (int valpos = 0; valpos < vals; ++valpos) {
-            int validx = as.wh_scratch[valpos];
-            const AllocVal &val = as.vals[validx];
+        for (int valpos = 0; valpos < nvals; ++valpos) {
+            int validx = wh_scratch[valpos];
+            const AllocVal &val = vals[validx];
             const AllocLoc *chosen_loc = nullptr;
             int chosen_which_lo = 0;
 
-            for (int locpos = 0; locpos < locs && !chosen_loc; ++locpos) {
-                int locidx = as.wh2_scratch[locpos];
-                const AllocLoc &loc = as.locs[locidx];
-                if (as.numbers[loc.sq[0]] != -1)
+            for (int locpos = 0; locpos < nlocs && !chosen_loc; ++locpos) {
+                int locidx = wh2_scratch[locpos];
+                const AllocLoc &loc = locs[locidx];
+                if (numbers[loc.sq[0]] != -1)
                     continue;
 
                 int flip = static_cast<int>(rs.upto(2));
@@ -1421,9 +1444,9 @@ bool alloc_try_hard(AllocScratch &as, Random rs) {
                     int which_lo = wi ^ flip;
                     int n0 = 0, n1 = 0;
 
-                    if (alloc_find_neighbour(as, loc.sq[which_lo],
+                    if (alloc_find_neighbour(loc.sq[which_lo],
                                              loc.sq[1 - which_lo], n0, n1) &&
-                        (as.numbers[n0] == val.hi || as.numbers[n1] == val.lo))
+                        (numbers[n0] == val.hi || numbers[n1] == val.lo))
                         break;
 
                     if (confounders_needed == 0) {
@@ -1433,15 +1456,15 @@ bool alloc_try_hard(AllocScratch &as, Random rs) {
                     }
 
                     for (int si = 0; si < 2 && !chosen_loc; ++si) {
-                        int x = loc.sq[si] % as.w, y = loc.sq[si] / as.w;
+                        int x = loc.sq[si] % w, y = loc.sq[si] / w;
                         int num = (si == which_lo ? val.lo : val.hi);
                         for (int d = 0; d < 4; ++d) {
                             int dx = (d == 0) ? +1 : (d == 2) ? -1 : 0;
                             int dy = (d == 1) ? +1 : (d == 3) ? -1 : 0;
-                            int x1 = x + dx, y1 = y + dy, p1 = y1 * as.w + x1;
-                            if (x1 >= 0 && x1 < as.w && y1 >= 0 && y1 < as.h &&
-                                as.numbers[p1] != -1 &&
-                                !as.vals[dindex(num, as.numbers[p1])].confounder) {
+                            int x1 = x + dx, y1 = y + dy, p1 = y1 * w + x1;
+                            if (x1 >= 0 && x1 < w && y1 >= 0 && y1 < h &&
+                                numbers[p1] != -1 &&
+                                !vals[dindex(num, numbers[p1])].confounder) {
                                 chosen_loc = &loc;
                                 chosen_which_lo = which_lo;
                                 break;
@@ -1452,42 +1475,42 @@ bool alloc_try_hard(AllocScratch &as, Random rs) {
             }
 
             if (!chosen_loc) {
-                as.wh_scratch[valout++] = validx;
+                wh_scratch[valout++] = validx;
                 continue;
             }
 
-            as.numbers[chosen_loc->sq[chosen_which_lo]] = val.lo;
-            as.numbers[chosen_loc->sq[1 - chosen_which_lo]] = val.hi;
+            numbers[chosen_loc->sq[chosen_which_lo]] = val.lo;
+            numbers[chosen_loc->sq[1 - chosen_which_lo]] = val.hi;
 
             for (int si = 0; si < 2; ++si) {
                 int p = chosen_loc->sq[si];
-                int num = as.numbers[p];
-                int x = p % as.w, y = p / as.w;
+                int num = numbers[p];
+                int x = p % w, y = p / w;
                 for (int d = 0; d < 4; ++d) {
                     int dx = (d == 0) ? +1 : (d == 2) ? -1 : 0;
                     int dy = (d == 1) ? +1 : (d == 3) ? -1 : 0;
-                    int x1 = x + dx, y1 = y + dy, p1 = y1 * as.w + x1;
-                    if (x1 >= 0 && x1 < as.w && y1 >= 0 && y1 < as.h &&
-                        p1 != chosen_loc->sq[1 - si] && as.numbers[p1] != -1) {
-                        int di = dindex(num, as.numbers[p1]);
-                        if (!as.vals[di].confounder)
+                    int x1 = x + dx, y1 = y + dy, p1 = y1 * w + x1;
+                    if (x1 >= 0 && x1 < w && y1 >= 0 && y1 < h &&
+                        p1 != chosen_loc->sq[1 - si] && numbers[p1] != -1) {
+                        int di = dindex(num, numbers[p1]);
+                        if (!vals[di].confounder)
                             --confounders_needed;
-                        as.vals[di].confounder = true;
+                        vals[di].confounder = true;
                     }
                 }
             }
         }
 
-        vals = valout;
-        if (oldvals == vals)
+        nvals = valout;
+        if (oldvals == nvals)
             break;
     }
 
-    for (int i = 0; i < as.dc; ++i)
-        if (!as.vals[i].confounder)
+    for (int i = 0; i < dc; ++i)
+        if (!vals[i].confounder)
             return false;
-    for (int i = 0; i < as.wh; ++i)
-        if (as.numbers[i] == -1)
+    for (int i = 0; i < wh; ++i)
+        if (numbers[i] == -1)
             return false;
     return true;
 }
@@ -1599,13 +1622,6 @@ void draw_tile(Drawing dr, const DrawState &ds, const State &state,
     dr.update(cx, cy, ts, ts);
 }
 
-MoveResult from_c_move_result(char *r) noexcept {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    return MoveResult::none();
-}
-
 } // namespace
 
 class DominosaGame final : public Game {
@@ -1713,19 +1729,19 @@ public:
         AllocScratch as(n);
 
         while (true) {
-            alloc_make_layout(as, rs);
+            as.alloc_make_layout(rs);
 
             if (diff == DIFF_AMBIGUOUS) {
-                alloc_trivial(as, rs);
+                as.alloc_trivial(rs);
             } else if (diff < DIFF_HARD) {
-                if (!alloc_try_unique(as, rs))
+                if (!as.alloc_try_unique(rs))
                     continue;
             } else {
-                if (!alloc_try_hard(as, rs))
+                if (!as.alloc_try_hard(rs))
                     continue;
 
-                solver_setup_grid(sc, as.numbers);
-                if (run_solver(sc, DIFF_BASIC) < 2)
+                sc.solver_setup_grid(as.numbers);
+                if (sc.run_solver(DIFF_BASIC) < 2)
                     continue;
 
                 bool ok = true;
@@ -1740,8 +1756,8 @@ public:
             }
 
             if (diff != DIFF_AMBIGUOUS) {
-                solver_setup_grid(sc, as.numbers);
-                int solver_result = run_solver(sc, diff);
+                sc.solver_setup_grid(as.numbers);
+                int solver_result = sc.run_solver(diff);
                 if (solver_result > 1)
                     continue;
                 if (sc.max_diff_used < diff)
@@ -1893,9 +1909,9 @@ public:
         }
 
         SolverScratch sc(n);
-        solver_setup_grid(sc, *state.numbers);
-        run_solver(sc, DIFFCOUNT);
-        return solution_move_string(sc);
+        sc.solver_setup_grid(*state.numbers);
+        sc.run_solver(DIFFCOUNT);
+        return sc.solution_move_string();
     }
 
     std::string text_format(const GameState &gs) const override {
@@ -2031,7 +2047,7 @@ public:
             mv += std::to_string(d1) + "," + std::to_string(d2);
             return MoveResult::move(std::move(mv));
         } else if (IS_CURSOR_MOVE(button)) {
-            return from_c_move_result(
+            return MoveResult::from_legacy(
                 move_cursor(button, &ui.cur_x, &ui.cur_y, 2 * w - 1, 2 * h - 1,
                             false, &ui.cur_visible));
         } else if (IS_CURSOR_SELECT(button)) {
@@ -2319,12 +2335,12 @@ public:
         DrawState ds;
         ds.tilesize = tilesize;
 
-        int c = print_mono_colour(dr.raw(), 1); assert(c == COL_BACKGROUND);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_TEXT);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_DOMINO);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_DOMINOCLASH);
-        c = print_mono_colour(dr.raw(), 1); assert(c == COL_DOMINOTEXT);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_EDGE);
+        int c = dr.print_mono_colour( 1); assert(c == COL_BACKGROUND);
+        c = dr.print_mono_colour( 0); assert(c == COL_TEXT);
+        c = dr.print_mono_colour( 0); assert(c == COL_DOMINO);
+        c = dr.print_mono_colour( 0); assert(c == COL_DOMINOCLASH);
+        c = dr.print_mono_colour( 1); assert(c == COL_DOMINOTEXT);
+        c = dr.print_mono_colour( 0); assert(c == COL_EDGE);
         (void)c;
 
         int w = state.w, h = state.h;
@@ -2358,11 +2374,11 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             diagnostics = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
-        } else if (std::strncmp(p, "-d", 2) == 0 && p[2] && !p[3]) {
+        } else if (std::string_view(p).starts_with("-d") && p[2] && !p[3]) {
             bool bad = true;
             for (int i = 0; i < DIFFCOUNT; ++i) {
                 if (i != DIFF_AMBIGUOUS && kDiffChars[static_cast<std::size_t>(i)] == p[2]) {
@@ -2407,15 +2423,15 @@ int main(int argc, char **argv) {
 
     solver_diagnostics = diagnostics;
     SolverScratch sc(p.n);
-    solver_setup_grid(sc, *s.numbers);
-    int retd = run_solver(sc, maxdiff);
+    sc.solver_setup_grid(*s.numbers);
+    int retd = sc.run_solver(maxdiff);
     if (retd == 0) {
         std::printf("Puzzle is inconsistent\n");
     } else if (grade) {
         std::printf("Difficulty rating: %s\n",
                     kDiffNames[static_cast<std::size_t>(sc.max_diff_used)]);
     } else {
-        std::string move = solution_move_string(sc);
+        std::string move = sc.solution_move_string();
         auto s2 = game.execute_move(s, move);
         std::string text = game.text_format(*s2);
         std::fputs(text.c_str(), stdout);

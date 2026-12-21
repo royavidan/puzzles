@@ -58,16 +58,12 @@ struct MineLayout {
     std::vector<std::uint8_t> mines;
     int n = 0;
     bool unique = false;
-    random_state *rs = nullptr;
+    std::unique_ptr<RandomState> rs;
     midend *me = nullptr;
     int startx = -1;
     int starty = -1;
 
     MineLayout() = default;
-    ~MineLayout() {
-        if (rs)
-            random_free(rs);
-    }
     MineLayout(const MineLayout &) = delete;
     MineLayout &operator=(const MineLayout &) = delete;
 };
@@ -132,13 +128,6 @@ struct DrawState : GameDrawState {
 };
 
 namespace {
-
-MoveResult from_c_move_sentinel(char *r) {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    return MoveResult::none();
-}
 
 int bitcount16(int inword) noexcept {
     unsigned int word = static_cast<unsigned int>(inword);
@@ -851,7 +840,7 @@ int open_square(State &state, int x, int y) {
         std::string desc;
         state.layout->mines = new_mine_layout(w, h, state.layout->n,
                                               x, y, state.layout->unique,
-                                              Random(state.layout->rs), &desc);
+                                              Random(state.layout->rs.get()), &desc);
         state.layout->startx = x;
         state.layout->starty = y;
 
@@ -861,9 +850,8 @@ int open_square(State &state, int x, int y) {
         while (*privdesc && std::isdigit(static_cast<unsigned char>(*privdesc))) ++privdesc;
         if (*privdesc == ',') ++privdesc;
         assert(*privdesc == 'm');
-        midend_supersede_game_desc(state.layout->me, desc.c_str(), privdesc);
-        random_free(state.layout->rs);
-        state.layout->rs = nullptr;
+        state.layout->me->supersede_game_desc(desc.c_str(), privdesc);
+        state.layout->rs.reset();
     }
 
     if (state.layout->mines[y * w + x]) {
@@ -1183,8 +1171,7 @@ public:
             (void)new_mine_layout(p.w, p.h, p.n, x, y, p.unique, rs, &desc);
             return desc;
         } else {
-            std::unique_ptr<char, decltype(&::sfree)> rsdesc(random_state_encode(rs.raw()), &::sfree);
-            return "r" + std::to_string(p.n) + "," + (p.unique ? "u" : "a") + "," + rsdesc.get();
+            return "r" + std::to_string(p.n) + "," + (p.unique ? "u" : "a") + "," + rs.encode();
         }
     }
 
@@ -1258,7 +1245,7 @@ public:
             st->layout->unique = (*desc != 'a');
             ++desc;
             if (*desc) ++desc;
-            st->layout->rs = random_state_decode(desc);
+            st->layout->rs = std::make_unique<RandomState>(RandomState::decode(desc));
             st->layout->me = me;
         } else {
             int x = -1, y = -1;
@@ -1458,7 +1445,7 @@ public:
         };
 
         if (IS_CURSOR_MOVE(button))
-            return from_c_move_sentinel(
+            return MoveResult::from_legacy(
                 move_cursor(button, &ui.cur_x, &ui.cur_y, from.w, from.h, false, &ui.cur_visible));
 
         if (IS_CURSOR_SELECT(button)) {

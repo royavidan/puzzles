@@ -6,11 +6,8 @@
 #define PUZZLES_LOOPGEN_H
 
 #include "puzzles.h"
-#include "grid.h"
+#include "puzzles/grid.hpp"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 enum face_colour { FACE_WHITE, FACE_GREY, FACE_BLACK };
 
@@ -37,7 +34,4 @@ extern void generate_loop(grid *g, char *board, random_state *rs,
                           loopgen_bias_fn_t bias, void *biasctx);
 
 
-#ifdef __cplusplus
-}
-#endif
 #endif

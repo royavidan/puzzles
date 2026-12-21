@@ -1,7 +1,4 @@
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 /* penrose-legacy.h: legacy Penrose tiling functions.
  *
  * Provides an interface with which to generate Penrose tilings
@@ -65,7 +62,4 @@ extern void penrose_legacy_calculate_size(
     double *required_radius, int *start_size, int *depth);
 
 
-#ifdef __cplusplus
-}
-#endif
 #endif

@@ -8,7 +8,7 @@
 
 #import <UIKit/UIKit.h>
 
-#include "puzzles.h"
+#include "puzzles/game.hpp"
 
 @protocol GameViewControllerSaver <NSObject>
 

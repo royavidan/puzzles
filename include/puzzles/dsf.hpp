@@ -5,9 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace puzzles {
+
+class RandomState;
 
 class DisjointSet {
 public:
@@ -46,6 +49,11 @@ private:
     std::vector<std::uint8_t> flip_;
     std::vector<unsigned> min_elem_;
 };
+
+/* Divides a w*h rectangle into simply-connected k-ominoes. */
+DisjointSet divvy_rectangle(int w, int h, int k, RandomState *rs);
+/* Same, but tries once and returns std::nullopt on failure. */
+std::optional<DisjointSet> divvy_rectangle_attempt(int w, int h, int k, RandomState *rs);
 
 } // namespace puzzles
 

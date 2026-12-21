@@ -7,7 +7,7 @@
 
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 #undef grid
 #undef cube
 
@@ -172,7 +172,7 @@ constexpr std::array<std::tuple<int, int, bool>, 7> kPresets = {{
  * Solver.
  */
 
-int find_identity(struct latin_solver *solver) {
+int find_identity(LatinSolver *solver) {
     int w = solver->o;
     digit *g = solver->grid;
 
@@ -186,7 +186,7 @@ int find_identity(struct latin_solver *solver) {
     return 0;
 }
 
-int solver_normal(struct latin_solver *solver, void *) {
+int solver_normal(LatinSolver *solver, void *) {
     int w = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -218,7 +218,7 @@ int solver_normal(struct latin_solver *solver, void *) {
                     }
 #endif
                     if (solver->cube[(x * w + y) * w + n - 1]) {
-                        latin_solver_place(solver, x, y, n);
+                        solver->place(x, y, n);
                         return 1;
                     } else {
 #ifdef STANDALONE_SOLVER
@@ -246,7 +246,7 @@ int solver_normal(struct latin_solver *solver, void *) {
                     }
 #endif
                     if (solver->cube[(x * w + y) * w + n - 1]) {
-                        latin_solver_place(solver, x, y, n);
+                        solver->place(x, y, n);
                         return 1;
                     } else {
 #ifdef STANDALONE_SOLVER
@@ -297,7 +297,7 @@ int solver_normal(struct latin_solver *solver, void *) {
                                     names[j - 1], i, j);
                     }
 #endif
-                    latin_solver_place(solver, i - 1, j - 1, j);
+                    solver->place(i - 1, j - 1, j);
                 }
                 if (!g[(i - 1) * w + (j - 1)]) {
                     if (!solver->cube[cubepos(j - 1, i - 1, j)]) {
@@ -318,7 +318,7 @@ int solver_normal(struct latin_solver *solver, void *) {
                                     names[j - 1], j, i);
                     }
 #endif
-                    latin_solver_place(solver, j - 1, i - 1, j);
+                    solver->place(j - 1, i - 1, j);
                 }
             }
             return 1;
@@ -328,7 +328,7 @@ int solver_normal(struct latin_solver *solver, void *) {
     return 0;
 }
 
-int solver_hard(struct latin_solver *solver, void *) {
+int solver_hard(LatinSolver *solver, void *) {
     bool done_something = false;
     int w = solver->o;
 #ifdef STANDALONE_SOLVER
@@ -411,7 +411,7 @@ constexpr std::array<usersolver_t, DIFFCOUNT> kGroupSolvers = {
     nullptr, solver_normal, solver_hard, nullptr, nullptr
 };
 
-bool group_valid(struct latin_solver *solver, void *) {
+bool group_valid(LatinSolver *solver, void *) {
     int w = solver->o;
 #ifdef STANDALONE_SOLVER
     char **names = solver->names;
@@ -447,7 +447,7 @@ bool group_valid(struct latin_solver *solver, void *) {
 int solve_grid(const Params &params, digit *g, int maxdiff) {
     int w = params.w;
     int ret;
-    struct latin_solver solver{};
+    LatinSolver solver;
 
 #ifdef STANDALONE_SOLVER
     std::array<char, 100> text{};
@@ -461,8 +461,8 @@ int solve_grid(const Params &params, digit *g, int maxdiff) {
     solver.names = names.data();
 #endif
 
-    if (latin_solver_alloc(&solver, g, w))
-        ret = latin_solver_main(&solver, maxdiff,
+    if (solver.init(g, w))
+        ret = solver.solve(maxdiff,
                                 DIFF_TRIVIAL, DIFF_HARD, DIFF_EXTREME,
                                 DIFF_EXTREME, DIFF_UNREASONABLE,
                                 kGroupSolvers.data(), group_valid,
@@ -470,7 +470,6 @@ int solve_grid(const Params &params, digit *g, int maxdiff) {
     else
         ret = diff_impossible;
 
-    latin_solver_free(&solver);
     return ret;
 }
 
@@ -1745,12 +1744,12 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
         int w = st.par.w;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         int border = tilesize / 2;
         int legend = tilesize;
 
         /* Border */
-        print_line_width(dr.raw(), 3 * tilesize / 40);
+        dr.print_line_width( 3 * tilesize / 40);
         dr.rect_outline(border + legend, border + legend,
                         w * tilesize, w * tilesize, ink);
 
@@ -1769,12 +1768,12 @@ public:
 
         /* Main grid */
         for (int x = 1; x < w; ++x) {
-            print_line_width(dr.raw(), tilesize / 40);
+            dr.print_line_width( tilesize / 40);
             dr.line(border + legend + x * tilesize, border + legend,
                     border + legend + x * tilesize, border + legend + w * tilesize, ink);
         }
         for (int y = 1; y < w; ++y) {
-            print_line_width(dr.raw(), tilesize / 40);
+            dr.print_line_width( tilesize / 40);
             dr.line(border + legend, border + legend + y * tilesize,
                     border + legend + w * tilesize, border + legend + y * tilesize, ink);
         }

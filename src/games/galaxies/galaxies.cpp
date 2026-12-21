@@ -107,6 +107,8 @@ struct Space {
     int nassoc = 0;
 };
 
+struct SolverCtx;
+
 struct State : Cloneable<State, GameState> {
     int w = 0;
     int h = 0;
@@ -131,6 +133,87 @@ struct State : Cloneable<State, GameState> {
     Space &dot_at(int i) noexcept { return grid[dots[static_cast<std::size_t>(i)]]; }
     const Space &dot_at(int i) const noexcept { return grid[dots[static_cast<std::size_t>(i)]]; }
     int ndots() const noexcept { return static_cast<int>(dots.size()); }
+
+    void remove_assoc(Space &tile);
+    void remove_assoc_with_opposite(Space &tile);
+    void add_assoc(Space &tile, Space &dot);
+    bool ok_to_add_assoc_with_opposite_internal(const Space &tile, const Space *opposite) const;
+#ifndef EDITOR
+    bool ok_to_add_assoc_with_opposite(const Space &tile, const Space &dot) const;
+#endif
+    void add_assoc_with_opposite(Space &tile, Space &dot);
+#ifndef EDITOR
+    const Space *sp2dot(int x, int y) const;
+#endif
+    std::string format_state_text() const;
+    void dbg_state() const;
+
+    template <typename Fn>
+    int foreach_sub(Fn &&cb, unsigned int f, int startx, int starty) {
+        bool progress = false, impossible = false;
+        for (int y = starty; y < sy; y += 2) {
+            for (int x = startx; x < sx; x += 2) {
+                int ret = cb(*this, space_at(x, y));
+                if (ret == -1) {
+                    if (f & IMPOSSIBLE_QUITS) return -1;
+                    impossible = true;
+                } else if (ret == 1) {
+                    progress = true;
+                }
+            }
+        }
+        return impossible ? -1 : progress ? 1 : 0;
+    }
+
+    template <typename Fn>
+    int foreach_tile(Fn &&cb, unsigned int f) {
+        return foreach_sub(std::forward<Fn>(cb), f, 1, 1);
+    }
+
+    template <typename Fn>
+    int foreach_edge(Fn &&cb, unsigned int f) {
+        int ret1 = foreach_sub(cb, f, 0, 1);
+        int ret2 = foreach_sub(cb, f, 1, 0);
+        if (ret1 == -1 || ret2 == -1) return -1;
+        return (ret1 || ret2) ? 1 : 0;
+    }
+
+    const Space *space_opposite_dot(const Space &sp, const Space &dot) const;
+    Space *space_opposite_dot(const Space &sp, const Space &dot);
+    const Space *tile_opposite(const Space &sp) const;
+    Space *tile_opposite(const Space &sp);
+    bool dotfortile(const Space &tile, const Space &dot) const;
+    void adjacencies(const Space &sp,
+                     std::array<Space *, 4> &a1s, std::array<Space *, 4> &a2s);
+    bool outline_tile_fordot(Space &tile, bool mark);
+    void tiles_from_edge(const Space &sp, Space *ts[2]);
+    std::string diff_game(const State &dest, bool issolve, int set_cdiff) const;
+    bool dot_is_possible(const Space &sp, bool allow_assoc) const;
+    void game_update_dots();
+    void clear_game(bool cleardots);
+    std::string encode_game() const;
+    bool dot_expand_or_move(Space &dot, std::span<Space *> toadd);
+    bool generate_try_block(Random rs, int x1, int y1, int x2, int y2);
+    void generate_pass(Random rs, std::vector<int> &scratch, int perc, unsigned int flags);
+    bool is_wiggle(int x, int y, int dx, int dy) const;
+    int measure_wiggliness() const;
+    bool dots_too_close() const;
+    int solver_add_assoc(Space &tile, int dx, int dy, const char *why);
+    int solver_obvious_dot(Space &dot);
+    int solver_obvious();
+    int solver_lines_opposite_cb(Space &edge);
+    int solver_spaces_oneposs_cb(Space &tile);
+    void solver_expand_fromdot(Space &dot, SolverCtx &sctx);
+    int solver_expand_postcb(Space &tile);
+    int solver_expand_dots(SolverCtx &sctx);
+    int solver_extend_exclaves(SolverCtx &sctx);
+    int solver_recurse(int maxdiff, int depth);
+    int solver_state_inner(int maxdiff, int depth);
+    int solver_state(int maxdiff);
+#ifndef EDITOR
+    bool edge_placement_legal(int x, int y) const;
+#endif
+    bool check_complete(DisjointSet *dsf_in, int *colours) const;
 };
 
 struct UI : GameUI {
@@ -163,9 +246,9 @@ struct DrawState : GameDrawState {
     blitter *cur_bl = nullptr;
 
     ~DrawState() override {
-        if (cur_bl) blitter_free(dr, cur_bl);
-        if (blmirror) blitter_free(dr, blmirror);
-        if (bl) blitter_free(dr, bl);
+        if (cur_bl) dr->blitter_free( cur_bl);
+        if (blmirror) dr->blitter_free( blmirror);
+        if (bl) dr->blitter_free( bl);
     }
 
     int dot_size() const noexcept { return tilesize / 4; }
@@ -193,17 +276,6 @@ constexpr std::array<std::tuple<int, int, int>, 6> kPresets = {{
 
 constexpr bool is_vertical_edge(int x) noexcept { return (x % 2) == 0; }
 
-bool check_complete(const State &state, DisjointSet *dsf, int *colours);
-int solver_state_inner(State &state, int maxdiff, int depth);
-int solver_state(State &state, int maxdiff);
-int solver_obvious(State &state);
-int solver_obvious_dot(State &state, Space &dot);
-const Space *space_opposite_dot(const State &state, const Space &sp, const Space &dot);
-Space *space_opposite_dot(State &state, const Space &sp, const Space &dot);
-const Space *tile_opposite(const State &state, const Space &sp);
-Space *tile_opposite(State &state, const Space &sp);
-std::string format_state_text(const State &state);
-std::string encode_game(const State &state);
 std::string encode_params_str(const Params &p, bool full);
 
 void add_dot(Space &sp) {
@@ -217,33 +289,35 @@ void remove_dot(Space &sp) {
     sp.flags &= ~F_DOT;
 }
 
-void remove_assoc(State &state, Space &tile) {
+} // namespace
+
+void State::remove_assoc(Space &tile) {
     if (tile.flags & F_TILE_ASSOC) {
-        state.space_at(tile.dotx, tile.doty).nassoc--;
+        space_at(tile.dotx, tile.doty).nassoc--;
         tile.flags &= ~F_TILE_ASSOC;
         tile.dotx = -1;
         tile.doty = -1;
     }
 }
 
-void remove_assoc_with_opposite(State &state, Space &tile) {
+void State::remove_assoc_with_opposite(Space &tile) {
     if (!(tile.flags & F_TILE_ASSOC))
         return;
 
-    Space *opposite = tile_opposite(state, tile);
-    remove_assoc(state, tile);
+    Space *opposite = tile_opposite(tile);
+    remove_assoc(tile);
 
     if (opposite != nullptr && opposite != &tile) {
-        remove_assoc(state, *opposite);
+        remove_assoc(*opposite);
     }
 }
 
-void add_assoc(State &state, Space &tile, Space &dot) {
-    remove_assoc(state, tile);
+void State::add_assoc(Space &tile, Space &dot) {
+    remove_assoc(tile);
 
 #ifdef STANDALONE_PICTURE_GENERATOR
     if (!picture.empty())
-        assert(!picture[static_cast<std::size_t>((tile.y / 2) * state.w + (tile.x / 2))] ==
+        assert(!picture[static_cast<std::size_t>((tile.y / 2) * w + (tile.x / 2))] ==
                !(dot.flags & F_DOT_BLACK));
 #endif
     tile.flags |= F_TILE_ASSOC;
@@ -252,48 +326,50 @@ void add_assoc(State &state, Space &tile, Space &dot) {
     dot.nassoc++;
 }
 
-bool ok_to_add_assoc_with_opposite_internal(const State &state, const Space &tile,
-                                            const Space *opposite) {
+bool State::ok_to_add_assoc_with_opposite_internal(const Space &tile,
+                                                   const Space *opposite) const {
     if (tile.type != s_tile) return false;
     if (tile.flags & F_DOT) return false;
     if (opposite == nullptr) return false;
     if (opposite->flags & F_DOT) return false;
 
-    std::vector<int> colors(static_cast<std::size_t>(state.w * state.h));
-    check_complete(state, nullptr, colors.data());
+    std::vector<int> colors(static_cast<std::size_t>(w * h));
+    check_complete(nullptr, colors.data());
 
-    if (colors[static_cast<std::size_t>((tile.y - 1) / 2 * state.w + (tile.x - 1) / 2)])
+    if (colors[static_cast<std::size_t>((tile.y - 1) / 2 * w + (tile.x - 1) / 2)])
         return false;
-    if (colors[static_cast<std::size_t>((opposite->y - 1) / 2 * state.w + (opposite->x - 1) / 2)])
+    if (colors[static_cast<std::size_t>((opposite->y - 1) / 2 * w + (opposite->x - 1) / 2)])
         return false;
 
     return true;
 }
 
 #ifndef EDITOR
-bool ok_to_add_assoc_with_opposite(const State &state, const Space &tile, const Space &dot) {
-    const Space *opposite = space_opposite_dot(state, tile, dot);
-    return ok_to_add_assoc_with_opposite_internal(state, tile, opposite);
+bool State::ok_to_add_assoc_with_opposite(const Space &tile, const Space &dot) const {
+    const Space *opposite = space_opposite_dot(tile, dot);
+    return ok_to_add_assoc_with_opposite_internal(tile, opposite);
 }
 #endif
 
-void add_assoc_with_opposite(State &state, Space &tile, Space &dot) {
-    Space *opposite = space_opposite_dot(state, tile, dot);
-    if (opposite && ok_to_add_assoc_with_opposite_internal(state, tile, opposite)) {
-        remove_assoc_with_opposite(state, tile);
-        add_assoc(state, tile, dot);
-        remove_assoc_with_opposite(state, *opposite);
-        add_assoc(state, *opposite, dot);
+void State::add_assoc_with_opposite(Space &tile, Space &dot) {
+    Space *opposite = space_opposite_dot(tile, dot);
+    if (opposite && ok_to_add_assoc_with_opposite_internal(tile, opposite)) {
+        remove_assoc_with_opposite(tile);
+        add_assoc(tile, dot);
+        remove_assoc_with_opposite(*opposite);
+        add_assoc(*opposite, dot);
     }
 }
 
 #ifndef EDITOR
-const Space *sp2dot(const State &state, int x, int y) {
-    const Space &sp = state.space_at(x, y);
+const Space *State::sp2dot(int x, int y) const {
+    const Space &sp = space_at(x, y);
     if (!(sp.flags & F_TILE_ASSOC)) return nullptr;
-    return &state.space_at(sp.dotx, sp.doty);
+    return &space_at(sp.dotx, sp.doty);
 }
 #endif
+
+namespace {
 
 std::string encode_params_str(const Params &p, bool full) {
     std::string ret = std::to_string(p.w) + "x" + std::to_string(p.h);
@@ -304,24 +380,26 @@ std::string encode_params_str(const Params &p, bool full) {
     return ret;
 }
 
-std::string format_state_text(const State &state) {
+} // namespace
+
+std::string State::format_state_text() const {
 #ifdef EDITOR
-    Params par(state.w, state.h, DIFF_MAX);
-    return encode_params_str(par, false) + ":" + encode_game(state);
+    Params par(w, h, DIFF_MAX);
+    return encode_params_str(par, false) + ":" + encode_game();
 #else
     std::string ret;
-    ret.reserve(static_cast<std::size_t>((state.sx + 1) * state.sy));
+    ret.reserve(static_cast<std::size_t>((sx + 1) * sy));
 
-    for (int y = 0; y < state.sy; ++y) {
-        for (int x = 0; x < state.sx; ++x) {
-            const Space &sp = state.space_at(x, y);
+    for (int y = 0; y < sy; ++y) {
+        for (int x = 0; x < sx; ++x) {
+            const Space &sp = space_at(x, y);
             if (sp.flags & F_DOT) {
                 ret.push_back('o');
             } else {
                 switch (sp.type) {
                     case s_tile:
                         if (sp.flags & F_TILE_ASSOC) {
-                            const Space *dot = sp2dot(state, sp.x, sp.y);
+                            const Space *dot = sp2dot(sp.x, sp.y);
                             if (dot && (dot->flags & F_DOT))
                                 ret.push_back((dot->flags & F_DOT_BLACK) ? 'B' : 'W');
                             else
@@ -350,81 +428,49 @@ std::string format_state_text(const State &state) {
 #endif
 }
 
-void dbg_state(const State &state) {
+void State::dbg_state() const {
 #ifdef DEBUGGING
-    std::string temp = format_state_text(state);
+    std::string temp = format_state_text();
     debug(("%s\n", temp.c_str()));
-#else
-    (void)state;
 #endif
 }
 
-template <typename Fn>
-int foreach_sub(State &state, Fn &&cb, unsigned int f, int startx, int starty) {
-    bool progress = false, impossible = false;
-    for (int y = starty; y < state.sy; y += 2) {
-        for (int x = startx; x < state.sx; x += 2) {
-            int ret = cb(state, state.space_at(x, y));
-            if (ret == -1) {
-                if (f & IMPOSSIBLE_QUITS) return -1;
-                impossible = true;
-            } else if (ret == 1) {
-                progress = true;
-            }
-        }
-    }
-    return impossible ? -1 : progress ? 1 : 0;
-}
-
-template <typename Fn>
-int foreach_tile(State &state, Fn &&cb, unsigned int f) {
-    return foreach_sub(state, std::forward<Fn>(cb), f, 1, 1);
-}
-
-template <typename Fn>
-int foreach_edge(State &state, Fn &&cb, unsigned int f) {
-    int ret1 = foreach_sub(state, cb, f, 0, 1);
-    int ret2 = foreach_sub(state, cb, f, 1, 0);
-    if (ret1 == -1 || ret2 == -1) return -1;
-    return (ret1 || ret2) ? 1 : 0;
-}
-
-const Space *space_opposite_dot(const State &state, const Space &sp, const Space &dot) {
+const Space *State::space_opposite_dot(const Space &sp, const Space &dot) const {
     int dx = sp.x - dot.x;
     int dy = sp.y - dot.y;
     int tx = dot.x - dx;
     int ty = dot.y - dy;
-    if (!state.in_grid(tx, ty)) return nullptr;
-    const Space &sp2 = state.space_at(tx, ty);
+    if (!in_grid(tx, ty)) return nullptr;
+    const Space &sp2 = space_at(tx, ty);
     assert(sp2.type == sp.type);
     return &sp2;
 }
 
-Space *space_opposite_dot(State &state, const Space &sp, const Space &dot) {
+Space *State::space_opposite_dot(const Space &sp, const Space &dot) {
     int dx = sp.x - dot.x;
     int dy = sp.y - dot.y;
     int tx = dot.x - dx;
     int ty = dot.y - dy;
-    if (!state.in_grid(tx, ty)) return nullptr;
-    Space &sp2 = state.space_at(tx, ty);
+    if (!in_grid(tx, ty)) return nullptr;
+    Space &sp2 = space_at(tx, ty);
     assert(sp2.type == sp.type);
     return &sp2;
 }
 
-const Space *tile_opposite(const State &state, const Space &sp) {
+const Space *State::tile_opposite(const Space &sp) const {
     assert(sp.flags & F_TILE_ASSOC);
-    const Space &dot = state.space_at(sp.dotx, sp.doty);
-    return space_opposite_dot(state, sp, dot);
+    const Space &dot = space_at(sp.dotx, sp.doty);
+    return space_opposite_dot(sp, dot);
 }
 
-Space *tile_opposite(State &state, const Space &sp) {
+Space *State::tile_opposite(const Space &sp) {
     assert(sp.flags & F_TILE_ASSOC);
-    const Space &dot = state.space_at(sp.dotx, sp.doty);
-    return space_opposite_dot(state, sp, dot);
+    const Space &dot = space_at(sp.dotx, sp.doty);
+    return space_opposite_dot(sp, dot);
 }
 
-bool dotfortile(const State &state, const Space &tile, const Space &dot) {
-    const Space *tile_opp = space_opposite_dot(state, tile, dot);
+bool State::dotfortile(const Space &tile, const Space &dot) const {
+    const Space *tile_opp = space_opposite_dot(tile, dot);
     if (!tile_opp) return false;
     if ((tile_opp->flags & F_TILE_ASSOC) &&
         (tile_opp->dotx != dot.x || tile_opp->doty != dot.y))
@@ -432,31 +478,31 @@ bool dotfortile(const State &state, const Space &tile, const Space &dot) {
     return true;
 }
 
-void adjacencies(State &state, const Space &sp,
-                 std::array<Space *, 4> &a1s, std::array<Space *, 4> &a2s) {
+void State::adjacencies(const Space &sp,
+                        std::array<Space *, 4> &a1s, std::array<Space *, 4> &a2s) {
     static constexpr std::array<int, 4> dxs = {-1, 1, 0, 0};
     static constexpr std::array<int, 4> dys = {0, 0, -1, 1};
 
     for (int n = 0; n < 4; ++n) {
         int x = sp.x + dxs[n];
         int y = sp.y + dys[n];
-        if (state.in_grid(x, y)) {
-            a1s[n] = &state.space_at(x, y);
+        if (in_grid(x, y)) {
+            a1s[n] = &space_at(x, y);
             x += dxs[n];
             y += dys[n];
-            a2s[n] = state.in_grid(x, y) ? &state.space_at(x, y) : nullptr;
+            a2s[n] = in_grid(x, y) ? &space_at(x, y) : nullptr;
         } else {
             a1s[n] = a2s[n] = nullptr;
         }
     }
 }
 
-bool outline_tile_fordot(State &state, Space &tile, bool mark) {
+bool State::outline_tile_fordot(Space &tile, bool mark) {
     std::array<Space *, 4> tadj{}, eadj{};
     bool didsth = false;
 
     assert(tile.type == s_tile);
-    adjacencies(state, tile, eadj, tadj);
+    adjacencies(tile, eadj, tadj);
     for (int i = 0; i < 4; ++i) {
         if (!eadj[i]) continue;
 
@@ -482,7 +528,7 @@ bool outline_tile_fordot(State &state, Space &tile, bool mark) {
     return didsth;
 }
 
-void tiles_from_edge(State &state, const Space &sp, Space *ts[2]) {
+void State::tiles_from_edge(const Space &sp, Space *ts[2]) {
     int xs[2], ys[2];
     if (is_vertical_edge(sp.x)) {
         xs[0] = sp.x - 1; ys[0] = sp.y;
@@ -491,16 +537,16 @@ void tiles_from_edge(State &state, const Space &sp, Space *ts[2]) {
         xs[0] = sp.x; ys[0] = sp.y - 1;
         xs[1] = sp.x; ys[1] = sp.y + 1;
     }
-    ts[0] = state.in_grid(xs[0], ys[0]) ? &state.space_at(xs[0], ys[0]) : nullptr;
-    ts[1] = state.in_grid(xs[1], ys[1]) ? &state.space_at(xs[1], ys[1]) : nullptr;
+    ts[0] = in_grid(xs[0], ys[0]) ? &space_at(xs[0], ys[0]) : nullptr;
+    ts[1] = in_grid(xs[1], ys[1]) ? &space_at(xs[1], ys[1]) : nullptr;
 }
 
-std::string diff_game(const State &src, const State &dest, bool issolve, int set_cdiff) {
+std::string State::diff_game(const State &dest, bool issolve, int set_cdiff) const {
     std::string move;
     const char *sep = "";
     char achar = issolve ? 'a' : 'A';
 
-    assert(src.sx == dest.sx && src.sy == dest.sy);
+    assert(sx == dest.sx && sy == dest.sy);
 
     if (issolve) {
         move.push_back('S');
@@ -524,9 +570,9 @@ std::string diff_game(const State &src, const State &dest, bool issolve, int set
     (void)set_cdiff;
 #endif
 
-    for (int x = 0; x < src.sx; ++x) {
-        for (int y = 0; y < src.sy; ++y) {
-            const Space &sps = src.space_at(x, y);
+    for (int x = 0; x < sx; ++x) {
+        for (int y = 0; y < sy; ++y) {
+            const Space &sps = space_at(x, y);
             const Space &spd = dest.space_at(x, y);
             assert(sps.type == spd.type);
 
@@ -557,13 +603,13 @@ std::string diff_game(const State &src, const State &dest, bool issolve, int set
         }
     }
     debug(("diff_game src then dest:\n"));
-    dbg_state(src);
-    dbg_state(dest);
+    dbg_state();
+    dest.dbg_state();
     debug(("diff string %s\n", move.c_str()));
     return move;
 }
 
-bool dot_is_possible(const State &state, const Space &sp, bool allow_assoc) {
+bool State::dot_is_possible(const Space &sp, bool allow_assoc) const {
     int bx = 0, by = 0;
 #ifdef STANDALONE_PICTURE_GENERATOR
     int col = -1;
@@ -587,13 +633,13 @@ bool dot_is_possible(const State &state, const Space &sp, bool allow_assoc) {
 
     for (int dx = -bx; dx <= bx; ++dx) {
         for (int dy = -by; dy <= by; ++dy) {
-            if (!state.in_grid(sp.x + dx, sp.y + dy)) continue;
-            const Space &adj = state.space_at(sp.x + dx, sp.y + dy);
+            if (!in_grid(sp.x + dx, sp.y + dy)) continue;
+            const Space &adj = space_at(sp.x + dx, sp.y + dy);
 
 #ifdef STANDALONE_PICTURE_GENERATOR
             if (!picture.empty()) {
                 if (adj.type == s_tile) {
-                    int c = picture[static_cast<std::size_t>((adj.y / 2) * state.w + (adj.x / 2))];
+                    int c = picture[static_cast<std::size_t>((adj.y / 2) * w + (adj.x / 2))];
                     if (col < 0) col = c;
                     if (c != col) return false;
                 }
@@ -614,6 +660,8 @@ bool dot_is_possible(const State &state, const Space &sp, bool allow_assoc) {
     }
     return true;
 }
+
+namespace {
 
 State blank_game(int w, int h) {
     State state;
@@ -643,33 +691,35 @@ State blank_game(int w, int h) {
     return state;
 }
 
-void game_update_dots(State &state) {
-    int sz = state.sx * state.sy;
-    state.dots.clear();
+} // namespace
+
+void State::game_update_dots() {
+    int sz = sx * sy;
+    dots.clear();
     for (int i = 0; i < sz; ++i) {
-        if (state.grid[i].flags & F_DOT)
-            state.dots.push_back(i);
+        if (grid[i].flags & F_DOT)
+            dots.push_back(i);
     }
 }
 
-void clear_game(State &state, bool cleardots) {
-    for (int x = 1; x < state.sx - 1; ++x) {
-        for (int y = 1; y < state.sy - 1; ++y) {
+void State::clear_game(bool cleardots) {
+    for (int x = 1; x < sx - 1; ++x) {
+        for (int y = 1; y < sy - 1; ++y) {
             if (cleardots)
-                state.space_at(x, y).flags = 0;
+                space_at(x, y).flags = 0;
             else
-                state.space_at(x, y).flags &= (F_DOT | F_DOT_BLACK);
+                space_at(x, y).flags &= (F_DOT | F_DOT_BLACK);
         }
     }
-    if (cleardots) game_update_dots(state);
+    if (cleardots) game_update_dots();
 }
 
-std::string encode_game(const State &state) {
+std::string State::encode_game() const {
     std::string desc;
     int run = 0;
-    for (int y = 1; y < state.sy - 1; ++y) {
-        for (int x = 1; x < state.sx - 1; ++x) {
-            unsigned int f = state.space_at(x, y).flags;
+    for (int y = 1; y < sy - 1; ++y) {
+        for (int x = 1; x < sx - 1; ++x) {
+            unsigned int f = space_at(x, y).flags;
             if (!(f & F_DOT)) {
                 ++run;
             } else {
@@ -685,7 +735,7 @@ std::string encode_game(const State &state) {
     return desc;
 }
 
-bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
+bool State::dot_expand_or_move(Space &dot, std::span<Space *> toadd) {
     int nadd = static_cast<int>(toadd.size());
     debug(("dot_expand_or_move: %d tiles for dot %d,%d\n", nadd, dot.x, dot.y));
     for (int i = 0; i < nadd; ++i)
@@ -695,7 +745,7 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
 #ifdef STANDALONE_PICTURE_GENERATOR
     if (!picture.empty()) {
         for (int i = 0; i < nadd; ++i) {
-            if (!(picture[static_cast<std::size_t>((toadd[i]->y / 2) * state.w + (toadd[i]->x / 2))]) ^
+            if (!(picture[static_cast<std::size_t>((toadd[i]->y / 2) * w + (toadd[i]->x / 2))]) ^
                 !(dot.flags & F_DOT_BLACK))
                 return false;
         }
@@ -704,14 +754,14 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
 
     bool can_expand = true;
     for (int i = 0; i < nadd; ++i) {
-        Space *tileopp = space_opposite_dot(state, *toadd[i], dot);
+        Space *tileopp = space_opposite_dot(*toadd[i], dot);
         if (!tileopp || (tileopp->flags & F_TILE_ASSOC)) {
             can_expand = false;
             break;
         }
 #ifdef STANDALONE_PICTURE_GENERATOR
         if (!picture.empty()) {
-            if (!(picture[static_cast<std::size_t>((tileopp->y / 2) * state.w + (tileopp->x / 2))]) ^
+            if (!(picture[static_cast<std::size_t>((tileopp->y / 2) * w + (tileopp->x / 2))]) ^
                 !(dot.flags & F_DOT_BLACK)) {
                 can_expand = false;
                 break;
@@ -722,12 +772,12 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
 
     if (can_expand) {
         for (int i = 0; i < nadd; ++i) {
-            Space *tileopp = space_opposite_dot(state, *toadd[i], dot);
-            add_assoc(state, *toadd[i], dot);
-            add_assoc(state, *tileopp, dot);
+            Space *tileopp = space_opposite_dot(*toadd[i], dot);
+            add_assoc(*toadd[i], dot);
+            add_assoc(*tileopp, dot);
             debug(("Added associations %d,%d and %d,%d --> %d,%d\n",
                    toadd[i]->x, toadd[i]->y, tileopp->x, tileopp->y, dot.x, dot.y));
-            dbg_state(state);
+            dbg_state();
         }
         return true;
     }
@@ -746,13 +796,13 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
     cx /= nnew;
     cy /= nnew;
 
-    Space &newdot = state.space_at(cx, cy);
-    int ret = foreach_tile(state, [&](State &st, Space &tile) -> int {
+    Space &newdot = space_at(cx, cy);
+    int ret = foreach_tile([&](State &st, Space &tile) -> int {
         assert(tile.type == s_tile);
         if (!(tile.flags & F_TILE_ASSOC)) return 0;
         if (tile.dotx != dot.x || tile.doty != dot.y) return 0;
 
-        Space *newopp = space_opposite_dot(st, tile, newdot);
+        Space *newopp = st.space_opposite_dot(tile, newdot);
         if (!newopp) return -1;
         if (newopp->flags & F_TILE_ASSOC) {
             if (newopp->dotx != dot.x || newopp->doty != dot.y)
@@ -777,7 +827,7 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
     }
 
     for (int i = 0; i < nadd; ++i) {
-        Space *tileopp = space_opposite_dot(state, *toadd[i], newdot);
+        Space *tileopp = space_opposite_dot(*toadd[i], newdot);
         if (tileopp && (tileopp->flags & F_TILE_ASSOC) &&
             (tileopp->dotx != dot.x || tileopp->doty != dot.y)) {
             tileopp = nullptr;
@@ -788,7 +838,7 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
         }
 #ifdef STANDALONE_PICTURE_GENERATOR
         if (!picture.empty()) {
-            if (!(picture[static_cast<std::size_t>((tileopp->y / 2) * state.w + (tileopp->x / 2))]) ^
+            if (!(picture[static_cast<std::size_t>((tileopp->y / 2) * w + (tileopp->x / 2))]) ^
                 !(dot.flags & F_DOT_BLACK))
                 return false;
         }
@@ -798,7 +848,7 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
     for (int i = 0; i < nadd; ++i) {
         debug(("Associating to-add %d,%d with old dot %d,%d.\n",
                toadd[i]->x, toadd[i]->y, dot.x, dot.y));
-        add_assoc(state, *toadd[i], dot);
+        add_assoc(*toadd[i], dot);
     }
 
     debug(("Moving dot at %d,%d to %d,%d\n", dot.x, dot.y, newdot.x, newdot.y));
@@ -813,32 +863,36 @@ bool dot_expand_or_move(State &state, Space &dot, std::span<Space *> toadd) {
 #endif
     }
 
-    ret = foreach_tile(state, [&](State &st, Space &tile) -> int {
+    ret = foreach_tile([&](State &st, Space &tile) -> int {
         assert(tile.type == s_tile);
         if (!(tile.flags & F_TILE_ASSOC)) return 0;
         if (tile.dotx != dot.x || tile.doty != dot.y) return 0;
 
-        Space *newopp = space_opposite_dot(st, tile, newdot);
+        Space *newopp = st.space_opposite_dot(tile, newdot);
         assert(newopp);
         debug(("Associating %d,%d and %d,%d with new dot %d,%d.\n",
                tile.x, tile.y, newopp->x, newopp->y, newdot.x, newdot.y));
-        add_assoc(st, tile, newdot);
-        add_assoc(st, *newopp, newdot);
+        st.add_assoc(tile, newdot);
+        st.add_assoc(*newopp, newdot);
         return 1;
     }, 0);
     assert(ret == 1);
-    dbg_state(state);
+    dbg_state();
 
     return true;
 }
 
+namespace {
+
 constexpr int kMaxToAdd = 4;
 constexpr int kMaxOutside = 8;
 
-bool generate_try_block(State &state, Random rs, int x1, int y1, int x2, int y2) {
-    if (!state.in_grid(x1, y1) || !state.in_grid(x2, y2)) return false;
+} // namespace
 
-    int maxsz = static_cast<int>(std::sqrt(static_cast<double>(state.w * state.h))) * 2;
+bool State::generate_try_block(Random rs, int x1, int y1, int x2, int y2) {
+    if (!in_grid(x1, y1) || !in_grid(x2, y2)) return false;
+
+    int maxsz = static_cast<int>(std::sqrt(static_cast<double>(w * h))) * 2;
     debug(("generate_try_block, maxsz %d\n", maxsz));
 
     std::array<Space *, kMaxToAdd> toadd{};
@@ -846,7 +900,7 @@ bool generate_try_block(State &state, Random rs, int x1, int y1, int x2, int y2)
     for (int x = x1; x <= x2; x += 2) {
         for (int y = y1; y <= y2; y += 2) {
             assert(nadd < kMaxToAdd);
-            Space &sp = state.space_at(x, y);
+            Space &sp = space_at(x, y);
             assert(sp.type == s_tile);
             if (sp.flags & F_TILE_ASSOC) return false;
             toadd[static_cast<std::size_t>(nadd++)] = &sp;
@@ -856,9 +910,9 @@ bool generate_try_block(State &state, Random rs, int x1, int y1, int x2, int y2)
     std::array<Space *, kMaxOutside> outside{};
     int nout = 0;
     auto push_outside = [&](int ox, int oy) {
-        if (state.in_grid(ox, oy)) {
+        if (in_grid(ox, oy)) {
             assert(nout < kMaxOutside);
-            outside[static_cast<std::size_t>(nout++)] = &state.space_at(ox, oy);
+            outside[static_cast<std::size_t>(nout++)] = &space_at(ox, oy);
         }
     };
     for (int x = x1; x <= x2; x += 2) {
@@ -874,13 +928,13 @@ bool generate_try_block(State &state, Random rs, int x1, int y1, int x2, int y2)
     for (int i = 0; i < nout; ++i) {
         Space *osp = outside[static_cast<std::size_t>(i)];
         if (!(osp->flags & F_TILE_ASSOC)) continue;
-        Space &dot = state.space_at(osp->dotx, osp->doty);
+        Space &dot = space_at(osp->dotx, osp->doty);
         if (dot.nassoc >= maxsz) {
             debug(("Not adding to dot %d,%d, large enough (%d) already.\n",
                    dot.x, dot.y, dot.nassoc));
             continue;
         }
-        if (dot_expand_or_move(state, dot, std::span<Space *>(toadd.data(), static_cast<std::size_t>(nadd))))
+        if (dot_expand_or_move(dot, std::span<Space *>(toadd.data(), static_cast<std::size_t>(nadd))))
             return true;
     }
     return false;
@@ -890,18 +944,18 @@ bool generate_try_block(State &state, Random rs, int x1, int y1, int x2, int y2)
 static bool one_try = false;
 #endif
 
-void generate_pass(State &state, Random rs, std::vector<int> &scratch,
-                   int perc, unsigned int flags) {
-    int sz = state.sx * state.sy;
+void State::generate_pass(Random rs, std::vector<int> &scratch,
+                          int perc, unsigned int flags) {
+    int sz = sx * sy;
     for (int i = 0; i < sz; ++i) scratch[static_cast<std::size_t>(i)] = i;
     rs.shuffle(std::span<int>(scratch));
 
     int nspc = static_cast<int>((static_cast<long>(perc) * static_cast<long>(sz)) / 100L);
     debug(("generate_pass: %d%% (%d of %dx%d) squares, flags 0x%x\n",
-           perc, nspc, state.sx, state.sy, flags));
+           perc, nspc, sx, sy, flags));
 
     for (int i = 0; i < nspc; ++i) {
-        Space &sp = state.grid[scratch[static_cast<std::size_t>(i)]];
+        Space &sp = grid[scratch[static_cast<std::size_t>(i)]];
         int x1 = sp.x, y1 = sp.y, x2 = sp.x, y2 = sp.y;
 
         if (sp.type == s_edge) {
@@ -912,7 +966,7 @@ void generate_pass(State &state, Random rs, std::vector<int> &scratch,
             }
         }
         if (sp.type != s_vertex) {
-            if (generate_try_block(state, rs, x1, y1, x2, y2))
+            if (generate_try_block(rs, x1, y1, x2, y2))
                 continue;
         }
 
@@ -923,54 +977,56 @@ void generate_pass(State &state, Random rs, std::vector<int> &scratch,
             continue;
         }
 
-        if (dot_is_possible(state, sp, false)) {
+        if (dot_is_possible(sp, false)) {
             add_dot(sp);
 #ifdef STANDALONE_PICTURE_GENERATOR
             if (!picture.empty()) {
-                if (picture[static_cast<std::size_t>((sp.y / 2) * state.w + (sp.x / 2))])
+                if (picture[static_cast<std::size_t>((sp.y / 2) * w + (sp.x / 2))])
                     sp.flags |= F_DOT_BLACK;
             }
 #endif
-            int ret = solver_obvious_dot(state, sp);
+            int ret = solver_obvious_dot(sp);
             assert(ret != -1);
             debug(("Added dot (and obvious associations) at %d,%d\n", sp.x, sp.y));
-            dbg_state(state);
+            dbg_state();
         }
     }
-    dbg_state(state);
+    dbg_state();
 }
 
-bool is_wiggle(const State &state, int x, int y, int dx, int dy) {
+bool State::is_wiggle(int x, int y, int dx, int dy) const {
     int x1 = x + 2 * dx, y1 = y + 2 * dy;
     int x2 = x - 2 * dy, y2 = y + 2 * dx;
-    if (!state.in_grid(x1, y1) || !state.in_grid(x2, y2))
+    if (!in_grid(x1, y1) || !in_grid(x2, y2))
         return false;
-    const Space &t = state.space_at(x, y);
-    const Space &t1 = state.space_at(x1, y1);
-    const Space &t2 = state.space_at(x2, y2);
+    const Space &t = space_at(x, y);
+    const Space &t1 = space_at(x1, y1);
+    const Space &t2 = space_at(x2, y2);
     return (t1.dotx == t2.dotx && t1.doty == t2.doty) &&
            !(t1.dotx == t.dotx && t1.doty == t.doty);
 }
 
-int measure_wiggliness(const State &state) {
+int State::measure_wiggliness() const {
     int nwiggles = 0;
-    for (int y = 1; y < state.sy; y += 2) {
-        for (int x = 1; x < state.sx; x += 2) {
-            if (y + 2 < state.sy) {
-                nwiggles += is_wiggle(state, x, y, 0, +1);
-                nwiggles += is_wiggle(state, x, y, 0, -1);
-                nwiggles += is_wiggle(state, x, y, +1, 0);
-                nwiggles += is_wiggle(state, x, y, -1, 0);
+    for (int y = 1; y < sy; y += 2) {
+        for (int x = 1; x < sx; x += 2) {
+            if (y + 2 < sy) {
+                nwiggles += is_wiggle(x, y, 0, +1);
+                nwiggles += is_wiggle(x, y, 0, -1);
+                nwiggles += is_wiggle(x, y, +1, 0);
+                nwiggles += is_wiggle(x, y, -1, 0);
             }
         }
     }
     return nwiggles;
 }
 
-bool dots_too_close(const State &state) {
-    State tmp = state;
-    return solver_obvious(tmp) == -1;
+bool State::dots_too_close() const {
+    State tmp = *this;
+    return tmp.solver_obvious() == -1;
 }
+
+namespace {
 
 std::unique_ptr<State> load_game(const Params &params, std::string_view desc,
                                  const char **why_r) {
@@ -1006,9 +1062,9 @@ std::unique_ptr<State> load_game(const Params &params, std::string_view desc,
         state->space_at(x, y).flags |= df;
         ++i;
     }
-    game_update_dots(*state);
+    state->game_update_dots();
 
-    if (dots_too_close(*state)) {
+    if (state->dots_too_close()) {
         why = "Dots too close together";
         if (why_r) *why_r = why;
         return nullptr;
@@ -1026,6 +1082,8 @@ static int solver_recurse_depth = 0;
 #define STATIC_RECURSION_DEPTH
 #endif
 
+} // namespace
+
 struct SolverCtx {
     int sz = 0;
     std::vector<Space *> scratch;
@@ -1039,9 +1097,9 @@ struct SolverCtx {
           iscratch(static_cast<std::size_t>(sz), 0) {}
 };
 
-int solver_add_assoc(State &state, Space &tile, int dx, int dy, const char *why) {
-    Space &dot = state.space_at(dx, dy);
-    Space *tile_opp = space_opposite_dot(state, tile, dot);
+int State::solver_add_assoc(Space &tile, int dx, int dy, const char *why) {
+    Space &dot = space_at(dx, dy);
+    Space *tile_opp = space_opposite_dot(tile, dot);
 
     assert(tile.type == s_tile);
     if (tile.flags & F_TILE_ASSOC) {
@@ -1066,8 +1124,8 @@ int solver_add_assoc(State &state, Space &tile, int dx, int dy, const char *why)
         return -1;
     }
 
-    add_assoc(state, tile, dot);
-    add_assoc(state, *tile_opp, dot);
+    add_assoc(tile, dot);
+    add_assoc(*tile_opp, dot);
     solvep(("%*sSetting %d,%d --> %d,%d (%s).\n",
             solver_recurse_depth * 4, "", tile.x, tile.y, dx, dy, why));
     solvep(("%*sSetting %d,%d --> %d,%d (%s, opposite).\n",
@@ -1076,7 +1134,7 @@ int solver_add_assoc(State &state, Space &tile, int dx, int dy, const char *why)
     return 1;
 }
 
-int solver_obvious_dot(State &state, Space &dot) {
+int State::solver_obvious_dot(Space &dot) {
     int didsth = 0;
     debug(("%*ssolver_obvious_dot for %d,%d.\n",
            solver_recurse_depth * 4, "", dot.x, dot.y));
@@ -1084,10 +1142,10 @@ int solver_obvious_dot(State &state, Space &dot) {
 
     for (int dx = -1; dx <= 1; ++dx) {
         for (int dy = -1; dy <= 1; ++dy) {
-            if (!state.in_grid(dot.x + dx, dot.y + dy)) continue;
-            Space &tile = state.space_at(dot.x + dx, dot.y + dy);
+            if (!in_grid(dot.x + dx, dot.y + dy)) continue;
+            Space &tile = space_at(dot.x + dx, dot.y + dy);
             if (tile.type == s_tile) {
-                int ret = solver_add_assoc(state, tile, dot.x, dot.y, "next to dot");
+                int ret = solver_add_assoc(tile, dot.x, dot.y, "next to dot");
                 if (ret < 0) return -1;
                 if (ret > 0) didsth = 1;
             }
@@ -1096,23 +1154,23 @@ int solver_obvious_dot(State &state, Space &dot) {
     return didsth;
 }
 
-int solver_obvious(State &state) {
+int State::solver_obvious() {
     int didsth = 0;
     debug(("%*ssolver_obvious.\n", solver_recurse_depth * 4, ""));
-    for (int i = 0; i < state.ndots(); ++i) {
-        int ret = solver_obvious_dot(state, state.dot_at(i));
+    for (int i = 0; i < ndots(); ++i) {
+        int ret = solver_obvious_dot(dot_at(i));
         if (ret < 0) return -1;
         if (ret > 0) didsth = 1;
     }
     return didsth;
 }
 
-int solver_lines_opposite_cb(State &state, Space &edge) {
+int State::solver_lines_opposite_cb(Space &edge) {
     int didsth = 0;
     Space *tiles[2];
 
     assert(edge.type == s_edge);
-    tiles_from_edge(state, edge, tiles);
+    tiles_from_edge(edge, tiles);
 
     if (!(edge.flags & F_EDGE_SET) &&
         tiles[0] && tiles[1] &&
@@ -1131,7 +1189,7 @@ int solver_lines_opposite_cb(State &state, Space &edge) {
         assert(tiles[n]->type == s_tile);
         if (!(tiles[n]->flags & F_TILE_ASSOC)) continue;
 
-        Space *tile_opp = tile_opposite(state, *tiles[n]);
+        Space *tile_opp = tile_opposite(*tiles[n]);
         if (!tile_opp) {
             solvep(("%*simpossible: edge %d,%d has assoc. tile %d,%d with no opposite.\n",
                     solver_recurse_depth * 4, "", edge.x, edge.y, tiles[n]->x, tiles[n]->y));
@@ -1140,8 +1198,8 @@ int solver_lines_opposite_cb(State &state, Space &edge) {
 
         int dx = tiles[n]->x - edge.x;
         int dy = tiles[n]->y - edge.y;
-        assert(state.in_grid(tile_opp->x + dx, tile_opp->y + dy));
-        Space &edge_opp = state.space_at(tile_opp->x + dx, tile_opp->y + dy);
+        assert(in_grid(tile_opp->x + dx, tile_opp->y + dy));
+        Space &edge_opp = space_at(tile_opp->x + dx, tile_opp->y + dy);
         if (!(edge_opp.flags & F_EDGE_SET)) {
             solvep(("%*sSetting edge %d,%d as opposite %d,%d\n",
                     solver_recurse_depth * 4, "",
@@ -1153,12 +1211,12 @@ int solver_lines_opposite_cb(State &state, Space &edge) {
     return didsth;
 }
 
-int solver_spaces_oneposs_cb(State &state, Space &tile) {
+int State::solver_spaces_oneposs_cb(Space &tile) {
     assert(tile.type == s_tile);
     if (tile.flags & F_TILE_ASSOC) return 0;
 
     std::array<Space *, 4> edgeadj{}, tileadj{};
-    adjacencies(state, tile, edgeadj, tileadj);
+    adjacencies(tile, edgeadj, tileadj);
 
     int eset = 0, dotx = -1, doty = -1;
     for (int n = 0; n < 4; ++n) {
@@ -1185,30 +1243,34 @@ int solver_spaces_oneposs_cb(State &state, Space &tile) {
     }
     assert(dotx != -1 && doty != -1);
 
-    int ret = solver_add_assoc(state, tile, dotx, doty, "rest are edges");
+    int ret = solver_add_assoc(tile, dotx, doty, "rest are edges");
     if (ret == -1) return -1;
     assert(ret != 0);
     return 1;
 }
+
+namespace {
 
 bool solver_expand_checkdot(const Space &tile, const Space &dot) {
     if (!(tile.flags & F_TILE_ASSOC)) return true;
     return tile.dotx == dot.x && tile.doty == dot.y;
 }
 
-void solver_expand_fromdot(State &state, Space &dot, SolverCtx &sctx) {
-    for (int y = 1; y < state.sy; y += 2) {
-        for (int x = 1; x < state.sx; x += 2)
-            state.space_at(x, y).flags &= ~F_MARK;
+} // namespace
+
+void State::solver_expand_fromdot(Space &dot, SolverCtx &sctx) {
+    for (int y = 1; y < sy; y += 2) {
+        for (int x = 1; x < sx; x += 2)
+            space_at(x, y).flags &= ~F_MARK;
     }
 
     if (dot.type == s_tile) {
         sctx.scratch[0] = sctx.scratch[1] = &dot;
     } else if (dot.type == s_edge) {
-        tiles_from_edge(state, dot, sctx.scratch.data());
+        tiles_from_edge(dot, sctx.scratch.data());
     } else if (dot.type == s_vertex) {
-        sctx.scratch[0] = &state.space_at(dot.x - 1, dot.y - 1);
-        sctx.scratch[1] = &state.space_at(dot.x + 1, dot.y + 1);
+        sctx.scratch[0] = &space_at(dot.x - 1, dot.y - 1);
+        sctx.scratch[1] = &space_at(dot.x + 1, dot.y + 1);
     }
     assert(sctx.scratch[0]->flags & F_TILE_ASSOC);
     assert(sctx.scratch[1]->flags & F_TILE_ASSOC);
@@ -1228,7 +1290,7 @@ void solver_expand_fromdot(State &state, Space &dot, SolverCtx &sctx) {
         for (int i = start; i < end; i += 2) {
             Space *t1 = sctx.scratch[static_cast<std::size_t>(i)];
             std::array<Space *, 4> edges{}, tileadj{};
-            adjacencies(state, *t1, edges, tileadj);
+            adjacencies(*t1, edges, tileadj);
 
             for (int j = 0; j < 4; ++j) {
                 assert(edges[j]);
@@ -1236,7 +1298,7 @@ void solver_expand_fromdot(State &state, Space &dot, SolverCtx &sctx) {
                 assert(tileadj[j]);
                 if (tileadj[j]->flags & F_MARK) continue;
 
-                Space *tileadj2 = space_opposite_dot(state, *tileadj[j], dot);
+                Space *tileadj2 = space_opposite_dot(*tileadj[j], dot);
                 if (!tileadj2) {
                     debug(("%*sMarking %d,%d, no opposite.\n",
                            solver_recurse_depth * 4, "", tileadj[j]->x, tileadj[j]->y));
@@ -1283,10 +1345,10 @@ void solver_expand_fromdot(State &state, Space &dot, SolverCtx &sctx) {
             sp->doty = dot.y;
         }
     }
-    dbg_state(state);
+    dbg_state();
 }
 
-int solver_expand_postcb(State &state, Space &tile) {
+int State::solver_expand_postcb(Space &tile) {
     assert(tile.type == s_tile);
     if (tile.flags & F_TILE_ASSOC) return 0;
 
@@ -1297,49 +1359,51 @@ int solver_expand_postcb(State &state, Space &tile) {
     }
     if (tile.flags & F_MULTIPLE) return 0;
 
-    return solver_add_assoc(state, tile, tile.dotx, tile.doty,
+    return solver_add_assoc(tile, tile.dotx, tile.doty,
                             "single possible dot after expansion");
 }
 
-int solver_expand_dots(State &state, SolverCtx &sctx) {
+int State::solver_expand_dots(SolverCtx &sctx) {
     for (int i = 0; i < sctx.sz; ++i)
-        state.grid[i].flags &= ~(F_REACHABLE | F_MULTIPLE);
+        grid[i].flags &= ~(F_REACHABLE | F_MULTIPLE);
 
-    for (int i = 0; i < state.ndots(); ++i)
-        solver_expand_fromdot(state, state.dot_at(i), sctx);
+    for (int i = 0; i < ndots(); ++i)
+        solver_expand_fromdot(dot_at(i), sctx);
 
-    return foreach_tile(state, solver_expand_postcb, IMPOSSIBLE_QUITS);
+    return foreach_tile([](State &st, Space &tile) {
+        return st.solver_expand_postcb(tile);
+    }, IMPOSSIBLE_QUITS);
 }
 
-int solver_extend_exclaves(State &state, SolverCtx &sctx) {
+int State::solver_extend_exclaves(SolverCtx &sctx) {
     int done_something = 0;
 
     sctx.dsf.reinit();
-    for (int x = 1; x < state.sx; x += 2) {
-        for (int y = 1; y < state.sy; y += 2) {
-            const Space &tile = state.space_at(x, y);
+    for (int x = 1; x < sx; x += 2) {
+        for (int y = 1; y < sy; y += 2) {
+            const Space &tile = space_at(x, y);
             if (!(tile.flags & F_TILE_ASSOC)) continue;
             int dotx = tile.dotx, doty = tile.doty;
 
-            if (state.in_grid(x + 2, y)) {
-                const Space &othertile = state.space_at(x + 2, y);
+            if (in_grid(x + 2, y)) {
+                const Space &othertile = space_at(x + 2, y);
                 if ((othertile.flags & F_TILE_ASSOC) &&
                     othertile.dotx == dotx && othertile.doty == doty)
-                    sctx.dsf.merge(y * state.sx + x, y * state.sx + (x + 2));
+                    sctx.dsf.merge(y * sx + x, y * sx + (x + 2));
             }
-            if (state.in_grid(x, y + 2)) {
-                const Space &othertile = state.space_at(x, y + 2);
+            if (in_grid(x, y + 2)) {
+                const Space &othertile = space_at(x, y + 2);
                 if ((othertile.flags & F_TILE_ASSOC) &&
                     othertile.dotx == dotx && othertile.doty == doty)
-                    sctx.dsf.merge(y * state.sx + x, (y + 2) * state.sx + x);
+                    sctx.dsf.merge(y * sx + x, (y + 2) * sx + x);
             }
         }
     }
 
-    for (int x = 1; x < state.sx; x += 2) {
-        for (int y = 1; y < state.sy; y += 2) {
-            int index = y * state.sx + x;
-            if (!(state.space_at(x, y).flags & F_TILE_ASSOC) ||
+    for (int x = 1; x < sx; x += 2) {
+        for (int y = 1; y < sy; y += 2) {
+            int index = y * sx + x;
+            if (!(space_at(x, y).flags & F_TILE_ASSOC) ||
                 sctx.dsf.canonify(index) != index) {
                 sctx.iscratch[static_cast<std::size_t>(index)] = -1;
             } else {
@@ -1349,9 +1413,9 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
         }
     }
 
-    for (int x = 1; x < state.sx; x += 2) {
-        for (int y = 1; y < state.sy; y += 2) {
-            if (state.space_at(x, y).flags & F_TILE_ASSOC) continue;
+    for (int x = 1; x < sx; x += 2) {
+        for (int y = 1; y < sy; y += 2) {
+            if (space_at(x, y).flags & F_TILE_ASSOC) continue;
 
             std::array<int, 4> ni{};
             int nn = 0;
@@ -1360,9 +1424,9 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
                     if (dx != 0 && dy != 0) continue;
                     if (dx == 0 && dy == 0) continue;
 
-                    if (state.in_grid(x + 2 * dx, y + 2 * dy) &&
-                        (state.space_at(x + 2 * dx, y + 2 * dy).flags & F_TILE_ASSOC)) {
-                        int nindex = sctx.dsf.canonify((y + 2 * dy) * state.sx + (x + 2 * dx));
+                    if (in_grid(x + 2 * dx, y + 2 * dy) &&
+                        (space_at(x + 2 * dx, y + 2 * dy).flags & F_TILE_ASSOC)) {
+                        int nindex = sctx.dsf.canonify((y + 2 * dy) * sx + (x + 2 * dx));
                         int i = 0;
                         for (; i < nn; ++i)
                             if (ni[static_cast<std::size_t>(i)] == nindex)
@@ -1370,7 +1434,7 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
                         if (i == nn) {
                             sctx.iscratch[static_cast<std::size_t>(nindex)]++;
                             assert(nindex > 0);
-                            sctx.iscratch[static_cast<std::size_t>(nindex - 1)] = y * state.sx + x;
+                            sctx.iscratch[static_cast<std::size_t>(nindex - 1)] = y * sx + x;
                             ni[static_cast<std::size_t>(nn++)] = nindex;
                         }
                     }
@@ -1379,16 +1443,16 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
         }
     }
 
-    for (int x = 1; x < state.sx; x += 2) {
-        for (int y = 1; y < state.sy; y += 2) {
-            int index = y * state.sx + x;
+    for (int x = 1; x < sx; x += 2) {
+        for (int y = 1; y < sy; y += 2) {
+            int index = y * sx + x;
             if (sctx.iscratch[static_cast<std::size_t>(index)] == -1) continue;
 
-            Space &tile = state.space_at(x, y);
+            Space &tile = space_at(x, y);
             if (!(tile.flags & F_TILE_ASSOC)) continue;
             int dotx = tile.dotx, doty = tile.doty;
 
-            if (index == sctx.dsf.canonify((doty | 1) * state.sx + (dotx | 1)))
+            if (index == sctx.dsf.canonify((doty | 1) * sx + (dotx | 1)))
                 continue;
 
             if (sctx.iscratch[static_cast<std::size_t>(index)] == 0) {
@@ -1401,12 +1465,12 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
 
             int lib = sctx.iscratch[static_cast<std::size_t>(index - 1)];
             assert(lib != 0);
-            int ex = lib % state.sx;
-            int ey = lib / state.sx;
-            Space &libtile = state.space_at(ex, ey);
+            int ex = lib % sx;
+            int ey = lib / sx;
+            Space &libtile = space_at(ex, ey);
             if (libtile.flags & F_TILE_ASSOC) continue;
 
-            int added = solver_add_assoc(state, libtile, dotx, doty, "to connect exclave");
+            int added = solver_add_assoc(libtile, dotx, doty, "to connect exclave");
             if (added < 0) return -1;
             if (added > 0) done_something = 1;
         }
@@ -1415,7 +1479,7 @@ int solver_extend_exclaves(State &state, SolverCtx &sctx) {
     return done_something;
 }
 
-int solver_recurse(State &state, int maxdiff, int depth) {
+int State::solver_recurse(int maxdiff, int depth) {
     if (depth >= kMaxRecurse) {
         solvep(("Limiting recursion to %d, returning.\n", kMaxRecurse));
         return DIFF_UNFINISHED;
@@ -1423,12 +1487,12 @@ int solver_recurse(State &state, int maxdiff, int depth) {
 
     int best_idx = -1;
     int bestn = 0;
-    foreach_tile(state, [&](State &st, Space &tile) -> int {
+    foreach_tile([&](State &st, Space &tile) -> int {
         assert(tile.type == s_tile);
         if (tile.flags & F_TILE_ASSOC) return 0;
         int n = 0;
         for (int i = 0; i < st.ndots(); ++i) {
-            if (dotfortile(st, tile, st.dot_at(i)))
+            if (st.dotfortile(tile, st.dot_at(i)))
                 ++n;
         }
         if (n > bestn) {
@@ -1443,22 +1507,22 @@ int solver_recurse(State &state, int maxdiff, int depth) {
 
     solvep(("%*sRecursing around %d,%d, with %d possible dots.\n",
             solver_recurse_depth * 4, "",
-            state.grid[best_idx].x, state.grid[best_idx].y, bestn));
+            grid[best_idx].x, grid[best_idx].y, bestn));
 
-    Grid2D<Space> ingrid = state.grid;
+    Grid2D<Space> ingrid = grid;
     std::optional<Grid2D<Space>> outgrid;
     int diff = DIFF_IMPOSSIBLE;
 
-    for (int n = 0; n < state.ndots(); ++n) {
-        state.grid = ingrid;
-        Space &best = state.grid[best_idx];
-        Space &dot = state.dot_at(n);
+    for (int n = 0; n < ndots(); ++n) {
+        grid = ingrid;
+        Space &best = grid[best_idx];
+        Space &dot = dot_at(n);
 
-        if (!dotfortile(state, best, dot)) continue;
+        if (!dotfortile(best, dot)) continue;
 
-        solver_add_assoc(state, best, dot.x, dot.y, "Attempting for recursion");
+        solver_add_assoc(best, dot.x, dot.y, "Attempting for recursion");
 
-        int ret = solver_state_inner(state, maxdiff, depth + 1);
+        int ret = solver_state_inner(maxdiff, depth + 1);
 
 #ifdef STATIC_RECURSION_DEPTH
         solver_recurse_depth = depth;
@@ -1466,13 +1530,13 @@ int solver_recurse(State &state, int maxdiff, int depth) {
 
         if (diff == DIFF_IMPOSSIBLE && ret != DIFF_IMPOSSIBLE) {
             assert(!outgrid);
-            outgrid = state.grid;
+            outgrid = grid;
         }
 
-        Space *bestopp = tile_opposite(state, state.grid[best_idx]);
+        Space *bestopp = tile_opposite(grid[best_idx]);
         assert(bestopp && (bestopp->flags & F_TILE_ASSOC));
-        remove_assoc(state, state.grid[best_idx]);
-        remove_assoc(state, *bestopp);
+        remove_assoc(grid[best_idx]);
+        remove_assoc(*bestopp);
 
         if (ret == DIFF_AMBIGUOUS || ret == DIFF_UNFINISHED) {
             diff = ret;
@@ -1485,12 +1549,12 @@ int solver_recurse(State &state, int maxdiff, int depth) {
     }
 
     if (outgrid)
-        state.grid = std::move(*outgrid);
+        grid = std::move(*outgrid);
     return diff;
 }
 
-int solver_state_inner(State &state, int maxdiff, int depth) {
-    SolverCtx sctx(state);
+int State::solver_state_inner(int maxdiff, int depth) {
+    SolverCtx sctx(*this);
     int diff = DIFF_NORMAL;
 
 #ifdef STANDALONE_PICTURE_GENERATOR
@@ -1505,24 +1569,28 @@ int solver_state_inner(State &state, int maxdiff, int depth) {
     solver_recurse_depth = depth;
 #endif
 
-    int ret = solver_obvious(state);
+    int ret = solver_obvious();
     if (ret < 0) {
         diff = DIFF_IMPOSSIBLE;
     } else {
         while (true) {
-            ret = foreach_edge(state, solver_lines_opposite_cb, IMPOSSIBLE_QUITS);
+            ret = foreach_edge([](State &st, Space &edge) {
+                return st.solver_lines_opposite_cb(edge);
+            }, IMPOSSIBLE_QUITS);
             if (ret < 0) { diff = DIFF_IMPOSSIBLE; break; }
             if (ret > 0) { diff = std::max(diff, static_cast<int>(DIFF_NORMAL)); continue; }
 
-            ret = foreach_tile(state, solver_spaces_oneposs_cb, IMPOSSIBLE_QUITS);
+            ret = foreach_tile([](State &st, Space &tile) {
+                return st.solver_spaces_oneposs_cb(tile);
+            }, IMPOSSIBLE_QUITS);
             if (ret < 0) { diff = DIFF_IMPOSSIBLE; break; }
             if (ret > 0) { diff = std::max(diff, static_cast<int>(DIFF_NORMAL)); continue; }
 
-            ret = solver_expand_dots(state, sctx);
+            ret = solver_expand_dots(sctx);
             if (ret < 0) { diff = DIFF_IMPOSSIBLE; break; }
             if (ret > 0) { diff = std::max(diff, static_cast<int>(DIFF_NORMAL)); continue; }
 
-            ret = solver_extend_exclaves(state, sctx);
+            ret = solver_extend_exclaves(sctx);
             if (ret < 0) { diff = DIFF_IMPOSSIBLE; break; }
             if (ret > 0) { diff = std::max(diff, static_cast<int>(DIFF_NORMAL)); continue; }
 
@@ -1532,25 +1600,27 @@ int solver_state_inner(State &state, int maxdiff, int depth) {
             break;
         }
 
-        if (diff != DIFF_IMPOSSIBLE && !check_complete(state, nullptr, nullptr)) {
+        if (diff != DIFF_IMPOSSIBLE && !check_complete(nullptr, nullptr)) {
             diff = (maxdiff >= DIFF_UNREASONABLE) ?
-                solver_recurse(state, maxdiff, depth) : DIFF_UNFINISHED;
+                solver_recurse(maxdiff, depth) : DIFF_UNFINISHED;
         }
     }
 
 #ifndef STANDALONE_SOLVER
     debug(("solver_state ends, diff %s:\n", galaxies_diffnames[diff]));
-    dbg_state(state);
+    dbg_state();
 #endif
 
     return diff;
 }
 
-int solver_state(State &state, int maxdiff) {
-    return solver_state_inner(state, maxdiff, 0);
+int State::solver_state(int maxdiff) {
+    return solver_state_inner(maxdiff, 0);
 }
 
 #ifndef EDITOR
+namespace {
+
 void coord_round_to_edge(float x, float y, int &xr, int &yr) {
     float xs = std::floor(x) + 0.5f;
     float ys = std::floor(y) + 0.5f;
@@ -1568,18 +1638,19 @@ void coord_round_to_edge(float x, float y, int &xr, int &yr) {
     }
 }
 
-bool edge_placement_legal(const State &state, int x, int y) {
-    const Space &sp = state.space_at(x, y);
+} // namespace
+
+bool State::edge_placement_legal(int x, int y) const {
+    const Space &sp = space_at(x, y);
     if (sp.type != s_edge) return false;
-    unsigned int flags = (state.space_at(x, y).flags |
-                          state.space_at(static_cast<int>(x & ~1U), static_cast<int>(y & ~1U)).flags |
-                          state.space_at(static_cast<int>((x + 1) & ~1U), static_cast<int>((y + 1) & ~1U)).flags);
+    unsigned int flags = (space_at(x, y).flags |
+                          space_at(static_cast<int>(x & ~1U), static_cast<int>(y & ~1U)).flags |
+                          space_at(static_cast<int>((x + 1) & ~1U), static_cast<int>((y + 1) & ~1U)).flags);
     return (flags & F_DOT) == 0;
 }
 #endif
 
-bool check_complete(const State &state, DisjointSet *dsf_in, int *colours) {
-    int w = state.w, h = state.h;
+bool State::check_complete(DisjointSet *dsf_in, int *colours) const {
     std::optional<DisjointSet> local_dsf;
     DisjointSet *dsf = dsf_in;
     if (!dsf) {
@@ -1591,9 +1662,9 @@ bool check_complete(const State &state, DisjointSet *dsf_in, int *colours) {
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
-            if (y + 1 < h && !(state.space_at(2 * x + 1, 2 * y + 2).flags & F_EDGE_SET))
+            if (y + 1 < h && !(space_at(2 * x + 1, 2 * y + 2).flags & F_EDGE_SET))
                 dsf->merge(y * w + x, (y + 1) * w + x);
-            if (x + 1 < w && !(state.space_at(2 * x + 2, 2 * y + 1).flags & F_EDGE_SET))
+            if (x + 1 < w && !(space_at(2 * x + 2, 2 * y + 1).flags & F_EDGE_SET))
                 dsf->merge(y * w + x, y * w + (x + 1));
         }
     }
@@ -1627,20 +1698,20 @@ bool check_complete(const State &state, DisjointSet *dsf_in, int *colours) {
         if (sd.valid) {
             int cx = sd.cx = sd.minx + sd.maxx + 1;
             int cy = sd.cy = sd.miny + sd.maxy + 1;
-            if (!(state.space_at(cx, cy).flags & F_DOT))
+            if (!(space_at(cx, cy).flags & F_DOT))
                 sd.valid = false;
             if (dsf->canonify((cy - 1) / 2 * w + (cx - 1) / 2) != i ||
                 dsf->canonify((cy) / 2 * w + (cx - 1) / 2) != i ||
                 dsf->canonify((cy - 1) / 2 * w + (cx) / 2) != i ||
                 dsf->canonify((cy) / 2 * w + (cx) / 2) != i)
                 sd.valid = false;
-            sd.colour = (state.space_at(cx, cy).flags & F_DOT_BLACK) ? 2 : 1;
+            sd.colour = (space_at(cx, cy).flags & F_DOT_BLACK) ? 2 : 1;
         }
     }
 
-    for (int y = 1; y < state.sy - 1; ++y) {
-        for (int x = 1; x < state.sx - 1; ++x) {
-            const Space &sp = state.space_at(x, y);
+    for (int y = 1; y < sy - 1; ++y) {
+        for (int x = 1; x < sx - 1; ++x) {
+            const Space &sp = space_at(x, y);
             if (sp.flags & F_DOT) {
                 for (int cy = (y - 1) >> 1; cy <= (y >> 1); ++cy) {
                     for (int cx = (x - 1) >> 1; cx <= (x >> 1); ++cx) {
@@ -1683,6 +1754,8 @@ bool check_complete(const State &state, DisjointSet *dsf_in, int *colours) {
     }
     return ret;
 }
+
+namespace {
 
 constexpr unsigned long DRAW_EDGE_L    = 0x0001;
 constexpr unsigned long DRAW_EDGE_R    = 0x0002;
@@ -1886,12 +1959,12 @@ public:
 
             for (int i = 0; i < kGenerateTries; ++i) {
                 do {
-                    clear_game(state, true);
-                    generate_pass(state, rs, scratch, 100, GP_DOTS);
-                    game_update_dots(state);
+                    state.clear_game(true);
+                    state.generate_pass(rs, scratch, 100, GP_DOTS);
+                    state.game_update_dots();
                 } while (state.ndots() == 1);
 
-                int this_wiggliness = measure_wiggliness(state);
+                int this_wiggliness = state.measure_wiggliness();
                 debug(("Grid gen #%d: wiggliness=%d", i, this_wiggliness));
                 if (this_wiggliness > best_wiggliness) {
                     best_wiggliness = this_wiggliness;
@@ -1905,21 +1978,21 @@ public:
 
 #ifdef DEBUGGING
             {
-                std::string tmp = encode_game(state);
+                std::string tmp = state.encode_game();
                 debug(("new_game_desc state %dx%d:%s\n", params.w, params.h, tmp.c_str()));
             }
 #endif
 
             for (int i = 0; i < sz; ++i)
                 if (state.grid[i].type == s_tile)
-                    outline_tile_fordot(state, state.grid[i], true);
-            bool cc = check_complete(state, nullptr, nullptr);
+                    state.outline_tile_fordot(state.grid[i], true);
+            bool cc = state.check_complete(nullptr, nullptr);
             assert(cc);
 
             State copy = state;
-            clear_game(copy, false);
-            dbg_state(copy);
-            diff = solver_state(copy, params.diff);
+            copy.clear_game(false);
+            copy.dbg_state();
+            diff = copy.solver_state(params.diff);
 
             assert(diff != DIFF_IMPOSSIBLE);
             if (diff == params.diff)
@@ -2029,14 +2102,14 @@ public:
                         if ((ts.dotx != d0x || ts.doty != d0y) &&
                             (ts.dotx != d1x || ts.doty != d1y))
                             continue;
-                        add_assoc(state, ts, dn);
+                        state.add_assoc(ts, dn);
                     }
                 }
 
                 State copy = state;
-                clear_game(copy, false);
-                dbg_state(copy);
-                int newdiff = solver_state(copy, params.diff);
+                copy.clear_game(false);
+                copy.dbg_state();
+                int newdiff = copy.solver_state(params.diff);
                 if (diff != newdiff) {
                     state = std::move(copy2);
                 }
@@ -2044,14 +2117,14 @@ public:
         }
 #endif
 
-        std::string desc = encode_game(state);
+        std::string desc = state.encode_game();
 #ifndef STANDALONE_SOLVER
         debug(("new_game_desc generated: \n"));
-        dbg_state(state);
+        state.dbg_state();
 #endif
 
         State blank = blank_game(params.w, params.h);
-        aux = diff_game(blank, state, true, -1);
+        aux = blank.diff_game(state, true, -1);
         return desc;
     }
 
@@ -2095,13 +2168,13 @@ public:
             tosolve.reset(static_cast<State *>(moved.release()));
         } else {
             auto try_curr = std::make_unique<State>(currstate);
-            int diff = solver_state(*try_curr, DIFF_UNREASONABLE);
+            int diff = try_curr->solver_state(DIFF_UNREASONABLE);
             if (diff != DIFF_UNFINISHED && diff != DIFF_IMPOSSIBLE) {
                 debug(("solve_game solved with current state.\n"));
                 tosolve = std::move(try_curr);
             } else {
                 auto try_orig = std::make_unique<State>(state);
-                diff = solver_state(*try_orig, DIFF_UNREASONABLE);
+                diff = try_orig->solver_state(DIFF_UNREASONABLE);
                 if (diff != DIFF_UNFINISHED && diff != DIFF_IMPOSSIBLE) {
                     debug(("solve_game solved with original state.\n"));
                     tosolve = std::move(try_orig);
@@ -2114,12 +2187,12 @@ public:
         int sz = tosolve->sx * tosolve->sy;
         for (int i = 0; i < sz; ++i)
             tosolve->grid[i].flags &= ~F_TILE_ASSOC;
-        return diff_game(currstate, *tosolve, true, -1);
+        return currstate.diff_game(*tosolve, true, -1);
     }
 #endif
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -2137,8 +2210,8 @@ public:
             if (ui.dragging) {
                 if (ui.cur_x == ui.srcx && ui.cur_y == ui.srcy)
                     return "Cancel";
-                if (ok_to_add_assoc_with_opposite(
-                        state, state.space_at(ui.cur_x, ui.cur_y),
+                if (state.ok_to_add_assoc_with_opposite(
+                        state.space_at(ui.cur_x, ui.cur_y),
                         state.space_at(ui.dotx, ui.doty)))
                     return "Place";
                 return (ui.srcx == ui.dotx && ui.srcy == ui.doty) ? "Cancel" : "Remove";
@@ -2146,7 +2219,7 @@ public:
                 return "New arrow";
             } else if (sp.flags & F_TILE_ASSOC) {
                 return "Move arrow";
-            } else if (sp.type == s_edge && edge_placement_legal(state, ui.cur_x, ui.cur_y)) {
+            } else if (sp.type == s_edge && state.edge_placement_legal(ui.cur_x, ui.cur_y)) {
                 return (sp.flags & F_EDGE_SET) ? "Clear" : "Edge";
             }
         }
@@ -2171,14 +2244,14 @@ public:
 
         if (button == 'S' || button == 's') {
             State tmp = state;
-            int cdiff = solver_state(tmp, DIFF_UNREASONABLE - 1);
-            return MoveResult::move(diff_game(state, tmp, false, cdiff));
+            int cdiff = tmp.solver_state(DIFF_UNREASONABLE - 1);
+            return MoveResult::move(state.diff_game(tmp, false, cdiff));
         }
 
         if (button == LEFT_BUTTON || button == RIGHT_BUTTON) {
             if (!state.in_ui(px, py)) return MoveResult::unused();
             const Space &sp = state.space_at(px, py);
-            if (!dot_is_possible(state, sp, true)) return MoveResult::no_effect();
+            if (!state.dot_is_possible(sp, true)) return MoveResult::no_effect();
             char ch = (button == LEFT_BUTTON) ? 'D' : 'd';
             return MoveResult::move(std::string(1, ch) + std::to_string(px) + "," + std::to_string(py));
         }
@@ -2187,8 +2260,8 @@ public:
 #else
         if (button == 'H' || button == 'h') {
             State tmp = state;
-            solver_obvious(tmp);
-            return MoveResult::move(diff_game(state, tmp, false, -1));
+            tmp.solver_obvious();
+            return MoveResult::move(state.diff_game(tmp, false, -1));
         }
 
         auto finish_drop = [&](int px, int py) -> MoveResult {
@@ -2207,7 +2280,7 @@ public:
             if (state.in_ui(px, py)) {
                 const Space &sp = state.space_at(px, py);
                 const Space &dot = state.space_at(ui.dotx, ui.doty);
-                if (ok_to_add_assoc_with_opposite(state, sp, dot)) {
+                if (state.ok_to_add_assoc_with_opposite(sp, dot)) {
                     buf += std::string(sep) + "A" + std::to_string(px) + "," + std::to_string(py) +
                            "," + std::to_string(ui.dotx) + "," + std::to_string(ui.doty);
                 }
@@ -2224,7 +2297,7 @@ public:
             coord_round_to_edge(ds.from_coord_f(static_cast<float>(x)),
                                 ds.from_coord_f(static_cast<float>(y)), px, py);
             if (!state.in_ui(px, py)) return MoveResult::unused();
-            if (!edge_placement_legal(state, px, py)) return MoveResult::no_effect();
+            if (!state.edge_placement_legal(px, py)) return MoveResult::no_effect();
             return MoveResult::move("E" + std::to_string(px) + "," + std::to_string(py));
         } else if (button == RIGHT_BUTTON) {
             ui.cur_visible = false;
@@ -2314,7 +2387,7 @@ public:
                 ui.srcx = ui.cur_x;
                 ui.srcy = ui.cur_y;
                 return MoveResult::ui_update();
-            } else if (sp.type == s_edge && edge_placement_legal(state, ui.cur_x, ui.cur_y)) {
+            } else if (sp.type == s_edge && state.edge_placement_legal(ui.cur_x, ui.cur_y)) {
                 return MoveResult::move("E" + std::to_string(ui.cur_x) + "," + std::to_string(ui.cur_y));
             }
         }
@@ -2347,7 +2420,7 @@ public:
                 Space &sp = ret->space_at(x, y);
 #ifdef EDITOR
                 if (c == 'D' || c == 'd') {
-                    if (!dot_is_possible(*ret, sp, true)) return nullptr;
+                    if (!ret->dot_is_possible(sp, true)) return nullptr;
                     unsigned int newf = F_DOT | (c == 'd' ? F_DOT_BLACK : 0);
                     unsigned int currf = sp.flags;
                     unsigned int maskf = F_DOT | F_DOT_BLACK;
@@ -2359,7 +2432,7 @@ public:
                         sp.flags |= newf;
                     }
                     sp.nassoc = 0;
-                    game_update_dots(*ret);
+                    ret->game_update_dots();
                 } else
 #endif
                 if (c == 'E') {
@@ -2369,9 +2442,9 @@ public:
                     if (sp.type != s_tile || !(sp.flags & F_TILE_ASSOC))
                         return nullptr;
                     if (currently_solving)
-                        remove_assoc(*ret, sp);
+                        ret->remove_assoc(sp);
                     else
-                        remove_assoc_with_opposite(*ret, sp);
+                        ret->remove_assoc_with_opposite(sp);
                 } else if (c == 'M') {
                     if (!(sp.flags & F_DOT)) return nullptr;
                     sp.flags ^= F_DOT_HOLD;
@@ -2398,16 +2471,16 @@ public:
                             if (existing_dot.flags & F_DOT_HOLD) continue;
                         }
                         if (currently_solving)
-                            add_assoc(*ret, sp, dot);
+                            ret->add_assoc(sp, dot);
                         else
-                            add_assoc_with_opposite(*ret, sp, dot);
+                            ret->add_assoc_with_opposite(sp, dot);
                     }
                 }
                 move += n;
 #ifdef EDITOR
             } else if (c == 'C') {
                 ++move;
-                clear_game(*ret, true);
+                ret->clear_game(true);
             } else if (c == 'i') {
                 ++move;
                 int diff = 0;
@@ -2443,7 +2516,7 @@ public:
                 return nullptr;
         }
 
-        if (check_complete(*ret, nullptr, nullptr))
+        if (ret->check_complete(nullptr, nullptr))
             ret->completed = true;
         return ret;
     }
@@ -2462,11 +2535,11 @@ public:
         ds.dr = dr.raw();
 
         assert(!ds.bl);
-        ds.bl = blitter_new(dr.raw(), sz, sz);
+        ds.bl = dr.blitter_new( sz, sz);
         assert(!ds.blmirror);
-        ds.blmirror = blitter_new(dr.raw(), sz, sz);
+        ds.blmirror = dr.blitter_new( sz, sz);
         assert(!ds.cur_bl);
-        ds.cur_bl = blitter_new(dr.raw(), sz, sz);
+        ds.cur_bl = dr.blitter_new( sz, sz);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -2532,15 +2605,15 @@ public:
         if (ds.dragging) {
             assert(ds.bl);
             assert(ds.blmirror);
-            blitter_load(dr.raw(), ds.blmirror, ds.oppx, ds.oppy);
+            dr.blitter_load( ds.blmirror, ds.oppx, ds.oppy);
             dr.update(ds.oppx, ds.oppy, ts, ts);
-            blitter_load(dr.raw(), ds.bl, ds.dragx, ds.dragy);
+            dr.blitter_load( ds.bl, ds.dragx, ds.dragy);
             dr.update(ds.dragx, ds.dragy, ts, ts);
             ds.dragging = false;
         }
         if (ds.cur_visible) {
             assert(ds.cur_bl);
-            blitter_load(dr.raw(), ds.cur_bl, ds.cx, ds.cy);
+            dr.blitter_load( ds.cur_bl, ds.cx, ds.cy);
             dr.update(ds.cx, ds.cy, cs * 2 + 1, cs * 2 + 1);
             ds.cur_visible = false;
         }
@@ -2552,7 +2625,7 @@ public:
             ds.started = true;
         }
 
-        check_complete(state, nullptr, ds.colour_scratch.data());
+        state.check_complete(nullptr, ds.colour_scratch.data());
 
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
@@ -2578,7 +2651,7 @@ public:
                     flags |= DRAW_CORNER_DR;
 
                 const Space &sp = state.space_at(x * 2 + 1, y * 2 + 1);
-                const Space *opp = (sp.flags & F_TILE_ASSOC) ? tile_opposite(state, sp) : nullptr;
+                const Space *opp = (sp.flags & F_TILE_ASSOC) ? state.tile_opposite(sp) : nullptr;
                 int col_val = ds.colour_scratch[static_cast<std::size_t>(y * w + x)];
                 if (col_val && !flashing) {
                     flags |= (col_val == 2 ? DRAW_BLACK : DRAW_WHITE);
@@ -2625,7 +2698,7 @@ public:
             ds.cur_visible = true;
             ds.cx = ds.scoord(ui.cur_x) - cs;
             ds.cy = ds.scoord(ui.cur_y) - cs;
-            blitter_save(dr.raw(), ds.cur_bl, ds.cx, ds.cy);
+            dr.blitter_save( ds.cur_bl, ds.cx, ds.cy);
             if (sp.flags & F_DOT) {
                 dr.circle(ds.scoord(ui.cur_x), ds.scoord(ui.cur_y),
                           ds.dot_size(), COL_CURSOR, COL_BLACKDOT);
@@ -2647,7 +2720,7 @@ public:
             ds.oppx = oppx - ts / 2;
             ds.oppy = oppy - ts / 2;
 
-            blitter_save(dr.raw(), ds.bl, ds.dragx, ds.dragy);
+            dr.blitter_save( ds.bl, ds.dragx, ds.dragy);
             {
                 auto cg = dr.scoped_clip(ds.dragx, ds.dragy, ts, ts);
                 draw_arrow(dr, ds, ui.dx, ui.dy, ds.scoord(ui.dotx) - ui.dx,
@@ -2655,7 +2728,7 @@ public:
             }
             dr.update(ds.dragx, ds.dragy, ts, ts);
 
-            blitter_save(dr.raw(), ds.blmirror, ds.oppx, ds.oppy);
+            dr.blitter_save( ds.blmirror, ds.oppx, ds.oppy);
             {
                 auto cg = dr.scoped_clip(ds.oppx, ds.oppy, ts, ts);
                 draw_arrow(dr, ds, oppx, oppy, ds.scoord(ui.dotx) - oppx,
@@ -2729,15 +2802,15 @@ public:
         int ts = ds.tilesize;
         int et = ds.edge_thickness();
 
-        int white = print_mono_colour(dr.raw(), 1);
-        int black = print_mono_colour(dr.raw(), 0);
-        int blackish = print_hatched_colour(dr.raw(), HATCH_X);
+        int white = dr.print_mono_colour( 1);
+        int black = dr.print_mono_colour( 0);
+        int blackish = dr.print_hatched_colour( HATCH_X);
 
         DisjointSet dsf(w * h);
         std::vector<int> colours(static_cast<std::size_t>(w * h));
-        check_complete(state, &dsf, colours.data());
+        state.check_complete(&dsf, colours.data());
 
-        print_line_width(dr.raw(), ts / 64);
+        dr.print_line_width( ts / 64);
         for (int x = 1; x < w; ++x)
             dr.line(ds.coord(x), ds.coord(0), ds.coord(x), ds.coord(h), black);
         for (int y = 1; y < h; ++y)
@@ -2825,7 +2898,7 @@ const char *quis = nullptr;
 }
 
 void dump_state(const puzzles::galaxies_game::State &state) {
-    std::string temp = puzzles::galaxies_game::format_state_text(state);
+    std::string temp = state.format_state_text();
     std::printf("%s\n", temp.c_str());
 }
 
@@ -2846,7 +2919,7 @@ int gen(const puzzles::galaxies_game::GalaxiesGame &game,
     auto &state = static_cast<State &>(*gs);
     dump_state(state);
 
-    int diff = solver_state(state, DIFF_UNREASONABLE);
+    int diff = state.solver_state(DIFF_UNREASONABLE);
     std::printf("Generated %s game %dx%d:%s\n",
                 galaxies_diffnames[diff], p.w, p.h, desc.c_str());
     dump_state(state);
@@ -2877,7 +2950,7 @@ void soak(const puzzles::galaxies_game::GalaxiesGame &game,
         std::string desc = game.new_desc(p, rs, aux, false);
         auto gs = game.new_game(nullptr, p, desc);
         auto &st = static_cast<State &>(*gs);
-        int diff = solver_state(st, p.diff);
+        int diff = st.solver_state(p.diff);
         nspaces += st.w * st.h;
         for (int i = 0; i < st.sx * st.sy; ++i)
             if (st.grid[i].flags & F_DOT) ++ndots;
@@ -2910,13 +2983,13 @@ int main(int argc, char **argv) {
     quis = argv[0];
     while (--argc > 0) {
         char *arg = *++argv;
-        if (std::strcmp(arg, "-v") == 0) {
+        if (std::string_view(arg) == "-v") {
             verbose = true;
-        } else if (std::strcmp(arg, "--seed") == 0) {
+        } else if (std::string_view(arg) == "--seed") {
             if (argc == 0) usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(arg, "--soak") == 0) {
+        } else if (std::string_view(arg) == "--soak") {
             do_soak = true;
         } else if (*arg == '-') {
             usage_exit("unrecognised option");
@@ -2927,15 +3000,14 @@ int main(int argc, char **argv) {
 
     auto gp = game.default_params();
     auto &p = static_cast<Params &>(*gp);
-    random_state *raw_rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::RandomState raw_rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
     puzzles::Random rs(raw_rs);
 
     if (do_soak) {
         if (!id) usage_exit("need one argument for --soak");
         game.decode_params(p, *argv);
         soak(game, p, rs);
-        random_free(raw_rs);
-        return 0;
+            return 0;
     }
 
     if (!id) {
@@ -2959,17 +3031,15 @@ int main(int argc, char **argv) {
         game.decode_params(p, id);
         if (const char *err = game.validate_desc(p, desc)) {
             std::fprintf(stderr, "%s: %s\n", argv[0], err);
-            random_free(raw_rs);
-            return 1;
+                    return 1;
         }
         auto gs = game.new_game(nullptr, p, desc);
         auto &s = static_cast<State &>(*gs);
-        int diff = solver_state(s, DIFF_UNREASONABLE);
+        int diff = s.solver_state(DIFF_UNREASONABLE);
         dump_state(s);
         std::printf("Puzzle is %s.\n", galaxies_diffnames[diff]);
     }
 
-    random_free(raw_rs);
     return 0;
 }
 
@@ -3049,7 +3119,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    random_state *raw_rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::RandomState raw_rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
     puzzles::Random rs(raw_rs);
 
     std::optional<std::string> aux;
@@ -3057,7 +3127,6 @@ int main(int argc, char **argv) {
     std::string params = game.encode_params(par, false);
     std::printf("%s:%s\n", params.c_str(), desc.c_str());
 
-    random_free(raw_rs);
     return 0;
 }
 

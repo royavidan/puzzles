@@ -6,9 +6,6 @@
 #ifndef MATCHING_MATCHING_H
 #define MATCHING_MATCHING_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /*
  * The actual algorithm.
@@ -110,7 +107,4 @@ int matching(int nl, int nr, int **adjlists, int *adjsizes,
 void matching_witness(void *scratch, int nl, int nr, int *witness);
 
 
-#ifdef __cplusplus
-}
-#endif
 #endif /* MATCHING_MATCHING_H */

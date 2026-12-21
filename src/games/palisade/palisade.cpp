@@ -148,39 +148,46 @@ struct SolverCtx {
         assert(j == kComputeJ || j == i + kDx[static_cast<std::size_t>(dir)] + params.w * kDy[static_cast<std::size_t>(dir)]);
         return !disconnected(i, j, dir) && !connected(i, j, dir);
     }
+
+    void solver_connected_clues_versus_region_size();
+    bool solver_number_exhausted();
+    bool solver_not_too_big();
+    bool solver_not_too_small();
+    bool solver_no_dangling_edges();
+    bool solver_equivalent_edges();
 };
 
-void solver_connected_clues_versus_region_size(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h, wh = w * h;
+void SolverCtx::solver_connected_clues_versus_region_size() {
+    int w = params.w, h = params.h, wh = w * h;
 
     for (int i = 0; i < wh; ++i) {
-        if (ctx.clues[static_cast<std::size_t>(i)] == kEmpty) continue;
+        if (clues[static_cast<std::size_t>(i)] == kEmpty) continue;
         for (int dir = 0; dir < 4; ++dir) {
             int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-            if (ctx.disconnected(i, j, dir)) continue;
-            if (ctx.clues[static_cast<std::size_t>(j)] == kEmpty) continue;
-            if ((8 - ctx.clues[static_cast<std::size_t>(i)] - ctx.clues[static_cast<std::size_t>(j)] > ctx.params.k) ||
-                (ctx.clues[static_cast<std::size_t>(i)] == 3 && ctx.clues[static_cast<std::size_t>(j)] == 3 &&
-                 ctx.params.k != 2)) {
-                ctx.disconnect(i, j, dir);
+            if (disconnected(i, j, dir)) continue;
+            if (clues[static_cast<std::size_t>(j)] == kEmpty) continue;
+            if ((8 - clues[static_cast<std::size_t>(i)] - clues[static_cast<std::size_t>(j)] > params.k) ||
+                (clues[static_cast<std::size_t>(i)] == 3 && clues[static_cast<std::size_t>(j)] == 3 &&
+                 params.k != 2)) {
+                disconnect(i, j, dir);
             }
         }
     }
 }
 
-bool solver_number_exhausted(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h, wh = w * h;
+bool SolverCtx::solver_number_exhausted() {
+    int w = params.w, h = params.h, wh = w * h;
     bool changed = false;
 
     for (int i = 0; i < wh; ++i) {
-        Clue clue = ctx.clues[static_cast<std::size_t>(i)];
+        Clue clue = clues[static_cast<std::size_t>(i)];
         if (clue == kEmpty) continue;
 
-        if (kBitCount[ctx.borders[static_cast<std::size_t>(i)] & kBorderMask] == clue) {
+        if (kBitCount[borders[static_cast<std::size_t>(i)] & kBorderMask] == clue) {
             for (int dir = 0; dir < 4; ++dir) {
                 int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-                if (!ctx.maybe(i, j, dir)) continue;
-                ctx.connect(i, j);
+                if (!maybe(i, j, dir)) continue;
+                connect(i, j);
                 changed = true;
             }
             continue;
@@ -189,15 +196,15 @@ bool solver_number_exhausted(SolverCtx &ctx) {
         int off = 0;
         for (int dir = 0; dir < 4; ++dir) {
             int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-            if (!ctx.disconnected(i, j, dir) && ctx.connected(i, j, dir))
+            if (!disconnected(i, j, dir) && connected(i, j, dir))
                 ++off;
         }
 
         if (clue == 4 - off) {
             for (int dir = 0; dir < 4; ++dir) {
                 int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-                if (!ctx.maybe(i, j, dir)) continue;
-                ctx.disconnect(i, j, dir);
+                if (!maybe(i, j, dir)) continue;
+                disconnect(i, j, dir);
                 changed = true;
             }
         }
@@ -205,35 +212,35 @@ bool solver_number_exhausted(SolverCtx &ctx) {
     return changed;
 }
 
-bool solver_not_too_big(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h, wh = w * h;
+bool SolverCtx::solver_not_too_big() {
+    int w = params.w, h = params.h, wh = w * h;
     bool changed = false;
 
     for (int i = 0; i < wh; ++i) {
-        int size = ctx.dsf.component_size(i);
+        int size = dsf.component_size(i);
         for (int dir = 0; dir < 4; ++dir) {
             int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-            if (!ctx.maybe(i, j, dir)) continue;
-            if (size + ctx.dsf.component_size(j) <= ctx.params.k) continue;
-            ctx.disconnect(i, j, dir);
+            if (!maybe(i, j, dir)) continue;
+            if (size + dsf.component_size(j) <= params.k) continue;
+            disconnect(i, j, dir);
             changed = true;
         }
     }
     return changed;
 }
 
-bool solver_not_too_small(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h, wh = w * h, k = ctx.params.k;
+bool SolverCtx::solver_not_too_small() {
+    int w = params.w, h = params.h, wh = w * h, k = params.k;
     bool changed = false;
     std::vector<int> outs(static_cast<std::size_t>(wh), -1);
 
     for (int i = 0; i < wh; ++i) {
-        int ci = ctx.dsf.canonify(i);
-        if (ctx.dsf.component_size(ci) == k) continue;
+        int ci = dsf.canonify(i);
+        if (dsf.component_size(ci) == k) continue;
         for (int dir = 0; dir < 4; ++dir) {
             int j = i + kDx[static_cast<std::size_t>(dir)] + w * kDy[static_cast<std::size_t>(dir)];
-            if (!ctx.maybe(i, j, dir)) continue;
-            int cj = ctx.dsf.canonify(j);
+            if (!maybe(i, j, dir)) continue;
+            int cj = dsf.canonify(j);
             if (outs[static_cast<std::size_t>(ci)] == -1) outs[static_cast<std::size_t>(ci)] = cj;
             else if (outs[static_cast<std::size_t>(ci)] != cj) outs[static_cast<std::size_t>(ci)] = -2;
         }
@@ -241,16 +248,16 @@ bool solver_not_too_small(SolverCtx &ctx) {
 
     for (int i = 0; i < wh; ++i) {
         int j = outs[static_cast<std::size_t>(i)];
-        if (i != ctx.dsf.canonify(i)) continue;
+        if (i != dsf.canonify(i)) continue;
         if (j < 0) continue;
-        ctx.connect(i, j);
+        connect(i, j);
         changed = true;
     }
     return changed;
 }
 
-bool solver_no_dangling_edges(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h;
+bool SolverCtx::solver_no_dangling_edges() {
+    int w = params.w, h = params.h;
     bool changed = false;
 
     for (int r = 1; r < h; ++r) {
@@ -260,7 +267,7 @@ bool solver_no_dangling_edges(SolverCtx &ctx) {
             int e = -1, f = -1, de = -1, df = -1;
 
             for (int dir = 0; dir < 4; ++dir) {
-                if (!ctx.connected(squares[static_cast<std::size_t>(dir)], kComputeJ, dir)) {
+                if (!connected(squares[static_cast<std::size_t>(dir)], kComputeJ, dir)) {
                     df = dir;
                     f = squares[static_cast<std::size_t>(df)];
                     if (e != -1) continue;
@@ -273,20 +280,20 @@ bool solver_no_dangling_edges(SolverCtx &ctx) {
 
             if (4 - noline == 1) {
                 assert(e != -1);
-                ctx.disconnect(e, kComputeJ, de);
+                disconnect(e, kComputeJ, de);
                 changed = true;
                 continue;
             }
             if (4 - noline != 2) continue;
 
             assert(e != -1 && f != -1);
-            if (ctx.borders[static_cast<std::size_t>(e)] & border_bit(de)) {
-                if (!(ctx.borders[static_cast<std::size_t>(f)] & border_bit(df))) {
-                    ctx.disconnect(f, kComputeJ, df);
+            if (borders[static_cast<std::size_t>(e)] & border_bit(de)) {
+                if (!(borders[static_cast<std::size_t>(f)] & border_bit(df))) {
+                    disconnect(f, kComputeJ, df);
                     changed = true;
                 }
-            } else if (ctx.borders[static_cast<std::size_t>(f)] & border_bit(df)) {
-                ctx.disconnect(e, kComputeJ, de);
+            } else if (borders[static_cast<std::size_t>(f)] & border_bit(df)) {
+                disconnect(e, kComputeJ, de);
                 changed = true;
             }
         }
@@ -294,39 +301,39 @@ bool solver_no_dangling_edges(SolverCtx &ctx) {
     return changed;
 }
 
-bool solver_equivalent_edges(SolverCtx &ctx) {
-    int w = ctx.params.w, h = ctx.params.h, wh = w * h;
+bool SolverCtx::solver_equivalent_edges() {
+    int w = params.w, h = params.h, wh = w * h;
     bool changed = false;
 
     for (int i = 0; i < wh; ++i) {
-        Clue clue = ctx.clues[static_cast<std::size_t>(i)];
+        Clue clue = clues[static_cast<std::size_t>(i)];
         if (clue < 1 || clue > 3) continue;
 
         int n_on = 0, n_off = 0;
         if (clue == 2) {
             for (int dirj = 0; dirj < 4; ++dirj) {
                 int j = i + kDx[static_cast<std::size_t>(dirj)] + w * kDy[static_cast<std::size_t>(dirj)];
-                if (ctx.disconnected(i, j, dirj)) ++n_on;
-                else if (ctx.connected(i, j, dirj)) ++n_off;
+                if (disconnected(i, j, dirj)) ++n_on;
+                else if (connected(i, j, dirj)) ++n_off;
             }
         }
 
         for (int dirj = 0; dirj < 4; ++dirj) {
             int j = i + kDx[static_cast<std::size_t>(dirj)] + w * kDy[static_cast<std::size_t>(dirj)];
-            if (!ctx.maybe(i, j, dirj)) continue;
+            if (!maybe(i, j, dirj)) continue;
 
             for (int dirk = dirj + 1; dirk < 4; ++dirk) {
                 int k = i + kDx[static_cast<std::size_t>(dirk)] + w * kDy[static_cast<std::size_t>(dirk)];
-                if (!ctx.maybe(i, k, dirk)) continue;
-                if (!ctx.connected(j, k, -1)) continue;
+                if (!maybe(i, k, dirk)) continue;
+                if (!connected(j, k, -1)) continue;
 
                 if (n_on + 2 > clue) {
-                    ctx.connect(i, j);
-                    ctx.connect(i, k);
+                    connect(i, j);
+                    connect(i, k);
                     changed = true;
                 } else if (n_off + 2 > 4 - clue) {
-                    ctx.disconnect(i, j, dirj);
-                    ctx.disconnect(i, k, dirk);
+                    disconnect(i, j, dirj);
+                    disconnect(i, k, dirk);
                     changed = true;
                 }
             }
@@ -374,15 +381,15 @@ bool is_solved(const Params &params, const std::vector<Clue> &clues,
 
 bool solver(const Params &params, const std::vector<Clue> &clues, std::vector<BorderFlag> &borders) {
     SolverCtx ctx(params, clues, borders);
-    solver_connected_clues_versus_region_size(ctx);
+    ctx.solver_connected_clues_versus_region_size();
     bool changed;
     do {
         changed = false;
-        changed |= solver_number_exhausted(ctx);
-        changed |= solver_not_too_big(ctx);
-        changed |= solver_not_too_small(ctx);
-        changed |= solver_no_dangling_edges(ctx);
-        changed |= solver_equivalent_edges(ctx);
+        changed |= ctx.solver_number_exhausted();
+        changed |= ctx.solver_not_too_big();
+        changed |= ctx.solver_not_too_small();
+        changed |= ctx.solver_no_dangling_edges();
+        changed |= ctx.solver_equivalent_edges();
     } while (changed);
     return is_solved(params, clues, borders);
 }
@@ -591,12 +598,9 @@ public:
         std::string soln(static_cast<std::size_t>(wh + 1), '@');
         soln[0] = 'S';
 
-        using DsfPtr = std::unique_ptr<DSF, decltype(&dsf_free)>;
-        DsfPtr dsf(nullptr, &dsf_free);
-
         do {
             std::fill(soln.begin() + 1, soln.end(), '@');
-            dsf.reset(divvy_rectangle(w, h, k, rs.raw()));
+            DisjointSet dsf = divvy_rectangle(w, h, k, rs.raw());
 
             for (int r = 0; r < h; ++r) {
                 for (int c = 0; c < w; ++c) {
@@ -606,7 +610,7 @@ public:
                         int rr = r + kDy[static_cast<std::size_t>(dir)];
                         int cc = c + kDx[static_cast<std::size_t>(dir)];
                         int ii = rr * w + cc;
-                        if (out_of_bounds(cc, rr, w, h) || !dsf_equivalent(dsf.get(), i, ii)) {
+                        if (out_of_bounds(cc, rr, w, h) || !dsf.equivalent(i, ii)) {
                             ++numbers[static_cast<std::size_t>(i)];
                             soln[static_cast<std::size_t>(i + 1)] |= static_cast<char>(border_bit(dir));
                         }
@@ -1117,7 +1121,7 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int w = state.shared->params.w, h = state.shared->params.h;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         DrawState ds;
         ds.tilesize = tilesize;
 

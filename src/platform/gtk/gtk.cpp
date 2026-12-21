@@ -15,7 +15,9 @@
 #include <errno.h>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
+#include <vector>
 #include <unistd.h>
 
 #include <fcntl.h>
@@ -352,7 +354,7 @@ struct internal_drawing_api {
  * doing so. I'm just coding cleanly because there's no
  * particularly good reason not to.
  */
-struct frontend {
+struct frontend : public puzzles::DrawingBackend {
     bool headless; /* true if we're running without GTK, for --screenshot */
 
     GtkWidget *window;
@@ -382,7 +384,7 @@ struct frontend {
 #else
     GdkPixmap *pixmap;
     GdkGC *gc;
-    GdkColor *colours;
+    std::vector<GdkColor> colours;
     GdkColormap *colmap;
     int backgroundindex;	       /* which of colours[] is background */
 #endif
@@ -396,8 +398,7 @@ struct frontend {
     int timer_id;
     struct timeval last_time;
 #endif
-    struct font *fonts;
-    int nfonts, fontsize;
+    std::vector<struct font> fonts;
     config_item *cfg;
     int cfg_which;
     bool cfgret;
@@ -407,7 +408,7 @@ struct frontend {
     int pw, ph, ps;  /* pixmap size (w, h are area size, s is GDK scale) */
     int ox, oy;                        /* offset of pixmap in drawing area */
 #ifdef OLD_FILESEL
-    char *filesel_name;
+    std::optional<std::string> filesel_name;
 #endif
     GSList *preset_radio;
     bool preset_threaded;
@@ -466,6 +467,44 @@ struct frontend {
     GtkCheckButton *soln_check_button, *colour_check_button;
 #endif
     const struct internal_drawing_api *dr_api;
+
+    void draw_text(int x, int y, int fonttype, int fontsize,
+                   int align, int colour, const char *text) override;
+    void draw_rect(int x, int y, int w, int h, int colour) override;
+    void draw_line(int x1, int y1, int x2, int y2, int colour) override;
+#ifndef NO_THICK_LINE
+    bool draw_thick_line(float thickness, float x1, float y1,
+                         float x2, float y2, int colour) override;
+#endif
+    void draw_polygon(const int *coords, int npoints,
+                      int fillcolour, int outlinecolour) override;
+    void draw_circle(int cx, int cy, int radius,
+                     int fillcolour, int outlinecolour) override;
+    void draw_update(int x, int y, int w, int h) override;
+    void clip(int x, int y, int w, int h) override;
+    void unclip() override;
+    void start_draw() override;
+    void end_draw() override;
+    bool has_status_bar() const override { return true; }
+    void status_bar(const char *text) override;
+    blitter *blitter_new(int w, int h) override;
+    void blitter_free(blitter *bl) override;
+    void blitter_save(blitter *bl, int x, int y) override;
+    void blitter_load(blitter *bl, int x, int y) override;
+#ifdef USE_PRINTING
+    void begin_doc(int pages) override;
+    void begin_page(int number) override;
+    void begin_puzzle(float xm, float xc, float ym, float yc,
+                      int pw, int ph, float wmm) override;
+    void end_puzzle() override;
+    void end_page(int number) override;
+    void end_doc() override;
+    void line_width(float width) override;
+    void line_dotted(bool dotted) override;
+#endif
+#ifdef USE_PANGO
+    char *text_fallback(const char *const *strings, int nstrings) override;
+#endif
 };
 
 struct blitter {
@@ -479,9 +518,11 @@ struct blitter {
 
 void get_random_seed(void **randseed, int *randseedsize)
 {
-    struct timeval *tvp = snew(struct timeval);
-    gettimeofday(tvp, NULL);
-    *randseed = (void *)tvp;
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    auto *buf = new unsigned char[sizeof(struct timeval)];
+    memcpy(buf, &tv, sizeof(struct timeval));
+    *randseed = buf;
     *randseedsize = sizeof(struct timeval);
 }
 
@@ -515,9 +556,9 @@ void frontend_default_colour(frontend *fe, float *output)
     output[0] = output[1] = output[2] = 0.9F;
 }
 
-static void gtk_status_bar(drawing *dr, const char *text)
+void frontend::status_bar(const char *text)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     if (fe->headless)
         return;
@@ -551,7 +592,7 @@ static void teardown_drawing(frontend *fe)
 
 static void snaffle_colours(frontend *fe)
 {
-    fe->colours = midend_colours(fe->me, &fe->ncolours);
+    fe->colours = fe->me->colours( &fe->ncolours);
 }
 
 static void draw_set_colour(frontend *fe, int colour)
@@ -566,7 +607,7 @@ static void print_set_colour(frontend *fe, int colour)
 {
     float r, g, b;
 
-    print_get_colour(fe->print_dr, colour, fe->printcolour,
+    fe->print_dr->print_get_colour(colour, fe->printcolour,
                      &(fe->hatch), &r, &g, &b);
 
     if (fe->hatch < 0)
@@ -936,20 +977,19 @@ static void snaffle_colours(frontend *fe)
 {
     int i, ncolours;
     float *colours;
-    gboolean *success;
 
     fe->colmap = gdk_colormap_get_system();
-    colours = midend_colours(fe->me, &ncolours);
+    colours = fe->me->colours( &ncolours);
     fe->ncolours = ncolours;
-    fe->colours = snewn(ncolours, GdkColor);
+    fe->colours.resize(static_cast<std::size_t>(ncolours));
     for (i = 0; i < ncolours; i++) {
 	fe->colours[i].red = colours[i*3] * 0xFFFF;
 	fe->colours[i].green = colours[i*3+1] * 0xFFFF;
 	fe->colours[i].blue = colours[i*3+2] * 0xFFFF;
     }
-    success = snewn(ncolours, gboolean);
-    gdk_colormap_alloc_colors(fe->colmap, fe->colours, ncolours,
-			      false, false, success);
+    std::vector<gboolean> success(static_cast<std::size_t>(ncolours));
+    gdk_colormap_alloc_colors(fe->colmap, fe->colours.data(), ncolours,
+			      false, false, success.data());
     for (i = 0; i < ncolours; i++) {
 	if (!success[i]) {
 	    g_error("couldn't allocate colour %d (#%02x%02x%02x)\n",
@@ -990,7 +1030,7 @@ static void save_screenshot_png(frontend *fe, const char *screenshot_file)
     GdkPixbuf *pb;
     GError *gerror = NULL;
 
-    midend_redraw(fe->me);
+    fe->me->redraw();
 
     pb = gdk_pixbuf_get_from_drawable(NULL, fe->pixmap,
 				      NULL, 0, 0, 0, 0, -1, -1);
@@ -1051,7 +1091,7 @@ static void do_draw_thick_line(frontend *fe, float thickness,
 static void do_draw_poly(frontend *fe, const int *coords, int npoints,
 			 int fillcolour, int outlinecolour)
 {
-    GdkPoint *points = snewn(npoints, GdkPoint);
+    std::vector<GdkPoint> points(static_cast<std::size_t>(npoints));
     int i;
 
     for (i = 0; i < npoints; i++) {
@@ -1061,7 +1101,7 @@ static void do_draw_poly(frontend *fe, const int *coords, int npoints,
 
     if (fillcolour >= 0) {
 	fe->dr_api->set_colour(fe, fillcolour);
-	gdk_draw_polygon(fe->pixmap, fe->gc, true, points, npoints);
+	gdk_draw_polygon(fe->pixmap, fe->gc, true, points.data(), npoints);
     }
     assert(outlinecolour >= 0);
     fe->dr_api->set_colour(fe, outlinecolour);
@@ -1076,8 +1116,6 @@ static void do_draw_poly(frontend *fe, const int *coords, int npoints,
 	gdk_draw_line(fe->pixmap, fe->gc,
 		      points[i].x, points[i].y,
 		      points[(i+1)%npoints].x, points[(i+1)%npoints].y);
-
-    sfree(points);
 }
 
 static void do_draw_circle(frontend *fe, int cx, int cy, int radius,
@@ -1341,9 +1379,9 @@ static void align_and_draw_text(int index, int align, int x, int y,
  * The exported drawing functions.
  */
 
-static void gtk_start_draw(drawing *dr)
+void frontend::start_draw()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     fe->bbox_l = fe->w;
     fe->bbox_r = 0;
     fe->bbox_u = fe->h;
@@ -1351,40 +1389,34 @@ static void gtk_start_draw(drawing *dr)
     setup_drawing(fe);
 }
 
-static void gtk_clip(drawing *dr, int x, int y, int w, int h)
+void frontend::clip(int x, int y, int w, int h)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_clip(fe, x, y, w, h);
 }
 
-static void gtk_unclip(drawing *dr)
+void frontend::unclip()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_unclip(fe);
 }
 
-static void gtk_draw_text(drawing *dr, int x, int y, int fonttype,
-                          int fontsize, int align, int colour,
-                          const char *text)
+void frontend::draw_text(int x, int y, int fonttype,
+                         int fontsize, int align, int colour,
+                         const char *text)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     int i;
 
     /*
      * Find or create the font.
      */
-    for (i = 0; i < fe->nfonts; i++)
+    for (i = 0; i < static_cast<int>(fe->fonts.size()); i++)
         if (fe->fonts[i].type == fonttype && fe->fonts[i].size == fontsize)
             break;
 
-    if (i == fe->nfonts) {
-        if (fe->fontsize <= fe->nfonts) {
-            fe->fontsize = fe->nfonts + 10;
-            fe->fonts = sresize(fe->fonts, fe->fontsize, struct font);
-        }
-
-        fe->nfonts++;
-
+    if (i == static_cast<int>(fe->fonts.size())) {
+        fe->fonts.push_back(struct font{});
         fe->fonts[i].type = fonttype;
         fe->fonts[i].size = fontsize;
 	add_font(fe, i, fonttype, fontsize);
@@ -1397,84 +1429,87 @@ static void gtk_draw_text(drawing *dr, int x, int y, int fonttype,
     align_and_draw_text(fe, i, align, x, y, text);
 }
 
-static void gtk_draw_rect(drawing *dr, int x, int y, int w, int h, int colour)
+void frontend::draw_rect(int x, int y, int w, int h, int colour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     fe->dr_api->set_colour(fe, colour);
     do_draw_rect(fe, x, y, w, h);
 }
 
-static void gtk_draw_line(drawing *dr, int x1, int y1, int x2, int y2,
-                          int colour)
+void frontend::draw_line(int x1, int y1, int x2, int y2,
+                         int colour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     fe->dr_api->set_colour(fe, colour);
     do_draw_line(fe, x1, y1, x2, y2);
 }
 
-static void gtk_draw_thick_line(drawing *dr, float thickness,
-                                float x1, float y1, float x2, float y2,
-                                int colour)
+#ifndef NO_THICK_LINE
+bool frontend::draw_thick_line(float thickness,
+                               float x1, float y1, float x2, float y2,
+                               int colour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     fe->dr_api->set_colour(fe, colour);
     do_draw_thick_line(fe, thickness, x1, y1, x2, y2);
+    return true;
 }
+#endif
 
-static void gtk_draw_poly(drawing *dr, const int *coords, int npoints,
-                          int fillcolour, int outlinecolour)
+void frontend::draw_polygon(const int *coords, int npoints,
+                            int fillcolour, int outlinecolour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_draw_poly(fe, coords, npoints, fillcolour, outlinecolour);
 }
 
-static void gtk_draw_circle(drawing *dr, int cx, int cy, int radius,
-                            int fillcolour, int outlinecolour)
+void frontend::draw_circle(int cx, int cy, int radius,
+                           int fillcolour, int outlinecolour)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_draw_circle(fe, cx, cy, radius, fillcolour, outlinecolour);
 }
 
-static blitter *gtk_blitter_new(drawing *dr, int w, int h)
+blitter *frontend::blitter_new(int w, int h)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
-    blitter *bl = snew(blitter);
+    frontend *fe = this;
+    blitter *bl = new blitter{};
     setup_blitter(fe, bl, w, h);
     bl->w = w;
     bl->h = h;
     return bl;
 }
 
-static void gtk_blitter_free(drawing *dr, blitter *bl)
+void frontend::blitter_free(blitter *bl)
 {
     teardown_blitter(bl);
-    sfree(bl);
+    delete bl;
 }
 
-static void gtk_blitter_save(drawing *dr, blitter *bl, int x, int y)
+void frontend::blitter_save(blitter *bl, int x, int y)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_blitter_save(fe, bl, x, y);
 }
 
-static void gtk_blitter_load(drawing *dr, blitter *bl, int x, int y)
+void frontend::blitter_load(blitter *bl, int x, int y)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     do_blitter_load(fe, bl, x, y);
 }
 
-static void gtk_draw_update(drawing *dr, int x, int y, int w, int h)
+void frontend::draw_update(int x, int y, int w, int h)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     if (fe->bbox_l > x  ) fe->bbox_l = x  ;
     if (fe->bbox_r < x+w) fe->bbox_r = x+w;
     if (fe->bbox_u > y  ) fe->bbox_u = y  ;
     if (fe->bbox_d < y+h) fe->bbox_d = y+h;
 }
 
-static void gtk_end_draw(drawing *dr)
+void frontend::end_draw()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     teardown_drawing(fe);
 
@@ -1496,32 +1531,32 @@ static void gtk_end_draw(drawing *dr)
 }
 
 #ifdef USE_PANGO
-static char *gtk_text_fallback(drawing *dr, const char *const *strings,
-                               int nstrings)
+char *frontend::text_fallback(const char *const *strings,
+                              int nstrings)
 {
     /*
      * We assume Pango can cope with any UTF-8 likely to be emitted
      * by a puzzle.
      */
-    return dupstr(strings[0]);
+    return dup_cstr(strings[0]);
 }
 #endif
 
 #ifdef USE_PRINTING
-static void gtk_begin_doc(drawing *dr, int pages)
+void frontend::begin_doc(int pages)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     gtk_print_operation_set_n_pages(fe->printop, pages);
 }
 
-static void gtk_begin_page(drawing *dr, int number)
+void frontend::begin_page(int number)
 {
 }
 
-static void gtk_begin_puzzle(drawing *dr, float xm, float xc,
-                             float ym, float yc, int pw, int ph, float wmm)
+void frontend::begin_puzzle(float xm, float xc,
+                            float ym, float yc, int pw, int ph, float wmm)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     double ppw, pph, pox, poy, dpmmx, dpmmy;
     double scale;
 
@@ -1557,29 +1592,29 @@ static void gtk_begin_puzzle(drawing *dr, float xm, float xc,
     fe->hatchspace = 1.0 * pw / wmm;
 }
 
-static void gtk_end_puzzle(drawing *dr)
+void frontend::end_puzzle()
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     cairo_restore(fe->cr);
 }
 
-static void gtk_end_page(drawing *dr, int number)
+void frontend::end_page(int number)
 {
 }
 
-static void gtk_end_doc(drawing *dr)
+void frontend::end_doc()
 {
 }
 
-static void gtk_line_width(drawing *dr, float width)
+void frontend::line_width(float width)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
     cairo_set_line_width(fe->cr, width);
 }
 
-static void gtk_line_dotted(drawing *dr, bool dotted)
+void frontend::line_dotted(bool dotted)
 {
-    frontend *fe = GET_HANDLE_AS_TYPE(dr, frontend);
+    frontend *fe = this;
 
     if (dotted) {
         const double dash = 35.0;
@@ -1606,57 +1641,11 @@ static const struct internal_drawing_api internal_printing = {
 };
 #endif
 
-static const struct drawing_api gtk_drawing = {
-    1,
-    gtk_draw_text,
-    gtk_draw_rect,
-    gtk_draw_line,
-#ifdef USE_DRAW_POLYGON_FALLBACK
-    draw_polygon_fallback,
-#else
-    gtk_draw_poly,
-#endif
-    gtk_draw_circle,
-    gtk_draw_update,
-    gtk_clip,
-    gtk_unclip,
-    gtk_start_draw,
-    gtk_end_draw,
-    gtk_status_bar,
-    gtk_blitter_new,
-    gtk_blitter_free,
-    gtk_blitter_save,
-    gtk_blitter_load,
-#ifdef USE_PRINTING
-    gtk_begin_doc,
-    gtk_begin_page,
-    gtk_begin_puzzle,
-    gtk_end_puzzle,
-    gtk_end_page,
-    gtk_end_doc,
-    gtk_line_width,
-    gtk_line_dotted,
-#else
-    NULL, NULL, NULL, NULL, NULL, NULL, /* {begin,end}_{doc,page,puzzle} */
-    NULL, NULL,			       /* line_width, line_dotted */
-#endif
-#ifdef USE_PANGO
-    gtk_text_fallback,
-#else
-    NULL,
-#endif
-#ifdef NO_THICK_LINE
-    NULL,
-#else
-    gtk_draw_thick_line,
-#endif
-};
-
 static void destroy(GtkWidget *widget, gpointer data)
 {
     frontend *fe = (frontend *)data;
     deactivate_timer(fe);
-    midend_free(fe->me);
+    delete fe->me;
     gtk_main_quit();
 }
 
@@ -1729,7 +1718,7 @@ static gint key_event(GtkWidget *widget, GdkEventKey *event, gpointer data)
         keyval = -1;
 
     if (keyval >= 0 &&
-        midend_process_key(fe->me, 0, 0, keyval) == PKR_QUIT)
+        fe->me->process_key( 0, 0, keyval) == PKR_QUIT)
 	gtk_widget_destroy(fe->window);
 
     return true;
@@ -1768,7 +1757,7 @@ static gint button_event(GtkWidget *widget, GdkEventButton *event,
     if (event->type == GDK_BUTTON_RELEASE && button >= LEFT_BUTTON)
         button += LEFT_RELEASE - LEFT_BUTTON;
 
-    if (midend_process_key(fe->me, event->x - fe->ox,
+    if (fe->me->process_key( event->x - fe->ox,
                            event->y - fe->oy, button) == PKR_QUIT)
 	gtk_widget_destroy(fe->window);
 
@@ -1793,7 +1782,7 @@ static gint motion_event(GtkWidget *widget, GdkEventMotion *event,
     else
 	return false;		       /* don't even know what button! */
 
-    if (midend_process_key(fe->me, event->x - fe->ox,
+    if (fe->me->process_key( event->x - fe->ox,
                            event->y - fe->oy, button) == PKR_QUIT)
 	gtk_widget_destroy(fe->window);
 #if GTK_CHECK_VERSION(2,12,0)
@@ -1831,7 +1820,7 @@ static gint touch_event(GtkWidget *widget, GdkEventTouch *event,
         if (!fe->touch_button)
             return true;
 
-        if (midend_process_key(fe->me, event->x - fe->ox, event->y - fe->oy,
+        if (fe->me->process_key( event->x - fe->ox, event->y - fe->oy,
                                fe->touch_button + (LEFT_DRAG - LEFT_BUTTON))
             == PKR_QUIT)
             gtk_widget_destroy(fe->window);
@@ -1841,7 +1830,7 @@ static gint touch_event(GtkWidget *widget, GdkEventTouch *event,
     if (event->type == GDK_TOUCH_END && !fe->touch_button) {
         fe->touch_button = (mouse_is_swapped(fe) ? RIGHT_BUTTON : LEFT_BUTTON)
             | MOD_STYLUS;
-        if (midend_process_key(fe->me, event->x - fe->ox, event->y - fe->oy,
+        if (fe->me->process_key( event->x - fe->ox, event->y - fe->oy,
                                fe->touch_button) == PKR_QUIT) {
             gtk_widget_destroy(fe->window);
             return true;
@@ -1849,7 +1838,7 @@ static gint touch_event(GtkWidget *widget, GdkEventTouch *event,
     }
 
     if (fe->touch_button) {
-        if (midend_process_key(fe->me, event->x - fe->ox, event->y - fe->oy,
+        if (fe->me->process_key( event->x - fe->ox, event->y - fe->oy,
                                fe->touch_button + (LEFT_RELEASE - LEFT_BUTTON))
             == PKR_QUIT)
             gtk_widget_destroy(fe->window);
@@ -1869,7 +1858,7 @@ static void long_press_pressed(GtkGestureLongPress *gesture, double x, double y,
 
     fe->touch_button = (mouse_is_swapped(fe) ? LEFT_BUTTON : RIGHT_BUTTON)
         | MOD_STYLUS;
-    if (midend_process_key(fe->me, fe->touch_ox - fe->ox, fe->touch_oy - fe->oy,
+    if (fe->me->process_key( fe->touch_ox - fe->ox, fe->touch_oy - fe->oy,
                            fe->touch_button) == PKR_QUIT)
         gtk_widget_destroy(fe->window);
 }
@@ -1881,7 +1870,7 @@ static void long_press_cancelled(GtkGestureLongPress *gesture, gpointer data) {
 
     fe->touch_button = (mouse_is_swapped(fe) ? RIGHT_BUTTON : LEFT_BUTTON)
         | MOD_STYLUS;
-    if (midend_process_key(fe->me, fe->touch_ox - fe->ox, fe->touch_oy - fe->oy,
+    if (fe->me->process_key( fe->touch_ox - fe->ox, fe->touch_oy - fe->oy,
                            fe->touch_button) == PKR_QUIT)
         gtk_widget_destroy(fe->window);
 }
@@ -1917,7 +1906,7 @@ static void keybar_button_clicked(GtkButton *button, gpointer data)
     frontend *fe = (frontend *)data;
 
     int keyval = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "user-data"));
-    if (midend_process_key(fe->me, 0, 0, keyval) == PKR_QUIT)
+    if (fe->me->process_key( 0, 0, keyval) == PKR_QUIT)
         gtk_widget_destroy(fe->window);
 }
 
@@ -1976,7 +1965,7 @@ static void populate_keybar(frontend *fe)
     button = make_keybar_button(fe, "Redo", "edit-redo-symbolic", UI_REDO);
     gtk_container_add(GTK_CONTAINER(fe->keybar), button);
 
-    keys = midend_request_keys(fe->me, &n);
+    keys = fe->me->request_keys( &n);
     for (i = 0; i < n; ++i) {
         if (keys[i].button == '\b')
             button = make_keybar_button(fe,
@@ -2046,7 +2035,7 @@ static void resize_puzzle_to_area(frontend *fe, int x, int y)
 
     fe->w = x;
     fe->h = y;
-    midend_size(fe->me, &x, &y, true, 1.0);
+    fe->me->size( &x, &y, true, 1.0);
     fe->pw = x;
     fe->ph = y;
 #if GTK_CHECK_VERSION(3,10,0)
@@ -2064,7 +2053,7 @@ static void resize_puzzle_to_area(frontend *fe, int x, int y)
         setup_backing_store(fe);
     }
 
-    midend_force_redraw(fe->me);
+    fe->me->force_redraw();
 }
 
 static gint configure_area(GtkWidget *widget,
@@ -2102,7 +2091,7 @@ static gboolean timer_func(GtkWidget* widget, GdkFrameClock* frame_clock,
     if (fe->timer_active) {
         gint64 now = gdk_frame_clock_get_frame_time(frame_clock);
         float elapsed = (now - fe->last_time) * 0.000001F;
-        midend_timer(fe->me, elapsed);	/* may clear timer_active */
+        fe->me->timer( elapsed);	/* may clear timer_active */
         fe->last_time = now;
     }
 
@@ -2119,7 +2108,7 @@ static gint timer_func(gpointer data)
 	gettimeofday(&now, NULL);
 	elapsed = ((now.tv_usec - fe->last_time.tv_usec) * 0.000001F +
 		   (now.tv_sec - fe->last_time.tv_sec));
-        midend_timer(fe->me, elapsed);	/* may clear timer_active */
+        fe->me->timer( elapsed);	/* may clear timer_active */
 	fe->last_time = now;
     }
 
@@ -2303,16 +2292,15 @@ static void config_ok_button_clicked(GtkButton *button, gpointer data)
     frontend *fe = (frontend *)data;
     const char *err;
 
-    err = midend_set_config(fe->me, fe->cfg_which, fe->cfg);
+    err = fe->me->set_config( fe->cfg_which, fe->cfg);
 
     if (err)
 	error_box(fe->cfgbox, err);
     else {
         if (fe->cfg_which == CFG_PREFS) {
-            char *prefs_err = save_prefs(fe);
+            auto prefs_err = save_prefs(fe);
             if (prefs_err) {
-                error_box(fe->cfgbox, prefs_err);
-                sfree(prefs_err);
+                error_box(fe->cfgbox, prefs_err->c_str());
             }
         }
 	fe->cfgret = true;
@@ -2356,8 +2344,8 @@ static void editbox_changed(GtkEditable *ed, gpointer data)
     config_item *i = (config_item *)data;
 
     assert(i->type == C_STRING);
-    sfree(i->u.string.sval);
-    i->u.string.sval = dupstr(gtk_entry_get_text(GTK_ENTRY(ed)));
+    delete[] i->u.string.sval;
+    i->u.string.sval = dup_cstr(gtk_entry_get_text(GTK_ENTRY(ed)));
 }
 
 static void button_toggled(GtkToggleButton *tb, gpointer data)
@@ -2384,7 +2372,7 @@ static bool get_config(frontend *fe, int which)
     config_item *i;
     int y;
 
-    fe->cfg = midend_get_config(fe->me, which, &title);
+    fe->cfg = fe->me->get_config( which, &title);
     fe->cfg_which = which;
     fe->cfgret = false;
 
@@ -2409,7 +2397,7 @@ static bool get_config(frontend *fe, int which)
     button_box = GTK_BOX(gtk_dialog_get_action_area(GTK_DIALOG(fe->cfgbox)));
 #endif
     gtk_window_set_title(GTK_WINDOW(fe->cfgbox), title);
-    sfree(title);
+    delete[] title;
 
     w = gtk_button_new_with_our_label(LABEL_CANCEL);
     gtk_box_pack_end(button_box, w, false, false, 0);
@@ -2533,14 +2521,12 @@ static bool get_config(frontend *fe, int which)
 		    while (*q && *q != c)
 			q++;
 
-		    name = snewn(q-p+1, char);
-		    strncpy(name, p, q-p);
-		    name[q-p] = '\0';
+		    std::string name_str(p, q);
 
 		    if (*q) q++;       /* eat delimiter */
 
                     gtk_list_store_append(model, &iter);
-                    gtk_list_store_set(model, &iter, 0, name, -1);
+                    gtk_list_store_set(model, &iter, 0, name_str.c_str(), -1);
 
 		    p = q;
 		}
@@ -2596,7 +2582,7 @@ static void menu_key_event(GtkMenuItem *menuitem, gpointer data)
     frontend *fe = (frontend *)data;
     int key = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(menuitem),
                                                 "user-data"));
-    if (midend_process_key(fe->me, 0, 0, key) == PKR_QUIT)
+    if (fe->me->process_key( 0, 0, key) == PKR_QUIT)
 	gtk_widget_destroy(fe->window);
 }
 
@@ -2618,7 +2604,7 @@ static void get_size(frontend *fe, int *px, int *py)
      */
     x = INT_MAX;
     y = INT_MAX;
-    midend_size(fe->me, &x, &y, false, 1.0);
+    fe->me->size( &x, &y, false, 1.0);
     *px = x;
     *py = y;
 }
@@ -2634,7 +2620,7 @@ static void get_size(frontend *fe, int *px, int *py)
  */
 static void changed_preset(frontend *fe)
 {
-    int n = midend_which_preset(fe->me);
+    int n = fe->me->which_preset();
 
     fe->preset_threaded = true;
     if (n < 0 && fe->preset_custom) {
@@ -2646,9 +2632,9 @@ static void changed_preset(frontend *fe)
         GSList *found = NULL;
 
         for (gs = fe->preset_radio; gs; gs = gs->next) {
-            struct preset_menu_entry *entry =
-                (struct preset_menu_entry *)g_object_get_data(
-                    G_OBJECT(gs->data), "user-data");
+            puzzles::PresetMenuEntry *entry =
+                static_cast<puzzles::PresetMenuEntry *>(g_object_get_data(
+                    G_OBJECT(gs->data), "user-data"));
             if (!entry || entry->id != n)
                 gtk_check_menu_item_set_active(
                     GTK_CHECK_MENU_ITEM(gs->data), false);
@@ -2665,7 +2651,7 @@ static void changed_preset(frontend *fe)
      * Update the greying on the Copy menu option.
      */
     if (fe->copy_menu_item) {
-        bool enabled = midend_can_format_as_text_now(fe->me);
+        bool enabled = fe->me->can_format_as_text_now();
 	gtk_widget_set_sensitive(fe->copy_menu_item, enabled);
     }
 
@@ -2789,19 +2775,19 @@ static void resize_fe(frontend *fe)
 static void menu_preset_event(GtkMenuItem *menuitem, gpointer data)
 {
     frontend *fe = (frontend *)data;
-    struct preset_menu_entry *entry =
-        (struct preset_menu_entry *)g_object_get_data(
-            G_OBJECT(menuitem), "user-data");
+    puzzles::PresetMenuEntry *entry =
+        static_cast<puzzles::PresetMenuEntry *>(g_object_get_data(
+            G_OBJECT(menuitem), "user-data"));
 
     if (fe->preset_threaded ||
 	(GTK_IS_CHECK_MENU_ITEM(menuitem) &&
 	 !gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(menuitem))))
 	return;
-    midend_set_params(fe->me, entry->params);
-    midend_new_game(fe->me);
+    fe->me->set_params( entry->params.get());
+    fe->me->new_game();
     changed_preset(fe);
     resize_fe(fe);
-    midend_redraw(fe->me);
+    fe->me->redraw();
 }
 
 static GdkAtom compound_text_atom, utf8_string_atom;
@@ -2835,7 +2821,7 @@ static void set_selection(frontend *fe, GdkAtom selection)
 static void write_clip(frontend *fe, char *data)
 {
     if (fe->paste_data)
-	sfree(fe->paste_data);
+	delete[] static_cast<char *>(fe->paste_data);
 
     fe->paste_data = data;
     fe->paste_data_len = strlen(data);
@@ -2858,7 +2844,7 @@ static gint selection_clear(GtkWidget *widget, GdkEventSelection *seldata,
     frontend *fe = (frontend *)data;
 
     if (fe->paste_data)
-	sfree(fe->paste_data);
+	delete[] static_cast<char *>(fe->paste_data);
     fe->paste_data = NULL;
     fe->paste_data_len = 0;
     return true;
@@ -2869,7 +2855,7 @@ static void menu_copy_event(GtkMenuItem *menuitem, gpointer data)
     frontend *fe = (frontend *)data;
     char *text;
 
-    text = midend_text_format(fe->me);
+    text = fe->me->text_format();
 
     if (text) {
 	write_clip(fe, text);
@@ -2889,15 +2875,15 @@ static void filesel_ok(GtkButton *button, gpointer data)
     const char *name =
         gtk_file_selection_get_filename(GTK_FILE_SELECTION(filesel));
 
-    fe->filesel_name = dupstr(name);
+    fe->filesel_name = name;
 }
 
-static char *file_selector(frontend *fe, const char *title, int save)
+static std::optional<std::string> file_selector(frontend *fe, const char *title, int save)
 {
     GtkWidget *filesel =
         gtk_file_selection_new(title);
 
-    fe->filesel_name = NULL;
+    fe->filesel_name.reset();
 
     gtk_window_set_modal(GTK_WINDOW(filesel), true);
     g_object_set_data
@@ -2923,9 +2909,9 @@ static char *file_selector(frontend *fe, const char *title, int save)
 
 #else
 
-static char *file_selector(frontend *fe, const char *title, bool save)
+static std::optional<std::string> file_selector(frontend *fe, const char *title, bool save)
 {
-    char *filesel_name = NULL;
+    std::optional<std::string> filesel_name;
 
     GtkWidget *filesel =
         gtk_file_chooser_dialog_new(title,
@@ -2939,8 +2925,10 @@ static char *file_selector(frontend *fe, const char *title, bool save)
 
     if (gtk_dialog_run(GTK_DIALOG(filesel)) == GTK_RESPONSE_ACCEPT) {
         char *name = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(filesel));
-        filesel_name = dupstr(name);
-        g_free(name);
+        if (name) {
+            filesel_name = name;
+            g_free(name);
+        }
     }
 
     gtk_widget_destroy(filesel);
@@ -3129,32 +3117,32 @@ static void print_begin(GtkPrintOperation *printop,
     /*
      * Create our document structure and fill it up with puzzles.
      */
-    fe->doc = document_new(fe->printw, fe->printh, fe->printscale / 100.0F);
+    fe->doc = new puzzles::Document(fe->printw, fe->printh, fe->printscale / 100.0F);
 
     for (i = 0; i < fe->printcount; i++) {
         const char *err;
 
         if (i == 0) {
-            err = midend_print_puzzle(fe->me, fe->doc, fe->printsolns);
+            err = fe->me->print_puzzle( fe->doc, fe->printsolns);
         } else {
 	    if (!nme) {
 		game_params *params;
 
-		nme = midend_new(NULL, &thegame, NULL, NULL);
+		nme = new puzzles::Midend(NULL, &thegame, NULL);
 
 		/*
 		 * Set the non-interactive mid-end to have the same
 		 * parameters as the standard one.
 		 */
-		params = midend_get_params(fe->me);
-		midend_set_params(nme, params);
+		params = fe->me->get_params();
+		nme->set_params( params);
 		delete params;
 	    }
 
             load_prefs(fe);
 
-            midend_new_game(nme);
-            err = midend_print_puzzle(nme, fe->doc, fe->printsolns);
+            nme->new_game();
+            err = nme->print_puzzle( fe->doc, fe->printsolns);
         }
 
         if (err) {
@@ -3164,10 +3152,10 @@ static void print_begin(GtkPrintOperation *printop,
     }
 
     if (nme)
-        midend_free(nme);
+        delete nme;
 
     /* Begin the document. */
-    document_begin(fe->doc, fe->print_dr);
+    fe->doc->begin(fe->print_dr);
 }
 
 static void draw_page(GtkPrintOperation *printop,
@@ -3175,7 +3163,7 @@ static void draw_page(GtkPrintOperation *printop,
                       gint page_nr, gpointer data)
 {
     frontend *fe = (frontend *)data;
-    document_print_page(fe->doc, fe->print_dr, page_nr);
+    fe->doc->print_page(fe->print_dr, page_nr);
 }
 
 static void print_end(GtkPrintOperation *printop,
@@ -3184,8 +3172,8 @@ static void print_end(GtkPrintOperation *printop,
     frontend *fe = (frontend *)data;
 
     /* End and free the document. */
-    document_end(fe->doc, fe->print_dr);
-    document_free(fe->doc);
+    fe->doc->end(fe->print_dr);
+    delete fe->doc;
     fe->doc = NULL;
 }
 
@@ -3287,69 +3275,63 @@ static bool savefile_read(void *wctx, void *buf, int len)
 static void menu_save_event(GtkMenuItem *menuitem, gpointer data)
 {
     frontend *fe = (frontend *)data;
-    char *name;
-
-    name = file_selector(fe, "Enter name of game file to save", true);
+    auto name = file_selector(fe, "Enter name of game file to save", true);
 
     if (name) {
         FILE *fp;
 
-	if ((fp = fopen(name, "r")) != NULL) {
+	if ((fp = fopen(name->c_str(), "r")) != NULL) {
 	    char buf[256 + FILENAME_MAX];
 	    fclose(fp);
 	    /* file exists */
 
 	    sprintf(buf, "Are you sure you want to overwrite the"
 		    " file \"%.*s\"?",
-		    FILENAME_MAX, name);
+		    FILENAME_MAX, name->c_str());
 	    if (!message_box(fe->window, "Question", buf, true, MB_YESNO))
-                goto free_and_return;
+                return;
 	}
 
-	fp = fopen(name, "w");
+	fp = fopen(name->c_str(), "w");
 
         if (!fp) {
             error_box(fe->window, "Unable to open save file");
-            goto free_and_return;
+            return;
         }
 
 	{
 	    struct savefile_write_ctx ctx;
 	    ctx.fp = fp;
 	    ctx.error = 0;
-	    midend_serialise(fe->me, savefile_write, &ctx);
+	    fe->me->serialise( savefile_write, &ctx);
 	    fclose(fp);
 	    if (ctx.error) {
 		char boxmsg[512];
 		sprintf(boxmsg, "Error writing save file: %.400s",
 			strerror(ctx.error));
 		error_box(fe->window, boxmsg);
-		goto free_and_return;
+		return;
 	    }
 	}
-    free_and_return:
-        sfree(name);
     }
 }
 
 static void menu_load_event(GtkMenuItem *menuitem, gpointer data)
 {
     frontend *fe = (frontend *)data;
-    char *name;
     const char *err;
 
-    name = file_selector(fe, "Enter name of saved game file to load", false);
+    auto name = file_selector(fe, "Enter name of saved game file to load", false);
 
     if (name) {
-        FILE *fp = fopen(name, "r");
-        sfree(name);
+        FILE *fp = fopen(name->c_str(), "r");
 
         if (!fp) {
             error_box(fe->window, "Unable to open saved game file");
             return;
         }
 
-        err = midend_deserialise(fe->me, savefile_read, fp);
+        err = fe->me->deserialise( savefile_read, fp);
 
         fclose(fp);
 
@@ -3360,90 +3342,80 @@ static void menu_load_event(GtkMenuItem *menuitem, gpointer data)
 
 	changed_preset(fe);
         resize_fe(fe);
-        midend_redraw(fe->me);
+        fe->me->redraw();
     }
 }
 
-static char *prefs_dir(void)
+static std::optional<std::string> prefs_dir(void)
 {
     const char *var;
     if ((var = getenv("SGT_PUZZLES_DIR")) != NULL)
-        return dupstr(var);
-    if ((var = getenv("XDG_CONFIG_HOME")) != NULL) {
-        size_t size = strlen(var) + 20;
-        char *dir = snewn(size, char);
-        sprintf(dir, "%s/sgt-puzzles", var);
-        return dir;
-    }
-    if ((var = getenv("HOME")) != NULL) {
-        size_t size = strlen(var) + 32;
-        char *dir = snewn(size, char);
-        sprintf(dir, "%s/.config/sgt-puzzles", var);
-        return dir;
-    }
-    return NULL;
+        return std::string(var);
+    if ((var = getenv("XDG_CONFIG_HOME")) != NULL)
+        return std::string(var) + "/sgt-puzzles";
+    if ((var = getenv("HOME")) != NULL)
+        return std::string(var) + "/.config/sgt-puzzles";
+    return std::nullopt;
 }
 
-static char *prefs_path_general(const game *game, const char *suffix)
+static std::optional<std::string> prefs_path_general(const game *game, const char *suffix)
 {
-    char *dir, *path;
-
-    dir = prefs_dir();
+    auto dir = prefs_dir();
     if (!dir)
-        return NULL;
+        return std::nullopt;
 
-    path = make_prefs_path(dir, "/", game, suffix);
-
-    sfree(dir);
+    char *raw = make_prefs_path(dir->c_str(), "/", game, suffix);
+    if (!raw)
+        return std::nullopt;
+    std::string path(raw);
+    delete[] raw;
     return path;
 }
 
-static char *prefs_path(const game *game)
+static std::optional<std::string> prefs_path(const game *game)
 {
     return prefs_path_general(game, ".conf");
 }
 
-static char *prefs_tmp_path(const game *game)
+static std::optional<std::string> prefs_tmp_path(const game *game)
 {
     return prefs_path_general(game, ".conf.tmp");
 }
 
 static void load_prefs(frontend *fe)
 {
-    const game *game = midend_which_game(fe->me);
-    char *path = prefs_path(game);
+    const game *game = fe->me->which_game();
+    auto path = prefs_path(game);
     if (!path)
         return;
-    FILE *fp = fopen(path, "r");
+    FILE *fp = fopen(path->c_str(), "r");
     if (!fp)
         return;
-    const char *err = midend_load_prefs(fe->me, savefile_read, fp);
+    const char *err = fe->me->load_prefs( savefile_read, fp);
     fclose(fp);
     if (err)
         fprintf(stderr, "Unable to load preferences file %s:\n%s\n",
-                path, err);
-    sfree(path);
+                path->c_str(), err);
 }
 
-static char *save_prefs(frontend *fe)
+static std::optional<std::string> save_prefs(frontend *fe)
 {
-    const game *game = midend_which_game(fe->me);
-    char *dir_path = prefs_dir();
-    char *file_path = prefs_path(game);
-    char *tmp_path = prefs_tmp_path(game);
+    const game *game = fe->me->which_game();
+    auto dir_path = prefs_dir();
+    auto file_path = prefs_path(game);
+    auto tmp_path = prefs_tmp_path(game);
     struct savefile_write_ctx wctx[1];
     int fd;
     bool cleanup_dir = false, cleanup_tmpfile = false;
-    char *err = NULL;
+    std::optional<std::string> err;
 
     if (!dir_path || !file_path || !tmp_path) {
-        sprintf(err = snewn(256, char),
-                "Unable to save preferences:\n"
-                "Could not determine pathname for configuration files");
+        err = "Unable to save preferences:\n"
+              "Could not determine pathname for configuration files";
         goto out;
     }
 
-    if (mkdir(dir_path, 0777) < 0) {
+    if (mkdir(dir_path->c_str(), 0777) < 0) {
         /* Ignore errors while trying to make the directory. It may
          * well already exist, and even if we got some error code
          * other than EEXIST, it's still worth at least _trying_ to
@@ -3452,12 +3424,11 @@ static char *save_prefs(frontend *fe)
         cleanup_dir = true;
     }
 
-    fd = open(tmp_path, O_CREAT | O_WRONLY | O_TRUNC | O_EXCL, 0666);
+    fd = open(tmp_path->c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_EXCL, 0666);
     if (fd < 0) {
         const char *os_err = strerror(errno);
-        sprintf(err = snewn(256 + strlen(tmp_path) + strlen(os_err), char),
-                "Unable to save preferences:\n"
-                "Unable to create file '%s': %s", tmp_path, os_err);
+        err = "Unable to save preferences:\nUnable to create file '" +
+              *tmp_path + "': " + os_err;
         goto out;
     } else {
         cleanup_tmpfile = true;
@@ -3465,22 +3436,18 @@ static char *save_prefs(frontend *fe)
 
     wctx->error = 0;
     wctx->fp = fdopen(fd, "w");
-    midend_save_prefs(fe->me, savefile_write, wctx);
+    fe->me->save_prefs( savefile_write, wctx);
     fclose(wctx->fp);
     if (wctx->error) {
         const char *os_err = strerror(wctx->error);
-        sprintf(err = snewn(80 + strlen(tmp_path) + strlen(os_err), char),
-                "Unable to write file '%s': %s", tmp_path, os_err);
+        err = "Unable to write file '" + *tmp_path + "': " + os_err;
         goto out;
     }
 
-    if (rename(tmp_path, file_path) < 0) {
+    if (rename(tmp_path->c_str(), file_path->c_str()) < 0) {
         const char *os_err = strerror(errno);
-        sprintf(err = snewn(256 + strlen(tmp_path) + strlen(file_path) +
-                            strlen(os_err), char),
-                "Unable to save preferences:\n"
-                "Unable to rename '%s' to '%s': %s", tmp_path, file_path,
-                os_err);
+        err = "Unable to save preferences:\nUnable to rename '" +
+              *tmp_path + "' to '" + *file_path + "': " + os_err;
         goto out;
     } else {
         cleanup_dir = false;
@@ -3488,78 +3455,52 @@ static char *save_prefs(frontend *fe)
     }
 
   out:
-    if (cleanup_tmpfile) {
-        if (unlink(tmp_path) < 0) { /* can't do anything about this */ }
+    if (cleanup_tmpfile && tmp_path) {
+        if (unlink(tmp_path->c_str()) < 0) { /* can't do anything about this */ }
     }
-    if (cleanup_dir) {
-        if (rmdir(dir_path) < 0) { /* can't do anything about this */ }
+    if (cleanup_dir && dir_path) {
+        if (rmdir(dir_path->c_str()) < 0) { /* can't do anything about this */ }
     }
-    sfree(dir_path);
-    sfree(file_path);
-    sfree(tmp_path);
     return err;
 }
 
-static bool delete_prefs(const game *game, char **msg)
+static bool delete_prefs(const game *game, std::string &msg)
 {
-    char *dir_path = prefs_dir();
-    char *file_path = prefs_path(game);
-    char *tmp_path = prefs_tmp_path(game);
-    char *msgs[3];
-    int i, len, nmsgs = 0;
-    char *p;
+    auto dir_path = prefs_dir();
+    auto file_path = prefs_path(game);
+    auto tmp_path = prefs_tmp_path(game);
     bool ok = true;
+    msg.clear();
 
-    if (unlink(file_path) == 0) {
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(file_path), char),
-                "Removed preferences file %s\n", file_path);
-    } else if (errno != ENOENT) {
-        const char *os_err = strerror(errno);
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(file_path) + strlen(os_err),
-                                      char),
-                "Failed to remove preferences file %s: %s\n",
-                file_path, os_err);
-        ok = false;
+    if (file_path) {
+        if (unlink(file_path->c_str()) == 0) {
+            msg += "Removed preferences file " + *file_path + "\n";
+        } else if (errno != ENOENT) {
+            msg += "Failed to remove preferences file " + *file_path + ": " +
+                   strerror(errno) + "\n";
+            ok = false;
+        }
     }
 
-    if (unlink(tmp_path) == 0) {
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(tmp_path), char),
-                "Removed temporary file %s\n", tmp_path);
-    } else if (errno != ENOENT) {
-        const char *os_err = strerror(errno);
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(tmp_path) + strlen(os_err),
-                                      char),
-                "Failed to remove temporary file %s: %s\n", tmp_path, os_err);
-        ok = false;
+    if (tmp_path) {
+        if (unlink(tmp_path->c_str()) == 0) {
+            msg += "Removed temporary file " + *tmp_path + "\n";
+        } else if (errno != ENOENT) {
+            msg += "Failed to remove temporary file " + *tmp_path + ": " +
+                   strerror(errno) + "\n";
+            ok = false;
+        }
     }
 
-    if (rmdir(dir_path) == 0) {
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(dir_path), char),
-                "Removed empty preferences directory %s\n", dir_path);
-    } else if (errno != ENOENT && errno != ENOTEMPTY) {
-        const char *os_err = strerror(errno);
-        sprintf(msgs[nmsgs++] = snewn(256 + strlen(dir_path) + strlen(os_err),
-                                      char),
-                "Failed to remove preferences directory %s: %s\n",
-                dir_path, os_err);
-        ok = false;
+    if (dir_path) {
+        if (rmdir(dir_path->c_str()) == 0) {
+            msg += "Removed empty preferences directory " + *dir_path + "\n";
+        } else if (errno != ENOENT && errno != ENOTEMPTY) {
+            msg += "Failed to remove preferences directory " + *dir_path + ": " +
+                   strerror(errno) + "\n";
+            ok = false;
+        }
     }
-
-    for (i = len = 0; i < nmsgs; i++)
-        len += strlen(msgs[i]);
-    *msg = snewn(len + 1, char);
-    p = *msg;
-    for (i = len = 0; i < nmsgs; i++) {
-        size_t len = strlen(msgs[i]);
-        memcpy(p, msgs[i], len);
-        p += len;
-        sfree(msgs[i]);
-    }
-    *p = '\0';
-
-    sfree(dir_path);
-    sfree(file_path);
-    sfree(tmp_path);
 
     return ok;
 }
@@ -3578,7 +3519,7 @@ static void menu_solve_event(GtkMenuItem *menuitem, gpointer data)
     frontend *fe = (frontend *)data;
     const char *msg;
 
-    msg = midend_solve(fe->me);
+    msg = fe->me->solve();
 
     if (msg)
 	error_box(fe->window, msg);
@@ -3588,7 +3529,7 @@ static void menu_restart_event(GtkMenuItem *menuitem, gpointer data)
 {
     frontend *fe = (frontend *)data;
 
-    midend_restart_game(fe->me);
+    fe->me->restart_game();
 }
 
 static void menu_config_event(GtkMenuItem *menuitem, gpointer data)
@@ -3606,10 +3547,10 @@ static void menu_config_event(GtkMenuItem *menuitem, gpointer data)
 	return;
 
     if (which != CFG_PREFS)
-        midend_new_game(fe->me);
+        fe->me->new_game();
 
     resize_fe(fe);
-    midend_redraw(fe->me);
+    fe->me->redraw();
 }
 
 #ifndef HELP_BROWSER_PATH
@@ -3627,25 +3568,16 @@ static bool try_show_help(const char *browser, const char *help_name)
 
 static void show_help(frontend *fe, const char *topic)
 {
-    char *path = dupstr(HELP_BROWSER_PATH);
-    char *path_entry;
-    char *help_name;
-    size_t help_name_size;
+    std::string path(HELP_BROWSER_PATH);
+    std::string help_name = std::string(HELP_DIR) + "/en/" + topic + ".html";
     bool succeeded = true;
 
-    help_name_size = strlen(HELP_DIR) + 4 + strlen(topic) + 6;
-    help_name = snewn(help_name_size, char);
-    sprintf(help_name, "%s/en/%s.html",
-	    HELP_DIR, topic);
-
-    if (access(help_name, R_OK)) {
+    if (access(help_name.c_str(), R_OK)) {
 	error_box(fe->window, "Help file is not installed");
-	sfree(path);
-	sfree(help_name);
 	return;
     }
 
-    path_entry = path;
+    char *path_entry = path.data();
     for (;;) {
 	size_t len;
 	bool last;
@@ -3658,9 +3590,9 @@ static void show_help(frontend *fe, const char *topic)
 	    const char *command = getenv(path_entry + 1);
 
 	    if (command)
-		succeeded = try_show_help(command, help_name);
+		succeeded = try_show_help(command, help_name.c_str());
 	} else {
-	    succeeded = try_show_help(path_entry, help_name);
+	    succeeded = try_show_help(path_entry, help_name.c_str());
 	}
 
 	if (last || succeeded)
@@ -3670,8 +3602,6 @@ static void show_help(frontend *fe, const char *topic)
 
     if (!succeeded)
 	error_box(fe->window, "Failed to start a help browser");
-    sfree(path);
-    sfree(help_name);
 }
 
 static void menu_help_contents_event(GtkMenuItem *menuitem, gpointer data)
@@ -3764,29 +3694,26 @@ static void add_menu_separator(GtkContainer *cont)
     gtk_widget_show(menuitem);
 }
 
-static void populate_gtk_preset_menu(frontend *fe, struct preset_menu *menu,
+static void populate_gtk_preset_menu(frontend *fe, puzzles::PresetMenu *menu,
                                      GtkWidget *gtkmenu)
 {
-    int i;
-
-    for (i = 0; i < menu->n_entries; i++) {
-        struct preset_menu_entry *entry = &menu->entries[i];
+    for (auto &entry : menu->entries) {
         GtkWidget *menuitem;
 
-        if (entry->params) {
+        if (entry.params) {
             menuitem = gtk_radio_menu_item_new_with_label(
-                fe->preset_radio, entry->title);
+                fe->preset_radio, entry.title.c_str());
             fe->preset_radio = gtk_radio_menu_item_get_group(
                 GTK_RADIO_MENU_ITEM(menuitem));
-            g_object_set_data(G_OBJECT(menuitem), "user-data", entry);
+            g_object_set_data(G_OBJECT(menuitem), "user-data", &entry);
             g_signal_connect(G_OBJECT(menuitem), "activate",
                              G_CALLBACK(menu_preset_event), fe);
         } else {
             GtkWidget *submenu;
-            menuitem = gtk_menu_item_new_with_label(entry->title);
+            menuitem = gtk_menu_item_new_with_label(entry.title.c_str());
             submenu = gtk_menu_new();
             gtk_menu_item_set_submenu(GTK_MENU_ITEM(menuitem), submenu);
-            populate_gtk_preset_menu(fe, entry->submenu, submenu);
+            populate_gtk_preset_menu(fe, entry.submenu.get(), submenu);
         }
 
         gtk_container_add(GTK_CONTAINER(gtkmenu), menuitem);
@@ -3797,7 +3724,7 @@ static void populate_gtk_preset_menu(frontend *fe, struct preset_menu *menu,
 enum { ARG_EITHER, ARG_SAVE, ARG_ID }; /* for argtype */
 
 static frontend *new_window(
-    char *arg, int argtype, char **error, bool headless)
+    char *arg, int argtype, std::string &error, bool headless)
 {
     frontend *fe;
 #ifdef USE_PRINTING
@@ -3808,10 +3735,9 @@ static frontend *new_window(
     GList *iconlist;
     int x, y, n;
     char errbuf[1024];
-    struct preset_menu *preset_menu;
+    puzzles::PresetMenu *preset_menu;
 
-    fe = snew(frontend);
-    memset(fe, 0, sizeof(frontend));
+    fe = new frontend{};
 
 #ifndef USE_CAIRO
     if (headless) {
@@ -3826,15 +3752,14 @@ static frontend *new_window(
     fe->timer_active = false;
     fe->timer_id = -1;
 
-    fe->me = midend_new(fe, &thegame, &gtk_drawing, fe);
+    fe->me = new puzzles::Midend(fe, &thegame, fe);
     load_prefs(fe);
 
     fe->dr_api = &internal_drawing;
 
 #ifdef USE_PRINTING
     if (thegame.can_print()) {
-        print_fe = snew(frontend);
-        memset(print_fe, 0, sizeof(frontend));
+        print_fe = new frontend{};
 
         /* Defaults */
         print_fe->printcount = print_fe->printw = print_fe->printh = 1;
@@ -3849,7 +3774,7 @@ static frontend *new_window(
          */
         print_fe->me = fe->me;
 
-        print_fe->print_dr = drawing_new(&gtk_drawing, print_fe->me, print_fe);
+        print_fe->print_dr = new puzzles::DrawingState(print_fe, print_fe->me);
 
         print_fe->dr_api = &internal_printing;
     }
@@ -3863,9 +3788,9 @@ static frontend *new_window(
 
 	switch (argtype) {
 	  case ARG_ID:
-	    err = midend_game_id(fe->me, arg);
+	    err = fe->me->game_id( arg);
 	    if (!err)
-		midend_new_game(fe->me);
+		fe->me->new_game();
 	    else
 		sprintf(errbuf, "Invalid game ID: %.800s", err);
 	    break;
@@ -3874,7 +3799,7 @@ static frontend *new_window(
 	    if (!fp) {
 		sprintf(errbuf, "Error opening file: %.800s", strerror(errno));
 	    } else {
-		err = midend_deserialise(fe->me, savefile_read, fp);
+		err = fe->me->deserialise( savefile_read, fp);
                 if (err)
                     sprintf(errbuf, "Invalid save file: %.800s", err);
                 fclose(fp);
@@ -3884,19 +3809,19 @@ static frontend *new_window(
 	    /*
 	     * First try treating the argument as a game ID.
 	     */
-	    err = midend_game_id(fe->me, arg);
+	    err = fe->me->game_id( arg);
 	    if (!err) {
 		/*
 		 * It's a valid game ID.
 		 */
-		midend_new_game(fe->me);
+		fe->me->new_game();
 	    } else {
 		FILE *fp = fopen(arg, "r");
 		if (!fp) {
 		    sprintf(errbuf, "Supplied argument is neither a game ID (%.400s)"
 			    " nor a save file (%.400s)", err, strerror(errno));
 		} else {
-		    err = midend_deserialise(fe->me, savefile_read, fp);
+		    err = fe->me->deserialise( savefile_read, fp);
 		    if (err)
 			sprintf(errbuf, "%.800s", err);
 		    fclose(fp);
@@ -3905,20 +3830,20 @@ static frontend *new_window(
 	    break;
 	}
 	if (*errbuf) {
-	    *error = dupstr(errbuf);
-	    midend_free(fe->me);
-	    sfree(fe);
+	    error = errbuf;
+	    delete fe->me;
+	    delete fe;
 #ifdef USE_PRINTING
             if (thegame.can_print()) {
-                drawing_free(print_fe->print_dr);
-                sfree(print_fe);
+                delete print_fe->print_dr;
+                delete print_fe;
             }
 #endif
 	    return NULL;
 	}
 
     } else {
-	midend_new_game(fe->me);
+	fe->me->new_game();
     }
 
     if (headless) {
@@ -4013,8 +3938,8 @@ static frontend *new_window(
     fe->preset_custom = NULL;
     fe->preset_threaded = false;
 
-    preset_menu = midend_get_presets(fe->me, NULL);
-    if (preset_menu->n_entries > 0 || thegame.can_configure()) {
+    preset_menu = fe->me->get_presets( NULL);
+    if (!preset_menu->entries.empty() || thegame.can_configure()) {
         GtkWidget *submenu;
 
         menuitem = gtk_menu_item_new_with_mnemonic("_Type");
@@ -4112,12 +4037,9 @@ static frontend *new_window(
     gtk_widget_show(menuitem);
 
     if (thegame.htmlhelp_topic()) {
-	char *item;
 	assert(thegame.name());
-	item = snewn(9 + strlen(thegame.name()), char);
-	sprintf(item, "Help on %s", thegame.name());
-	menuitem = gtk_menu_item_new_with_label(item);
-	sfree(item);
+	std::string item = std::string("Help on ") + thegame.name();
+	menuitem = gtk_menu_item_new_with_label(item.c_str());
 	gtk_container_add(GTK_CONTAINER(menu), menuitem);
 	g_signal_connect(G_OBJECT(menuitem), "activate",
 			 G_CALLBACK(menu_help_specific_event), fe);
@@ -4148,7 +4070,7 @@ static frontend *new_window(
     } else
         fe->keybar = NULL;
 
-    if (midend_wants_statusbar(fe->me)) {
+    if (fe->me->wants_statusbar()) {
 	GtkWidget *viewport;
 	GtkRequisition req;
 
@@ -4203,8 +4125,6 @@ static frontend *new_window(
     gtk_box_pack_end(vbox, fe->area, true, true, 0);
 
     clear_backing_store(fe);
-    fe->fonts = NULL;
-    fe->nfonts = fe->fontsize = 0;
 
     fe->paste_data = NULL;
     fe->paste_data_len = 0;
@@ -4292,17 +4212,14 @@ static frontend *new_window(
     return fe;
 }
 
-static void list_presets_from_menu(struct preset_menu *menu)
+static void list_presets_from_menu(puzzles::PresetMenu *menu)
 {
-    int i;
-
-    for (i = 0; i < menu->n_entries; i++) {
-        if (menu->entries[i].params) {
-            std::string paramstr = thegame.encode_params(
-                *menu->entries[i].params, true);
-            printf("%s %s\n", paramstr.c_str(), menu->entries[i].title);
+    for (const auto &entry : menu->entries) {
+        if (entry.params) {
+            std::string paramstr = thegame.encode_params(*entry.params, true);
+            printf("%s %s\n", paramstr.c_str(), entry.title.c_str());
         } else {
-            list_presets_from_menu(menu->entries[i].submenu);
+            list_presets_from_menu(entry.submenu.get());
         }
     }
 }
@@ -4521,7 +4438,7 @@ int main(int argc, char **argv)
 	int i, n = 1;
 	midend *me;
 	char *id;
-	document *doc = NULL;
+	std::unique_ptr<puzzles::Document> doc;
 
         /*
          * If we're in this branch, we should display any pending
@@ -4535,7 +4452,7 @@ int main(int argc, char **argv)
 
 	n = ngenerate;
 
-	me = midend_new(NULL, &thegame, NULL, NULL);
+	me = new puzzles::Midend(NULL, &thegame, NULL);
 	i = 0;
 
 	if (savefile && !savesuffix)
@@ -4544,7 +4461,7 @@ int main(int argc, char **argv)
 	    savefile = "";
 
 	if (print)
-	    doc = document_new(px, py, scale);
+	    doc = std::make_unique<puzzles::Document>(px, py, scale);
 
 	/*
 	 * In this loop, we either generate a game ID or read one
@@ -4563,31 +4480,32 @@ int main(int argc, char **argv)
 	 * generated descriptive game IDs.)
 	 */
 	while (ngenerate == 0 || i < n) {
-	    char *pstr, *seed;
+	    std::optional<std::string> pstr;
+	    char *seed;
             const char *err;
             struct rusage before, after;
 
 	    if (ngenerate == 0) {
-		pstr = fgetline(stdin);
-		if (!pstr)
+		char *line = fgetline(stdin);
+		if (!line)
 		    break;
-		pstr[strcspn(pstr, "\r\n")] = '\0';
+		line[strcspn(line, "\r\n")] = '\0';
+		pstr = line;
+		delete[] line;
 	    } else {
 		if (arg) {
-		    pstr = snewn(strlen(arg) + 40, char);
-
-		    strcpy(pstr, arg);
+		    std::string s(arg);
 		    if (i > 0 && strchr(arg, '#'))
-			sprintf(pstr + strlen(pstr), "-%d", i);
-		} else
-		    pstr = NULL;
+			s += "-" + std::to_string(i);
+		    pstr = std::move(s);
+		}
 	    }
 
 	    if (pstr) {
-		err = midend_game_id(me, pstr);
+		err = me->game_id( pstr->c_str());
 		if (err) {
 		    fprintf(stderr, "%s: error parsing '%s': %s\n",
-			    pname, pstr, err);
+			    pname, pstr->c_str(), err);
 		    return 1;
 		}
 	    }
@@ -4595,9 +4513,9 @@ int main(int argc, char **argv)
             if (time_generation)
                 getrusage(RUSAGE_SELF, &before);
 
-            midend_new_game(me);
+            me->new_game();
 
-            seed = midend_get_random_seed(me);
+            seed = me->get_random_seed();
 
             if (time_generation) {
                 double elapsed;
@@ -4620,17 +4538,17 @@ int main(int argc, char **argv)
                  */
                 char *game_id;
 
-                game_id = midend_get_game_id(me);
-                err = midend_game_id(me, game_id);
+                game_id = me->get_game_id();
+                err = me->game_id( game_id);
                 if (err) {
                     fprintf(stderr, "%s %s: game id re-entry error: %s\n",
                             thegame.name(), seed, err);
                     return 1;
                 }
-                midend_new_game(me);
-                sfree(game_id);
+                me->new_game();
+                delete[] game_id;
 
-                err = midend_solve(me);
+                err = me->solve();
                 /*
                  * If the solve operation returned the error "Solution
                  * not known for this puzzle", that's OK, because that
@@ -4646,11 +4564,10 @@ int main(int argc, char **argv)
                 }
             }
 
-	    sfree(pstr);
-            sfree(seed);
+            delete[] seed;
 
 	    if (doc) {
-		err = midend_print_puzzle(me, doc, soln);
+		err = me->print_puzzle( doc.get(), soln);
 		if (err) {
 		    fprintf(stderr, "%s: error in printing: %s\n", pname, err);
 		    return 1;
@@ -4658,56 +4575,51 @@ int main(int argc, char **argv)
 	    }
 	    if (savefile) {
 		struct savefile_write_ctx ctx;
-		char *realname = snewn(40 + strlen(savefile) +
-				       strlen(savesuffix), char);
-		sprintf(realname, "%s%d%s", savefile, i, savesuffix);
+		std::string realname = std::string(savefile) + std::to_string(i) + savesuffix;
 
                 if (soln) {
-                    const char *err = midend_solve(me);
+                    const char *err = me->solve();
                     if (err) {
                         fprintf(stderr, "%s: unable to show solution: %s\n",
-                                realname, err);
+                                realname.c_str(), err);
                         return 1;
                     }
                 }
 
-		ctx.fp = fopen(realname, "w");
+		ctx.fp = fopen(realname.c_str(), "w");
 		if (!ctx.fp) {
-		    fprintf(stderr, "%s: open: %s\n", realname,
+		    fprintf(stderr, "%s: open: %s\n", realname.c_str(),
 			    strerror(errno));
 		    return 1;
 		}
                 ctx.error = 0;
-		midend_serialise(me, savefile_write, &ctx);
+		me->serialise( savefile_write, &ctx);
 		if (ctx.error) {
-		    fprintf(stderr, "%s: write: %s\n", realname,
+		    fprintf(stderr, "%s: write: %s\n", realname.c_str(),
 			    strerror(ctx.error));
 		    return 1;
 		}
 		if (fclose(ctx.fp)) {
-		    fprintf(stderr, "%s: close: %s\n", realname,
+		    fprintf(stderr, "%s: close: %s\n", realname.c_str(),
 			    strerror(errno));
 		    return 1;
 		}
-		sfree(realname);
 	    }
 	    if (!doc && !savefile && !time_generation) {
-		id = midend_get_game_id(me);
+		id = me->get_game_id();
 		puts(id);
-		sfree(id);
+		delete[] id;
 	    }
 
 	    i++;
 	}
 
 	if (doc) {
-	    psdata *ps = ps_init(stdout, colour);
-	    document_print(doc, ps_drawing_api(ps));
-	    document_free(doc);
-	    ps_free(ps);
+	    puzzles::PostScriptWriter ps(stdout, colour);
+	    doc->print(ps.drawing_api());
 	}
 
-	midend_free(me);
+	delete me;
 
 	return 0;
     } else if (list_presets) {
@@ -4716,36 +4628,35 @@ int main(int argc, char **argv)
          * game_params strings for all its preset configurations.
          */
         midend *me;
-        struct preset_menu *menu;
+        puzzles::PresetMenu *menu;
 
-	me = midend_new(NULL, &thegame, NULL, NULL);
-        menu = midend_get_presets(me, NULL);
+	me = new puzzles::Midend(NULL, &thegame, NULL);
+        menu = me->get_presets( NULL);
         list_presets_from_menu(menu);
-	midend_free(me);
+	delete me;
         return 0;
     } else if (delete_prefs_action) {
-        char *msg = NULL;
-        bool ok = delete_prefs(&thegame, &msg);
+        std::string msg;
+        bool ok = delete_prefs(&thegame, msg);
         if (!ok) {
-            fputs(msg, stderr);
+            fputs(msg.c_str(), stderr);
             return 1;
         } else {
-            fputs(msg, stdout);
+            fputs(msg.c_str(), stdout);
             return 0;
         }
     } else {
 	frontend *fe;
         bool headless = screenshot_file != NULL;
-        char *error = NULL;
+        std::string error;
 
         if (!headless)
             gtk_init(&argc, &argv);
 
-	fe = new_window(arg, argtype, &error, headless);
+	fe = new_window(arg, argtype, error, headless);
 
 	if (!fe) {
-	    fprintf(stderr, "%s: %s\n", pname, error);
-            sfree(error);
+	    fprintf(stderr, "%s: %s\n", pname, error.c_str());
 	    return 1;
 	}
 
@@ -4756,14 +4667,14 @@ int main(int argc, char **argv)
 	     * we must redraw now and _then_ redraw again after
 	     * freezing the move timer.
 	     */
-	    midend_force_redraw(fe->me);
+	    fe->me->force_redraw();
 	}
 
 	if (redo_proportion) {
 	    /* Start a redo. */
-            midend_process_key(fe->me, 0, 0, 'r');
+            fe->me->process_key( 0, 0, 'r');
 	    /* And freeze the timer at the specified position. */
-	    midend_freeze_timer(fe->me, redo_proportion);
+	    fe->me->freeze_timer( redo_proportion);
 	}
 
 	if (screenshot_file) {

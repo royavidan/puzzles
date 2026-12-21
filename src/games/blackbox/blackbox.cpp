@@ -81,6 +81,14 @@ struct State : Cloneable<State, GameState> {
     bool can_reveal() const noexcept {
         return nguesses >= minballs && nguesses <= maxballs && !reveal && !justwrong;
     }
+
+    bool range2grid(int rangeno, int &x, int &y, int &direction) const noexcept;
+    bool grid2range(int x, int y, int &rangeno) const noexcept;
+    bool isball(int gx, int gy, int direction, int lookwhere) const noexcept;
+    unsigned int fire_laser_internal(int x, int y, int direction) const;
+    unsigned int laser_exit(int entryno) const;
+    void fire_laser(int entryno);
+    int check_guesses(bool cagey);
 };
 
 struct UI : GameUI {
@@ -135,42 +143,44 @@ void step_offset(int &gx, int &gy, int dir) noexcept {
     gy += kOffsets[static_cast<std::size_t>(off)].y;
 }
 
-bool range2grid(const State &state, int rangeno, int &x, int &y, int &direction) noexcept {
+} // namespace
+
+bool State::range2grid(int rangeno, int &x, int &y, int &direction) const noexcept {
     if (rangeno < 0)
         return false;
 
-    if (rangeno < state.w) {
+    if (rangeno < w) {
         x = rangeno + 1;
         y = 0;
         direction = DIR_DOWN;
         return true;
     }
-    rangeno -= state.w;
-    if (rangeno < state.h) {
-        x = state.w + 1;
+    rangeno -= w;
+    if (rangeno < h) {
+        x = w + 1;
         y = rangeno + 1;
         direction = DIR_LEFT;
         return true;
     }
-    rangeno -= state.h;
-    if (rangeno < state.w) {
-        x = state.w - rangeno;
-        y = state.h + 1;
+    rangeno -= h;
+    if (rangeno < w) {
+        x = w - rangeno;
+        y = h + 1;
         direction = DIR_UP;
         return true;
     }
-    rangeno -= state.w;
-    if (rangeno < state.h) {
+    rangeno -= w;
+    if (rangeno < h) {
         x = 0;
-        y = state.h - rangeno;
+        y = h - rangeno;
         direction = DIR_RIGHT;
         return true;
     }
     return false;
 }
 
-bool grid2range(const State &state, int x, int y, int &rangeno) noexcept {
-    int x1 = state.w + 1, y1 = state.h + 1;
+bool State::grid2range(int x, int y, int &rangeno) const noexcept {
+    int x1 = w + 1, y1 = h + 1;
 
     if (x > 0 && x < x1 && y > 0 && y < y1) return false; /* in arena */
     if (x < 0 || x > x1 || y < 0 || y > y1) return false; /* outside grid */
@@ -179,16 +189,16 @@ bool grid2range(const State &state, int x, int y, int &rangeno) noexcept {
     if (y == 0) {
         rangeno = x - 1;
     } else if (x == x1) {
-        rangeno = y - 1 + state.w;
+        rangeno = y - 1 + w;
     } else if (y == y1) {
-        rangeno = (state.w - x) + state.w + state.h;
+        rangeno = (w - x) + w + h;
     } else {
-        rangeno = (state.h - y) + state.w + state.w + state.h;
+        rangeno = (h - y) + w + w + h;
     }
     return true;
 }
 
-bool isball(const State &state, int gx, int gy, int direction, int lookwhere) noexcept {
+bool State::isball(int gx, int gy, int direction, int lookwhere) const noexcept {
     step_offset(gx, gy, direction);
     if (lookwhere == LOOK_LEFT)
         step_offset(gx, gy, direction - 1);
@@ -197,41 +207,41 @@ bool isball(const State &state, int gx, int gy, int direction, int lookwhere) no
     else
         assert(lookwhere == LOOK_FORWARD);
 
-    if (gx < 1 || gy < 1 || gx > state.w || gy > state.h)
+    if (gx < 1 || gy < 1 || gx > w || gy > h)
         return false;
-    return (state.grid(gx, gy) & kBallCorrect) != 0;
+    return (grid(gx, gy) & kBallCorrect) != 0;
 }
 
-unsigned int fire_laser_internal(const State &state, int x, int y, int direction) {
+unsigned int State::fire_laser_internal(int x, int y, int direction) const {
     int lno = 0;
-    bool tmp = grid2range(state, x, y, lno);
+    bool tmp = grid2range(x, y, lno);
     assert(tmp);
     (void)tmp;
 
-    if (isball(state, x, y, direction, LOOK_FORWARD))
+    if (isball(x, y, direction, LOOK_FORWARD))
         return kLaserHit;
 
-    if (isball(state, x, y, direction, LOOK_LEFT) ||
-        isball(state, x, y, direction, LOOK_RIGHT))
+    if (isball(x, y, direction, LOOK_LEFT) ||
+        isball(x, y, direction, LOOK_RIGHT))
         return kLaserReflect;
 
     step_offset(x, y, direction);
 
     while (true) {
         int exitno = 0;
-        if (grid2range(state, x, y, exitno))
+        if (grid2range(x, y, exitno))
             return (lno == exitno) ? kLaserReflect : static_cast<unsigned int>(exitno);
 
-        assert(!(state.grid(x, y) & kBallCorrect));
+        assert(!(grid(x, y) & kBallCorrect));
 
-        if (isball(state, x, y, direction, LOOK_FORWARD))
+        if (isball(x, y, direction, LOOK_FORWARD))
             return kLaserHit;
 
-        if (isball(state, x, y, direction, LOOK_LEFT)) {
+        if (isball(x, y, direction, LOOK_LEFT)) {
             direction = (direction + 1) % 4;
             continue;
         }
-        if (isball(state, x, y, direction, LOOK_RIGHT)) {
+        if (isball(x, y, direction, LOOK_RIGHT)) {
             direction = (direction + 3) % 4;
             continue;
         }
@@ -239,40 +249,40 @@ unsigned int fire_laser_internal(const State &state, int x, int y, int direction
     }
 }
 
-unsigned int laser_exit(const State &state, int entryno) {
+unsigned int State::laser_exit(int entryno) const {
     int x = 0, y = 0, direction = 0;
-    bool tmp = range2grid(state, entryno, x, y, direction);
+    bool tmp = range2grid(entryno, x, y, direction);
     assert(tmp);
     (void)tmp;
-    return fire_laser_internal(state, x, y, direction);
+    return fire_laser_internal(x, y, direction);
 }
 
-void fire_laser(State &state, int entryno) {
+void State::fire_laser(int entryno) {
     int x = 0, y = 0, direction = 0;
-    bool tmp = range2grid(state, entryno, x, y, direction);
+    bool tmp = range2grid(entryno, x, y, direction);
     assert(tmp);
     (void)tmp;
 
-    unsigned int exitno = fire_laser_internal(state, x, y, direction);
+    unsigned int exitno = fire_laser_internal(x, y, direction);
 
     if (exitno == kLaserHit || exitno == kLaserReflect) {
-        state.grid(x, y) = state.exits[static_cast<std::size_t>(entryno)] = exitno;
+        grid(x, y) = exits[static_cast<std::size_t>(entryno)] = exitno;
     } else {
-        unsigned int newno = static_cast<unsigned int>(state.laserno++);
+        unsigned int newno = static_cast<unsigned int>(laserno++);
         int xend = 0, yend = 0, unused = 0;
-        tmp = range2grid(state, static_cast<int>(exitno), xend, yend, unused);
+        tmp = range2grid(static_cast<int>(exitno), xend, yend, unused);
         assert(tmp);
-        state.grid(x, y) = state.grid(xend, yend) = newno;
-        state.exits[static_cast<std::size_t>(entryno)] = exitno;
-        state.exits[static_cast<std::size_t>(exitno)] = static_cast<unsigned int>(entryno);
+        grid(x, y) = grid(xend, yend) = newno;
+        exits[static_cast<std::size_t>(entryno)] = exitno;
+        exits[static_cast<std::size_t>(exitno)] = static_cast<unsigned int>(entryno);
     }
 }
 
-int check_guesses(State &state, bool cagey) {
+int State::check_guesses(bool cagey) {
     if (cagey) {
-        State guesses = state;
-        for (int x = 1; x <= state.w; ++x) {
-            for (int y = 1; y <= state.h; ++y) {
+        State guesses = *this;
+        for (int x = 1; x <= w; ++x) {
+            for (int y = 1; y <= h; ++y) {
                 guesses.grid(x, y) &= ~kBallCorrect;
                 if (guesses.grid(x, y) & kBallGuess)
                     guesses.grid(x, y) |= kBallCorrect;
@@ -283,25 +293,24 @@ int check_guesses(State &state, bool cagey) {
         for (int i = 0; i < guesses.nlasers; ++i) {
             auto idx = static_cast<std::size_t>(i);
             if (guesses.exits[idx] != kLaserEmpty &&
-                guesses.exits[idx] != laser_exit(guesses, i))
+                guesses.exits[idx] != guesses.laser_exit(i))
                 n++;
         }
         if (n) {
-            random_state *rs = random_new(
+            puzzles::RandomState rs(
                 reinterpret_cast<const char *>(guesses.grid.data()),
                 static_cast<int>(guesses.grid.size() * sizeof(unsigned int)));
-            n = static_cast<int>(random_upto(rs, static_cast<unsigned long>(n)));
-            random_free(rs);
+            n = static_cast<int>(rs.upto(static_cast<unsigned long>(n)));
             for (int i = 0; i < guesses.nlasers; ++i) {
                 auto idx = static_cast<std::size_t>(i);
                 if (guesses.exits[idx] != kLaserEmpty &&
-                    guesses.exits[idx] != laser_exit(guesses, i) &&
+                    guesses.exits[idx] != guesses.laser_exit(i) &&
                     n-- == 0) {
-                    state.exits[idx] |= kLaserWrong;
-                    unsigned int tmp = laser_exit(state, i);
-                    if (state.range_check(static_cast<int>(tmp)))
-                        state.exits[static_cast<std::size_t>(tmp)] |= kLaserWrong;
-                    state.justwrong = true;
+                    exits[idx] |= kLaserWrong;
+                    unsigned int tmp = laser_exit(i);
+                    if (range_check(static_cast<int>(tmp)))
+                        exits[static_cast<std::size_t>(tmp)] |= kLaserWrong;
+                    justwrong = true;
                     return 0;
                 }
             }
@@ -311,36 +320,35 @@ int check_guesses(State &state, bool cagey) {
         for (int i = 0; i < guesses.nlasers; ++i) {
             auto idx = static_cast<std::size_t>(i);
             if (guesses.exits[idx] == kLaserEmpty &&
-                laser_exit(state, i) != laser_exit(guesses, i))
+                laser_exit(i) != guesses.laser_exit(i))
                 n++;
         }
         if (n) {
-            random_state *rs = random_new(
+            puzzles::RandomState rs(
                 reinterpret_cast<const char *>(guesses.grid.data()),
                 static_cast<int>(guesses.grid.size() * sizeof(unsigned int)));
-            n = static_cast<int>(random_upto(rs, static_cast<unsigned long>(n)));
-            random_free(rs);
+            n = static_cast<int>(rs.upto(static_cast<unsigned long>(n)));
             for (int i = 0; i < guesses.nlasers; ++i) {
                 auto idx = static_cast<std::size_t>(i);
                 if (guesses.exits[idx] == kLaserEmpty &&
-                    laser_exit(state, i) != laser_exit(guesses, i) &&
+                    laser_exit(i) != guesses.laser_exit(i) &&
                     n-- == 0) {
-                    fire_laser(state, i);
-                    state.exits[idx] |= kLaserOmitted;
-                    unsigned int tmp = laser_exit(state, i);
-                    if (state.range_check(static_cast<int>(tmp)))
-                        state.exits[static_cast<std::size_t>(tmp)] |= kLaserOmitted;
-                    state.justwrong = true;
+                    fire_laser(i);
+                    exits[idx] |= kLaserOmitted;
+                    unsigned int tmp = laser_exit(i);
+                    if (range_check(static_cast<int>(tmp)))
+                        exits[static_cast<std::size_t>(tmp)] |= kLaserOmitted;
+                    justwrong = true;
                     return 0;
                 }
             }
         }
     }
 
-    State solution = state;
+    State solution = *this;
     for (int i = 0; i < solution.nlasers; ++i) {
         int x = 0, y = 0, unused = 0;
-        bool tmpb = range2grid(solution, i, x, y, unused);
+        bool tmpb = solution.range2grid(i, x, y, unused);
         assert(tmpb);
         (void)tmpb;
         solution.grid(x, y) = 0;
@@ -348,8 +356,8 @@ int check_guesses(State &state, bool cagey) {
     }
 
     State guesses = solution;
-    for (int x = 1; x <= state.w; ++x) {
-        for (int y = 1; y <= state.h; ++y) {
+    for (int x = 1; x <= w; ++x) {
+        for (int y = 1; y <= h; ++y) {
             guesses.grid(x, y) &= ~kBallCorrect;
             if (guesses.grid(x, y) & kBallGuess)
                 guesses.grid(x, y) |= kBallCorrect;
@@ -359,69 +367,71 @@ int check_guesses(State &state, bool cagey) {
     for (int i = 0; i < solution.nlasers; ++i) {
         auto idx = static_cast<std::size_t>(i);
         if (solution.exits[idx] == kLaserEmpty)
-            fire_laser(solution, i);
+            solution.fire_laser(i);
         if (guesses.exits[idx] == kLaserEmpty)
-            fire_laser(guesses, i);
+            guesses.fire_laser(i);
     }
 
     int ret = 1;
     for (int i = 0; i < solution.nlasers; ++i) {
         auto idx = static_cast<std::size_t>(i);
         int x = 0, y = 0, unused = 0;
-        bool tmpb = range2grid(solution, i, x, y, unused);
+        bool tmpb = solution.range2grid(i, x, y, unused);
         assert(tmpb);
         (void)tmpb;
 
         if (solution.exits[idx] != guesses.exits[idx]) {
-            if (state.exits[idx] == kLaserEmpty) {
-                state.exits[idx] = solution.exits[idx];
-                if (state.exits[idx] == kLaserReflect ||
-                    state.exits[idx] == kLaserHit) {
-                    state.grid(x, y) = state.exits[idx];
+            if (exits[idx] == kLaserEmpty) {
+                exits[idx] = solution.exits[idx];
+                if (exits[idx] == kLaserReflect ||
+                    exits[idx] == kLaserHit) {
+                    grid(x, y) = exits[idx];
                 } else {
                     int ex = 0, ey = 0;
-                    unsigned int newno = static_cast<unsigned int>(state.laserno++);
-                    tmpb = range2grid(state, static_cast<int>(state.exits[idx]), ex, ey, unused);
+                    unsigned int newno = static_cast<unsigned int>(laserno++);
+                    tmpb = range2grid(static_cast<int>(exits[idx]), ex, ey, unused);
                     assert(tmpb);
-                    state.grid(x, y) = newno;
-                    state.grid(ex, ey) = newno;
+                    grid(x, y) = newno;
+                    grid(ex, ey) = newno;
                 }
-                state.exits[idx] |= kLaserOmitted;
+                exits[idx] |= kLaserOmitted;
             } else {
-                state.exits[idx] |= kLaserWrong;
+                exits[idx] |= kLaserWrong;
             }
             ret = 0;
         }
     }
 
     if (ret != 0 &&
-        state.nguesses >= state.minballs &&
-        state.nguesses <= state.maxballs) {
-        for (int x = 1; x <= state.w; ++x) {
-            for (int y = 1; y <= state.h; ++y) {
-                if (state.grid(x, y) & kBallGuess)
-                    state.grid(x, y) |= kBallCorrect;
+        nguesses >= minballs &&
+        nguesses <= maxballs) {
+        for (int x = 1; x <= w; ++x) {
+            for (int y = 1; y <= h; ++y) {
+                if (grid(x, y) & kBallGuess)
+                    grid(x, y) |= kBallCorrect;
                 else
-                    state.grid(x, y) &= ~kBallCorrect;
+                    grid(x, y) &= ~kBallCorrect;
             }
         }
     }
 
-    state.nright = state.nwrong = state.nmissed = 0;
-    for (int x = 1; x <= state.w; ++x) {
-        for (int y = 1; y <= state.h; ++y) {
-            unsigned int bs = state.grid(x, y) & (kBallGuess | kBallCorrect);
+    nright = nwrong = nmissed = 0;
+    for (int x = 1; x <= w; ++x) {
+        for (int y = 1; y <= h; ++y) {
+            unsigned int bs = grid(x, y) & (kBallGuess | kBallCorrect);
             if (bs == (kBallGuess | kBallCorrect))
-                state.nright++;
+                nright++;
             else if (bs == kBallGuess)
-                state.nwrong++;
+                nwrong++;
             else if (bs == kBallCorrect)
-                state.nmissed++;
+                nmissed++;
         }
     }
-    state.reveal = true;
+    reveal = true;
     return ret;
 }
+
+namespace {
 
 void draw_square_cursor(Drawing dr, const DrawState &ds, int dx, int dy) {
     int coff = ds.tilesize / 8;
@@ -481,7 +491,7 @@ void draw_arena_tile(Drawing dr, const State &gs, DrawState &ds, const UI &ui,
 void draw_laser_tile(Drawing dr, const State &gs, DrawState &ds, const UI &ui,
                      int lno, bool force) {
     int gx = 0, gy = 0, unused = 0;
-    bool tmp = range2grid(gs, lno, gx, gy, unused);
+    bool tmp = gs.range2grid(lno, gx, gy, unused);
     assert(tmp);
     (void)tmp;
 
@@ -765,7 +775,7 @@ public:
                 if (button == CURSOR_SELECT2)
                     return (state.grid(gx, gy) & kBallLock) ? "Unlock" : "Lock";
             }
-            if (grid2range(state, gx, gy, rangeno)) {
+            if (state.grid2range(gx, gy, rangeno)) {
                 if (button == CURSOR_SELECT &&
                     state.exits[static_cast<std::size_t>(rangeno)] == kLaserEmpty)
                     return "Fire";
@@ -846,7 +856,7 @@ public:
                     action = Action::ToggleLock;
                 }
             }
-            if (grid2range(state, gx, gy, rangeno)) {
+            if (state.grid2range(gx, gy, rangeno)) {
                 if (button == LEFT_BUTTON)
                     action = Action::Fire;
                 else if (gy == 0 || gy > state.h)
@@ -907,7 +917,7 @@ public:
         }
 
         if (move == "S") {
-            check_guesses(*ret, false);
+            ret->check_guesses(false);
             return ret;
         }
 
@@ -933,13 +943,13 @@ public:
             if (!ret->range_check(rangeno)) return nullptr;
             if (ret->exits[static_cast<std::size_t>(rangeno)] != kLaserEmpty)
                 return nullptr;
-            fire_laser(*ret, rangeno);
+            ret->fire_laser(rangeno);
             break;
 
         case 'R':
             if (ret->nguesses < ret->minballs || ret->nguesses > ret->maxballs)
                 return nullptr;
-            check_guesses(*ret, true);
+            ret->check_guesses(true);
             break;
 
         case 'L': {

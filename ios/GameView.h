@@ -10,7 +10,7 @@
 
 #import "GameSettingsController.h"
 
-#include "puzzles.h"
+#include "puzzles/game.hpp"
 
 @interface GameView : UIView <UIActionSheetDelegate, GameSettingsDelegate>
 

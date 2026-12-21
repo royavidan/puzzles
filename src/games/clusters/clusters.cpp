@@ -71,6 +71,14 @@ struct State : Cloneable<State, GameState> {
     Grid2D<std::uint8_t> grid;
     bool completed = false;
     bool cheated = false;
+
+    int clusters_count(int x, int y, int col,
+                       int &count, int &othercount, int &emptycount) const noexcept;
+    int clusters_validate() noexcept;
+    int clusters_solver_try() noexcept;
+    int clusters_solver_recurse(std::vector<std::uint8_t> &temp);
+    int clusters_solve_game(int maxdiff, std::vector<std::uint8_t> *temp_ptr);
+    int clusters_generate(std::vector<std::uint8_t> &temp, Random rs, bool force);
 };
 
 struct UI : GameUI {
@@ -90,14 +98,12 @@ struct DrawState : GameDrawState {
     int from_coord(int x) const noexcept { return (x - tilesize / 2) / tilesize; }
 };
 
-namespace {
-
-int clusters_count(const State &state, int x, int y, int col,
-                   int &count, int &othercount, int &emptycount) noexcept {
-    if (!state.grid.in_bounds(x, y))
+int State::clusters_count(int x, int y, int col,
+                          int &count, int &othercount, int &emptycount) const noexcept {
+    if (!grid.in_bounds(x, y))
         return 0;
 
-    int othercol = state.grid(x, y) & COLMASK;
+    int othercol = grid(x, y) & COLMASK;
     if (othercol == col) ++count;
     else if (!othercol) ++emptycount;
     else ++othercount;
@@ -105,12 +111,12 @@ int clusters_count(const State &state, int x, int y, int col,
     return 1;
 }
 
-int clusters_validate(State &state) noexcept {
+int State::clusters_validate() noexcept {
     int ret = STATUS_COMPLETE;
 
-    for (int y = 0; y < state.h; ++y) {
-        for (int x = 0; x < state.w; ++x) {
-            std::uint8_t &cell = state.grid(x, y);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            std::uint8_t &cell = grid(x, y);
             if (!cell) {
                 if (ret == STATUS_COMPLETE) ret = STATUS_UNFINISHED;
                 continue;
@@ -118,10 +124,10 @@ int clusters_validate(State &state) noexcept {
             int col = cell & COLMASK;
             int count = 0, othercount = 0, emptycount = 0;
             int maxcount = 0;
-            maxcount += clusters_count(state, x - 1, y, col, count, othercount, emptycount);
-            maxcount += clusters_count(state, x + 1, y, col, count, othercount, emptycount);
-            maxcount += clusters_count(state, x, y - 1, col, count, othercount, emptycount);
-            maxcount += clusters_count(state, x, y + 1, col, count, othercount, emptycount);
+            maxcount += clusters_count(x - 1, y, col, count, othercount, emptycount);
+            maxcount += clusters_count(x + 1, y, col, count, othercount, emptycount);
+            maxcount += clusters_count(x, y - 1, col, count, othercount, emptycount);
+            maxcount += clusters_count(x, y + 1, col, count, othercount, emptycount);
 
             bool error = false;
             if (othercount == maxcount)
@@ -143,22 +149,22 @@ int clusters_validate(State &state) noexcept {
     return ret;
 }
 
-int clusters_solver_try(State &state) noexcept {
-    int s = state.w * state.h;
+int State::clusters_solver_try() noexcept {
+    int s = w * h;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != 0)
+        if (grid[i] != 0)
             continue;
 
         for (int d = 0; d <= 1; ++d) {
-            state.grid[i] = d ? F_COLOR_1 : F_COLOR_0;
-            if (clusters_validate(state) == STATUS_INVALID) {
-                state.grid[i] = d ? F_COLOR_0 : F_COLOR_1;
+            grid[i] = d ? F_COLOR_1 : F_COLOR_0;
+            if (clusters_validate() == STATUS_INVALID) {
+                grid[i] = d ? F_COLOR_0 : F_COLOR_1;
                 ++ret;
                 break;
             } else {
-                state.grid[i] = 0;
+                grid[i] = 0;
             }
         }
     }
@@ -166,23 +172,21 @@ int clusters_solver_try(State &state) noexcept {
     return ret;
 }
 
-int clusters_solve_game(State &state, int maxdiff, std::vector<std::uint8_t> *temp_ptr);
-
-int clusters_solver_recurse(State &state, std::vector<std::uint8_t> &temp) {
-    int s = state.w * state.h;
+int State::clusters_solver_recurse(std::vector<std::uint8_t> &temp) {
+    int s = w * h;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != 0)
+        if (grid[i] != 0)
             continue;
 
         for (int d = 0; d <= 1; ++d) {
-            std::copy(state.grid.begin(), state.grid.end(), temp.begin());
-            state.grid[i] = d ? F_COLOR_1 : F_COLOR_0;
-            int tempresult = clusters_solve_game(state, 0, &temp);
-            std::copy(temp.begin(), temp.end(), state.grid.begin());
+            std::copy(grid.begin(), grid.end(), temp.begin());
+            grid[i] = d ? F_COLOR_1 : F_COLOR_0;
+            int tempresult = clusters_solve_game(0, &temp);
+            std::copy(temp.begin(), temp.end(), grid.begin());
             if (tempresult == STATUS_INVALID) {
-                state.grid[i] = d ? F_COLOR_0 : F_COLOR_1;
+                grid[i] = d ? F_COLOR_0 : F_COLOR_1;
                 ++ret;
                 break;
             }
@@ -192,20 +196,20 @@ int clusters_solver_recurse(State &state, std::vector<std::uint8_t> &temp) {
     return ret;
 }
 
-int clusters_solve_game(State &state, int maxdiff, std::vector<std::uint8_t> *temp_ptr) {
+int State::clusters_solve_game(int maxdiff, std::vector<std::uint8_t> *temp_ptr) {
     std::vector<std::uint8_t> local_temp;
     if (!temp_ptr) {
-        local_temp.resize(static_cast<std::size_t>(state.w * state.h));
+        local_temp.resize(static_cast<std::size_t>(w * h));
         temp_ptr = &local_temp;
     }
 
     int ret = STATUS_UNFINISHED;
-    while ((ret = clusters_validate(state)) == STATUS_UNFINISHED) {
-        if (clusters_solver_try(state))
+    while ((ret = clusters_validate()) == STATUS_UNFINISHED) {
+        if (clusters_solver_try())
             continue;
         if (maxdiff < 1)
             break;
-        if (clusters_solver_recurse(state, *temp_ptr))
+        if (clusters_solver_recurse(*temp_ptr))
             continue;
         break;
     }
@@ -213,36 +217,34 @@ int clusters_solve_game(State &state, int maxdiff, std::vector<std::uint8_t> *te
     return ret;
 }
 
-int clusters_generate(State &state, std::vector<std::uint8_t> &temp, Random rs, bool force) {
-    int w = state.w;
-    int h = state.h;
+int State::clusters_generate(std::vector<std::uint8_t> &temp, Random rs, bool force) {
     int s = w * h;
 
     for (int i = 0; i < s; ++i) {
-        if (force || !state.grid[i])
-            state.grid[i] = rs.upto(2) ? F_COLOR_0 : F_COLOR_1;
+        if (force || !grid[i])
+            grid[i] = rs.upto(2) ? F_COLOR_0 : F_COLOR_1;
     }
 
     bool reset = true;
     while (reset) {
         reset = false;
         for (int i = 0; i < s; ++i) {
-            int col = state.grid[i] & COLMASK;
+            int col = grid[i] & COLMASK;
             int count = 0, etc = 0;
             int x = i % w;
             int y = i / w;
 
-            clusters_count(state, x - 1, y, col, count, etc, etc);
-            clusters_count(state, x + 1, y, col, count, etc, etc);
-            clusters_count(state, x, y - 1, col, count, etc, etc);
-            clusters_count(state, x, y + 1, col, count, etc, etc);
+            clusters_count(x - 1, y, col, count, etc, etc);
+            clusters_count(x + 1, y, col, count, etc, etc);
+            clusters_count(x, y - 1, col, count, etc, etc);
+            clusters_count(x, y + 1, col, count, etc, etc);
 
             temp[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(count);
         }
 
         for (int i = 0; i < s; ++i) {
             if (temp[static_cast<std::size_t>(i)] == 0) {
-                state.grid[i] ^= COLMASK;
+                grid[i] ^= COLMASK;
                 reset = true;
                 break;
             }
@@ -251,26 +253,28 @@ int clusters_generate(State &state, std::vector<std::uint8_t> &temp, Random rs, 
 
     for (int i = 0; i < s; ++i) {
         if (temp[static_cast<std::size_t>(i)] == 1)
-            state.grid[i] |= F_SINGLE;
+            grid[i] |= F_SINGLE;
         else
-            state.grid[i] = 0;
+            grid[i] = 0;
     }
 
     for (int i = 0; i < s; ++i) {
         int x = i % w;
         int y = i / w;
 
-        if (x > 0 && (state.grid[i] & F_SINGLE) && state.grid[i] == state.grid[i - 1]) {
-            state.grid[i] = 0;
-            state.grid[i - 1] = 0;
-        } else if (y > 0 && (state.grid[i] & F_SINGLE) && state.grid[i] == state.grid[i - w]) {
-            state.grid[i] = 0;
-            state.grid[i - w] = 0;
+        if (x > 0 && (grid[i] & F_SINGLE) && grid[i] == grid[i - 1]) {
+            grid[i] = 0;
+            grid[i - 1] = 0;
+        } else if (y > 0 && (grid[i] & F_SINGLE) && grid[i] == grid[i - w]) {
+            grid[i] = 0;
+            grid[i - w] = 0;
         }
     }
 
-    return clusters_solve_game(state, 1, &temp);
+    return clusters_solve_game(1, &temp);
 }
+
+namespace {
 
 void draw_err_rectangle(Drawing dr, int x, int y, int tilesize) {
     int thick = tilesize / 7;
@@ -372,7 +376,7 @@ public:
 
         int attempts = 0;
         bool force = false;
-        while (clusters_generate(state, temp, rs, force) != STATUS_COMPLETE) {
+        while (state.clusters_generate(temp, rs, force) != STATUS_COMPLETE) {
             ++attempts;
             force = (attempts % kMaxAttempts == 0);
         }
@@ -459,8 +463,8 @@ public:
     std::optional<std::string> solve(const GameState &gs, const GameState &,
                                      const char *, const char **error) const override {
         State solved = static_cast<const State &>(gs);
-        clusters_solve_game(solved, 1, nullptr);
-        int result = clusters_validate(solved);
+        solved.clusters_solve_game(1, nullptr);
+        int result = solved.clusters_validate();
 
         if (result == STATUS_INVALID) {
             if (error) *error = "Puzzle is invalid.";
@@ -679,7 +683,7 @@ public:
             if (*p == ';') ++p;
         }
 
-        if (clusters_validate(*ret) == STATUS_COMPLETE)
+        if (ret->clusters_validate() == STATUS_COMPLETE)
             ret->completed = true;
         return ret;
     }

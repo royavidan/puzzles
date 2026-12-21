@@ -3,6 +3,7 @@
  * Boulton.
  */
 
+#include "puzzles/flat_set.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
 
@@ -127,39 +128,6 @@ struct XYD {
 
     auto operator<=>(const XYD &) const = default;
 };
-
-class SortedXYDList {
-public:
-    void insert(const XYD &v) {
-        auto it = std::lower_bound(items_.begin(), items_.end(), v);
-        if (it == items_.end() || *it != v)
-            items_.insert(it, v);
-    }
-
-    XYD take_at(std::size_t idx) {
-        XYD v = items_[idx];
-        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(idx));
-        return v;
-    }
-
-    void erase_value(const XYD &v) {
-        auto it = std::lower_bound(items_.begin(), items_.end(), v);
-        if (it != items_.end() && *it == v)
-            items_.erase(it);
-    }
-
-    std::size_t size() const noexcept { return items_.size(); }
-    bool empty() const noexcept { return items_.empty(); }
-
-private:
-    std::vector<XYD> items_;
-};
-
-std::string format_g(float v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%g", static_cast<double>(v));
-    return std::string(buf);
-}
 
 void offset_coords(int &x2, int &y2, int x1, int y1, int dir, int w, int h) noexcept {
     x2 = (x1 + w + dir_x(dir)) % w;
@@ -557,7 +525,7 @@ public:
         Grid2D<unsigned char> tiles(w, h, 0);
         Grid2D<unsigned char> barriers(w, h, 0);
 
-        SortedXYDList possibilities;
+        FlatSet<XYD> possibilities;
         if (cx + 1 < w) possibilities.insert({cx, cy, R});
         if (cy - 1 >= 0) possibilities.insert({cx, cy, U});
         if (cx - 1 >= 0) possibilities.insert({cx, cy, L});
@@ -578,14 +546,14 @@ public:
             tiles(x2, y2) |= static_cast<unsigned char>(d2);
 
             if (bit_count(tiles(x1, y1)) == 3) {
-                possibilities.erase_value({x1, y1, 0x0F ^ tiles(x1, y1)});
+                possibilities.erase({x1, y1, 0x0F ^ tiles(x1, y1)});
             }
 
             for (int d = 1; d < 0x10; d <<= 1) {
                 int x3 = 0, y3 = 0;
                 offset_coords(x3, y3, x2, y2, d, w, h);
                 int d3 = rot_f(static_cast<unsigned char>(d));
-                possibilities.erase_value({x3, y3, d3});
+                possibilities.erase({x3, y3, d3});
             }
 
             for (int d = 1; d < 0x10; d <<= 1) {
@@ -603,7 +571,7 @@ public:
             }
         }
 
-        SortedXYDList barriertree;
+        FlatSet<XYD> barriertree;
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 if (!(tiles(x, y) & R) && (params.wrapping || x < w - 1))

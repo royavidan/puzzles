@@ -12,50 +12,59 @@ struct blitter {
     char dummy;
 };
 
-extern "C" {
+namespace puzzles {
+
+struct DrawingState::Impl {};
+
+DrawingState::DrawingState(DrawingBackend *, midend *) {}
+DrawingState::~DrawingState() = default;
+void DrawingState::draw_text(int, int, int, int, int, int, const char *) {}
+void DrawingState::draw_text_outline(int, int, int, int, int, int, int, const char *) {}
+void DrawingState::draw_rect(int, int, int, int, int) {}
+void DrawingState::draw_rect_outline(int, int, int, int, int) {}
+void DrawingState::draw_rect_corners(int, int, int, int) {}
+#ifndef STANDALONE_POLYGON
+void DrawingState::draw_line(int, int, int, int, int) {}
+#endif
+void DrawingState::draw_thick_line(float, float, float, float, float, int) {}
+void DrawingState::draw_polygon(const int *, int, int, int) {}
+void DrawingState::draw_circle(int, int, int, int, int) {}
+char *DrawingState::text_fallback(const char *const *strings, int) {
+    return dup_cstr(strings[0]);
+}
+void DrawingState::clip(int, int, int, int) {}
+void DrawingState::unclip() {}
+void DrawingState::start_draw() {}
+void DrawingState::draw_update(int, int, int, int) {}
+void DrawingState::end_draw() {}
+blitter *DrawingState::blitter_new(int, int) { return new blitter{}; }
+void DrawingState::blitter_free(blitter *bl) { delete bl; }
+void DrawingState::blitter_save(blitter *, int, int) {}
+void DrawingState::blitter_load(blitter *, int, int) {}
+int DrawingState::print_mono_colour(int) { return 0; }
+int DrawingState::print_grey_colour(float) { return 0; }
+int DrawingState::print_hatched_colour(int) { return 0; }
+int DrawingState::print_rgb_mono_colour(float, float, float, int) { return 0; }
+int DrawingState::print_rgb_grey_colour(float, float, float, float) { return 0; }
+int DrawingState::print_rgb_hatched_colour(float, float, float, int) { return 0; }
+void DrawingState::print_line_width(int) {}
+void DrawingState::print_line_dotted(bool) {}
+void DrawingState::status_bar(const char *) {}
+
+void Document::add_puzzle(const game *, game_params *,
+                          game_ui *, game_state *, game_state *) {}
+
+} // namespace puzzles
 
 void frontend_default_colour(frontend *, float *) {}
 void get_random_seed(void **randseed, int *randseedsize) {
-    char *c = snewn(1, char);
+    auto *c = new unsigned char[1]{0};
     *c = 0;
     *randseed = c;
     *randseedsize = 1;
 }
 void deactivate_timer(frontend *) {}
 void activate_timer(frontend *) {}
-drawing *drawing_new(const drawing_api *, midend *, void *) { return new drawing{}; }
-void drawing_free(drawing *dr) { delete dr; }
-void draw_text(drawing *, int, int, int, int, int, int, const char *) {}
-void draw_rect(drawing *, int, int, int, int, int) {}
-#ifndef STANDALONE_POLYGON
-void draw_line(drawing *, int, int, int, int, int) {}
-#endif
-void draw_thick_line(drawing *, float, float, float, float, float, int) {}
-void draw_polygon(drawing *, const int *, int, int, int) {}
-void draw_circle(drawing *, int, int, int, int, int) {}
-char *text_fallback(drawing *, const char *const *strings, int) {
-    return dupstr(strings[0]);
-}
-void clip(drawing *, int, int, int, int) {}
-void unclip(drawing *) {}
-void start_draw(drawing *) {}
-void draw_update(drawing *, int, int, int, int) {}
-void end_draw(drawing *) {}
-blitter *blitter_new(drawing *, int, int) { return new blitter{}; }
-void blitter_free(drawing *, blitter *bl) { delete bl; }
-void blitter_save(drawing *, blitter *, int, int) {}
-void blitter_load(drawing *, blitter *, int, int) {}
-int print_mono_colour(drawing *, int) { return 0; }
-int print_grey_colour(drawing *, float) { return 0; }
-int print_hatched_colour(drawing *, int) { return 0; }
-int print_rgb_mono_colour(drawing *, float, float, float, int) { return 0; }
-int print_rgb_grey_colour(drawing *, float, float, float, float) { return 0; }
-int print_rgb_hatched_colour(drawing *, float, float, float, int) { return 0; }
-void print_line_width(drawing *, int) {}
-void print_line_dotted(drawing *, bool) {}
-void status_bar(drawing *, const char *) {}
-void document_add_puzzle(document *, const game *, game_params *,
-                         game_ui *, game_state *, game_state *) {}
 
 void fatal(const char *fmt, ...) {
     va_list ap;
@@ -75,5 +84,3 @@ void debug_printf(const char *fmt, ...) {
     va_end(ap);
 }
 #endif
-
-} // extern "C"

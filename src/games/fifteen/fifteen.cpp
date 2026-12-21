@@ -708,8 +708,8 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
-        } else if (std::strcmp(p, "-g") == 0) {
+        if (std::string_view(p) == "-v") {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

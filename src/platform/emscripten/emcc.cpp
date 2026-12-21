@@ -141,10 +141,12 @@ static void save_prefs(midend *me);
  */
 void get_random_seed(void **randseed, int *randseedsize)
 {
-    unsigned *ret = snewn(2, unsigned);
-    js_get_date_64(ret);
+    unsigned vals[2];
+    js_get_date_64(vals);
+    auto *ret = new unsigned char[sizeof(vals)];
+    memcpy(ret, vals, sizeof(vals));
     *randseed = ret;
-    *randseedsize = 2*sizeof(unsigned);
+    *randseedsize = sizeof(vals);
 }
 
 /*
@@ -212,7 +214,7 @@ void activate_timer(frontend *fe)
 void timer_callback(double tplus)
 {
     if (timer_active)
-        midend_timer(me, tplus);
+        me->timer( tplus);
 }
 
 /* ----------------------------------------------------------------------
@@ -248,7 +250,7 @@ static void resize(void)
         w /= fe_scale;
         h /= fe_scale;
     }
-    midend_size(me, &w, &h, user, dpr);
+    me->size( &w, &h, user, dpr);
     js_canvas_set_size(w * fe_scale, h * fe_scale, fe_scale);
     canvas_w = w * fe_scale;
     canvas_h = h * fe_scale;
@@ -258,7 +260,7 @@ static void resize(void)
 void rescale_puzzle(void)
 {
     resize();
-    midend_force_redraw(me);
+    me->force_redraw();
 }
 
 /* Called from JS when the user uses the resize handle */
@@ -274,21 +276,21 @@ void resize_puzzle(int w, int h)
         w /= fe_scale;
         h /= fe_scale;
     }
-    midend_size(me, &w, &h, true, dpr);
+    me->size( &w, &h, true, dpr);
     if (canvas_w != w || canvas_h != h) { 
         js_canvas_set_size(w * fe_scale, h * fe_scale, fe_scale);
         canvas_w = w * fe_scale;
         canvas_h = h * fe_scale;
-        midend_force_redraw(me);
+        me->force_redraw();
     }
 }
 
 /* Called from JS when the user uses the restore button */
 void restore_puzzle_size(int w, int h)
 {
-    midend_reset_tilesize(me);
+    me->reset_tilesize();
     resize();
-    midend_force_redraw(me);
+    me->force_redraw();
 }
 
 /*
@@ -308,9 +310,9 @@ void frontend_default_colour(frontend *fe, float *output)
  */
 static void post_move(void)
 {
-    js_enable_undo_redo(midend_can_undo(me), midend_can_redo(me));
-    js_update_key_labels(midend_current_key_label(me, CURSOR_SELECT2),
-                         midend_current_key_label(me, CURSOR_SELECT));
+    js_enable_undo_redo(me->can_undo(), me->can_redo());
+    js_update_key_labels(me->current_key_label( CURSOR_SELECT2),
+                         me->current_key_label( CURSOR_SELECT));
 }
 
 /*
@@ -322,7 +324,7 @@ bool mousedown(int x, int y, int button)
 
     button = (button == 0 ? LEFT_BUTTON :
               button == 1 ? MIDDLE_BUTTON : RIGHT_BUTTON);
-    handled = midend_process_key(me, x, y, button) != PKR_UNUSED;
+    handled = me->process_key( x, y, button) != PKR_UNUSED;
     post_move();
     return handled;
 }
@@ -333,7 +335,7 @@ bool mouseup(int x, int y, int button)
 
     button = (button == 0 ? LEFT_RELEASE :
               button == 1 ? MIDDLE_RELEASE : RIGHT_RELEASE);
-    handled = midend_process_key(me, x, y, button) != PKR_UNUSED;
+    handled = me->process_key( x, y, button) != PKR_UNUSED;
     post_move();
     return handled;
 }
@@ -344,7 +346,7 @@ bool mousemove(int x, int y, int buttons)
                   buttons & 4 ? RIGHT_DRAG : LEFT_DRAG);
     bool handled;
 
-    handled = midend_process_key(me, x, y, button) != PKR_UNUSED;
+    handled = me->process_key( x, y, button) != PKR_UNUSED;
     post_move();
     return handled;
 }
@@ -449,7 +451,7 @@ bool key(int keycode, const char *key, const char *chr, int location,
         if (ctrl) keyevent |= MOD_CTRL;
         if (location == DOM_KEY_LOCATION_NUMPAD) keyevent |= MOD_NUM_KEYPAD;
 
-        process_key_result = midend_process_key(me, 0, 0, keyevent);
+        process_key_result = me->process_key( 0, 0, keyevent);
         post_move();
         /*
          * Treat Backspace specially because that's expected on KaiOS.
@@ -470,11 +472,11 @@ bool key(int keycode, const char *key, const char *chr, int location,
 static void update_permalinks(void)
 {
     char *desc, *seed;
-    desc = midend_get_game_id(me);
-    seed = midend_get_random_seed(me);
+    desc = me->get_game_id();
+    seed = me->get_random_seed();
     js_update_permalinks(desc, seed);
-    sfree(desc);
-    sfree(seed);
+    delete[] desc;
+    delete[] seed;
 }
 
 /*
@@ -529,7 +531,7 @@ struct blitter {
 
 static blitter *js_blitter_new(drawing *dr, int w, int h)
 {
-    blitter *bl = snew(blitter);
+    blitter *bl = new blitter{};
     js_canvas_new_blitter(bl, w, h);
     return bl;
 }
@@ -537,60 +539,78 @@ static blitter *js_blitter_new(drawing *dr, int w, int h)
 static void js_blitter_free(drawing *dr, blitter *bl)
 {
     js_canvas_free_blitter(bl);
-    sfree(bl);
+    delete bl;
 }
 
 static char *js_text_fallback(drawing *dr, const char *const *strings,
                               int nstrings)
 {
-    return dupstr(strings[0]); /* Emscripten has no trouble with UTF-8 */
+    return dup_cstr(strings[0]); /* Emscripten has no trouble with UTF-8 */
 }
 
-static const struct drawing_api js_drawing = {
-    1,
-    js_draw_text,
-    js_canvas_draw_rect,
-    js_draw_line,
-#ifdef USE_DRAW_POLYGON_FALLBACK
-    draw_polygon_fallback,
-#else
-    js_canvas_draw_poly,
-#endif
-    js_canvas_draw_circle,
-    js_canvas_draw_update,
-    js_canvas_clip,
-    js_canvas_unclip,
-    js_canvas_start_draw,
-    js_canvas_end_draw,
-    js_canvas_status_bar,
-    js_blitter_new,
-    js_blitter_free,
-    js_canvas_blitter_save,
-    js_canvas_blitter_load,
-    NULL, NULL, NULL, NULL, NULL, NULL, /* {begin,end}_{doc,page,puzzle} */
-    NULL, NULL,			       /* line_width, line_dotted */
-    js_text_fallback,
-    js_draw_thick_line,
+class EmccDrawingBackend final : public puzzles::DrawingBackend {
+  public:
+    void draw_text(int x, int y, int fonttype, int fontsize,
+                   int align, int colour, const char *text) override {
+        js_draw_text(nullptr, x, y, fonttype, fontsize, align, colour, text);
+    }
+    void draw_rect(int x, int y, int w, int h, int colour) override {
+        js_canvas_draw_rect(nullptr, x, y, w, h, colour);
+    }
+    void draw_line(int x1, int y1, int x2, int y2, int colour) override {
+        js_draw_line(nullptr, x1, y1, x2, y2, colour);
+    }
+    void draw_polygon(const int *coords, int npoints,
+                      int fillcolour, int outlinecolour) override {
+        js_canvas_draw_poly(nullptr, coords, npoints, fillcolour, outlinecolour);
+    }
+    void draw_circle(int cx, int cy, int radius,
+                     int fillcolour, int outlinecolour) override {
+        js_canvas_draw_circle(nullptr, cx, cy, radius, fillcolour, outlinecolour);
+    }
+    void draw_update(int x, int y, int w, int h) override {
+        js_canvas_draw_update(nullptr, x, y, w, h);
+    }
+    void clip(int x, int y, int w, int h) override {
+        js_canvas_clip(nullptr, x, y, w, h);
+    }
+    void unclip() override { js_canvas_unclip(nullptr); }
+    void start_draw() override { js_canvas_start_draw(nullptr); }
+    void end_draw() override { js_canvas_end_draw(nullptr); }
+    bool has_status_bar() const override { return true; }
+    void status_bar(const char *text) override { js_canvas_status_bar(nullptr, text); }
+    blitter *blitter_new(int w, int h) override { return js_blitter_new(nullptr, w, h); }
+    void blitter_free(blitter *bl) override { js_blitter_free(nullptr, bl); }
+    void blitter_save(blitter *bl, int x, int y) override { js_canvas_blitter_save(nullptr, bl, x, y); }
+    void blitter_load(blitter *bl, int x, int y) override { js_canvas_blitter_load(nullptr, bl, x, y); }
+    char *text_fallback(const char *const *strings, int nstrings) override {
+        return js_text_fallback(nullptr, strings, nstrings);
+    }
+    bool draw_thick_line(float thickness, float x1, float y1,
+                         float x2, float y2, int colour) override {
+        js_draw_thick_line(nullptr, thickness, x1, y1, x2, y2, colour);
+        return true;
+    }
 };
+
+static EmccDrawingBackend js_drawing;
 
 /* ----------------------------------------------------------------------
  * Presets and game-configuration dialog support.
  */
-static game_params **presets;
+static std::vector<game_params *> presets;
 static int npresets;
 static bool have_presets_dropdown;
 
-static void populate_js_preset_menu(int menuid, struct preset_menu *menu)
+static void populate_js_preset_menu(int menuid, puzzles::PresetMenu *menu)
 {
-    int i;
-    for (i = 0; i < menu->n_entries; i++) {
-        struct preset_menu_entry *entry = &menu->entries[i];
-        if (entry->params) {
-            presets[entry->id] = entry->params;
-            js_add_preset(menuid, entry->title, entry->id);
+    for (auto &entry : menu->entries) {
+        if (entry.params) {
+            presets[entry.id] = entry.params.get();
+            js_add_preset(menuid, entry.title.c_str(), entry.id);
         } else {
-            int js_submenu = js_add_preset_submenu(menuid, entry->title);
-            populate_js_preset_menu(js_submenu, entry->submenu);
+            int js_submenu = js_add_preset_submenu(menuid, entry.title.c_str());
+            populate_js_preset_menu(js_submenu, entry.submenu.get());
         }
     }
 }
@@ -598,7 +618,7 @@ static void populate_js_preset_menu(int menuid, struct preset_menu *menu)
 static void select_appropriate_preset(void)
 {
     if (have_presets_dropdown) {
-        int preset = midend_which_preset(me);
+        int preset = me->which_preset();
         js_select_preset(preset < 0 ? -1 : preset);
     }
 }
@@ -615,11 +635,11 @@ static void cfg_start(int which)
     char *title;
     int i;
 
-    cfg = midend_get_config(me, which, &title);
+    cfg = me->get_config( which, &title);
     cfg_which = which;
 
     js_dialog_init(title);
-    sfree(title);
+    delete[] title;
 
     for (i = 0; cfg[i].type != C_END; i++) {
 	switch (cfg[i].type) {
@@ -648,8 +668,8 @@ void dlg_return_sval(int index, const char *val)
     config_item *i = cfg + index;
     switch (i->type) {
       case C_STRING:
-        sfree(i->u.string.sval);
-        i->u.string.sval = dupstr(val);
+        delete[] i->u.string.sval;
+        i->u.string.sval = dup_cstr(val);
         break;
       default:
         assert(0 && "Bad type for return_sval");
@@ -681,7 +701,7 @@ static void cfg_end(bool use_results)
         /*
          * User hit OK.
          */
-        const char *err = midend_set_config(me, cfg_which, cfg);
+        const char *err = me->set_config( cfg_which, cfg);
 
         if (err) {
             /*
@@ -695,7 +715,7 @@ static void cfg_end(bool use_results)
              * without blowing away the current game.
              */
             resize();
-            midend_redraw(me);
+            me->redraw();
             free_cfg(cfg);
             js_dialog_cleanup();
             save_prefs(me);
@@ -705,9 +725,9 @@ static void cfg_end(bool use_results)
              * types: start a new game and close the dialog.
              */
             select_appropriate_preset();
-            midend_new_game(me);
+            me->new_game();
             resize();
-            midend_redraw(me);
+            me->redraw();
             free_cfg(cfg);
             js_dialog_cleanup();
         }
@@ -758,10 +778,10 @@ void command(int n)
                  * to that.
                  */
                 assert(i < npresets);
-                midend_set_params(me, presets[i]);
-                midend_new_game(me);
+                me->set_params( presets[i]);
+                me->new_game();
                 resize();
-                midend_redraw(me);
+                me->redraw();
                 post_move();
                 js_focus_canvas();
                 select_appropriate_preset();
@@ -777,28 +797,28 @@ void command(int n)
         post_move();
         break;
       case 5:                          /* New Game */
-        midend_process_key(me, 0, 0, UI_NEWGAME);
+        me->process_key( 0, 0, UI_NEWGAME);
         post_move();
         js_focus_canvas();
         break;
       case 6:                          /* Restart */
-        midend_restart_game(me);
+        me->restart_game();
         post_move();
         js_focus_canvas();
         break;
       case 7:                          /* Undo */
-        midend_process_key(me, 0, 0, UI_UNDO);
+        me->process_key( 0, 0, UI_UNDO);
         post_move();
         js_focus_canvas();
         break;
       case 8:                          /* Redo */
-        midend_process_key(me, 0, 0, UI_REDO);
+        me->process_key( 0, 0, UI_REDO);
         post_move();
         js_focus_canvas();
         break;
       case 9:                          /* Solve */
         if (thegame.can_solve()) {
-            const char *msg = midend_solve(me);
+            const char *msg = me->solve();
             if (msg)
                 js_error_box(msg);
         }
@@ -813,12 +833,12 @@ void command(int n)
 
 char *get_text_format(void)
 {
-    return midend_text_format(me);
+    return me->text_format();
 }
 
 void free_text_format(char *buffer)
 {
-    sfree(buffer);
+    delete[] buffer;
 }
 
 /* ----------------------------------------------------------------------
@@ -847,16 +867,16 @@ char *get_save_file(void)
     /* First pass, to count up the size */
     ctx.buffer = NULL;
     ctx.pos = 0;
-    midend_serialise(me, savefile_write, &ctx);
+    me->serialise( savefile_write, &ctx);
     size = ctx.pos;
 
     /* Second pass, to actually write out the data. We have to put a
      * terminating \0 on the end (which we expect never to show up in
      * the actual serialisation format - it's text, not binary) so
      * that the Javascript side can easily find out the length. */
-    ctx.buffer = snewn(size+1, char);
+    ctx.buffer = new char[size+1];
     ctx.pos = 0;
-    midend_serialise(me, savefile_write, &ctx);
+    me->serialise( savefile_write, &ctx);
     assert(ctx.pos == size);
     ctx.buffer[ctx.pos] = '\0';
 
@@ -865,7 +885,7 @@ char *get_save_file(void)
 
 void free_save_file(char *buffer)
 {
-    sfree(buffer);
+    delete[] buffer;
 }
 
 static bool savefile_read(void *vctx, void *buf, int len)
@@ -881,14 +901,14 @@ void load_game(void)
      * savefile_read_callback in JavaScript was set up by our caller
      * as a closure that knows what file we're loading.
      */
-    err = midend_deserialise(me, savefile_read, NULL);
+    err = me->deserialise( savefile_read, NULL);
 
     if (err) {
         js_error_box(err);
     } else {
         select_appropriate_preset();
         resize();
-        midend_redraw(me);
+        me->redraw();
         update_permalinks();
         post_move();
     }
@@ -901,26 +921,15 @@ void load_game(void)
 
 static void save_prefs(midend *me)
 {
-    struct savefile_write_ctx ctx;
-    size_t size;
+    std::string buffer;
+    me->save_prefs(
+        [](void *vctx, const void *buf, int len) {
+            auto *out = static_cast<std::string *>(vctx);
+            out->append(static_cast<const char *>(buf), static_cast<std::size_t>(len));
+        },
+        &buffer);
 
-    /* First pass, to count up the size */
-    ctx.buffer = NULL;
-    ctx.pos = 0;
-    midend_save_prefs(me, savefile_write, &ctx);
-    size = ctx.pos;
-
-    /* Second pass, to actually write out the data. As with
-     * get_save_file, we append a terminating \0. */
-    ctx.buffer = snewn(size+1, char);
-    ctx.pos = 0;
-    midend_save_prefs(me, savefile_write, &ctx);
-    assert(ctx.pos == size);
-    ctx.buffer[ctx.pos] = '\0';
-
-    js_save_prefs(ctx.buffer);
-
-    sfree(ctx.buffer);
+    js_save_prefs(buffer.c_str());
 }
 
 struct prefs_read_ctx {
@@ -949,7 +958,7 @@ void prefs_load_callback(midend *me, const char *prefs)
     ctx.len = strlen(prefs);
     ctx.pos = 0;
 
-    midend_load_prefs(me, prefs_read, &ctx);
+    me->load_prefs( prefs_read, &ctx);
 }
 
 /* ----------------------------------------------------------------------
@@ -974,7 +983,7 @@ int main(int argc, char **argv)
     /*
      * Instantiate a midend.
      */
-    me = midend_new(NULL, &thegame, &js_drawing, NULL);
+    me = new puzzles::Midend(NULL, &thegame, &js_drawing);
     js_load_prefs(me);
 
     /*
@@ -984,7 +993,7 @@ int main(int argc, char **argv)
      * up a random puzzle as usual.
      */
     if (argc > 1 && argv[1][0] == '#' && argv[1][1] != '\0')
-        param_err = midend_game_id(me, argv[1] + 1);
+        param_err = me->game_id( argv[1] + 1);
     else
         param_err = NULL;
 
@@ -992,13 +1001,13 @@ int main(int argc, char **argv)
      * Create either a random game or the specified one, and set the
      * canvas size appropriately.
      */
-    midend_new_game(me);
+    me->new_game();
     resize();
 
     /*
      * Remove the status bar, if not needed.
      */
-    if (!midend_wants_statusbar(me))
+    if (!me->wants_statusbar())
         js_canvas_remove_statusbar();
 
     /*
@@ -1006,11 +1015,9 @@ int main(int argc, char **argv)
      * option.
      */
     {
-        struct preset_menu *menu = midend_get_presets(me, &npresets);
+        puzzles::PresetMenu *menu = me->get_presets( &npresets);
         bool may_configure = false;
-        presets = snewn(npresets, game_params *);
-        for (i = 0; i < npresets; i++)
-            presets[i] = NULL;
+        presets.assign(static_cast<std::size_t>(npresets), nullptr);
 
         populate_js_preset_menu(0, menu);
 
@@ -1046,7 +1053,7 @@ int main(int argc, char **argv)
      * Retrieve the game's colours, and convert them into #abcdef type
      * hex ID strings.
      */
-    colours = midend_colours(me, &ncolours);
+    colours = me->colours( &ncolours);
     for (i = 0; i < ncolours; i++) {
         char col[40];
         sprintf(col, "#%02x%02x%02x",
@@ -1061,13 +1068,13 @@ int main(int argc, char **argv)
      * presses 'n', and also when Mines supersedes its game
      * description), so that we can proactively update the permalink.
      */
-    midend_request_id_changes(me, ids_changed, NULL);
+    me->request_id_changes( ids_changed, NULL);
 
     /*
      * Draw the puzzle's initial state, and set up the permalinks and
      * undo/redo greying out.
      */
-    midend_redraw(me);
+    me->redraw();
     update_permalinks();
     post_move();
 

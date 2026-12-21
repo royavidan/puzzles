@@ -113,12 +113,23 @@ struct CrossingPuzzle {
     CrossingPuzzle(int w_, int h_) : w(w_), h(h_), walls(w_, h_, 0) {}
 };
 
+struct CrossingRun;
+struct CrossingSolver;
+
 struct State : Cloneable<State, GameState> {
     std::shared_ptr<CrossingPuzzle> puzzle;
     Grid2D<char> grid;
     Grid2D<int> marks;
     bool completed = false;
     bool cheated = false;
+
+    CrossingSolver crossing_solver_init();
+    int crossing_validate(const std::vector<CrossingRun> *runs_ptr,
+                          std::vector<int> *done_ptr,
+                          std::vector<std::uint8_t> *runerrs_ptr) const;
+    int crossing_solver_marks(const CrossingSolver &solver);
+    int crossing_solver_confirm();
+    int crossing_solve_game();
 };
 
 struct CrossingRun {
@@ -326,30 +337,31 @@ void crossing_iterate(const CrossingRun &run, int w, int &s, int &e, int &d) noe
     }
 }
 
-CrossingSolver crossing_solver_init(State &state) {
-    int s = state.puzzle->w * state.puzzle->h;
+} // namespace
+
+CrossingSolver State::crossing_solver_init() {
+    int s = puzzle->w * puzzle->h;
     for (int i = 0; i < s; ++i)
-        state.marks[i] = state.puzzle->walls[i] ? 0 : 0x1ff;
+        marks[i] = puzzle->walls[i] ? 0 : 0x1ff;
 
     CrossingSolver solver;
-    solver.runs = crossing_collect_runs(*state.puzzle);
-    solver.done.assign(state.puzzle->numbers.size(), 0);
+    solver.runs = crossing_collect_runs(*puzzle);
+    solver.done.assign(puzzle->numbers.size(), 0);
     return solver;
 }
 
-int crossing_validate(const State &state,
-                      const std::vector<CrossingRun> *runs_ptr,
-                      std::vector<int> *done_ptr,
-                      std::vector<std::uint8_t> *runerrs_ptr) {
-    int w = state.puzzle->w;
+int State::crossing_validate(const std::vector<CrossingRun> *runs_ptr,
+                             std::vector<int> *done_ptr,
+                             std::vector<std::uint8_t> *runerrs_ptr) const {
+    int w = puzzle->w;
     int status = STATUS_VALID;
 
     std::vector<CrossingRun> local_runs;
     const std::vector<CrossingRun> &runs =
-        runs_ptr ? *runs_ptr : (local_runs = crossing_collect_runs(*state.puzzle));
+        runs_ptr ? *runs_ptr : (local_runs = crossing_collect_runs(*puzzle));
 
     int runcount = static_cast<int>(runs.size());
-    int numcount = static_cast<int>(state.puzzle->numbers.size());
+    int numcount = static_cast<int>(puzzle->numbers.size());
     std::size_t done_size = static_cast<std::size_t>(std::max(runcount, numcount));
 
     std::vector<int> local_done;
@@ -367,15 +379,15 @@ int crossing_validate(const State &state,
         bool full = true;
 
         for (int l = 0; l < numcount; ++l) {
-            const std::string &num = state.puzzle->numbers[l];
+            const std::string &num = puzzle->numbers[l];
             if (static_cast<int>(num.size()) != len)
                 continue;
 
             bool match = true;
             for (int j = s, k = 0; j < e; j += d, ++k) {
-                if (state.grid[j] == 0)
+                if (grid[j] == 0)
                     full = false;
-                if (state.grid[j] != (num[k] - '0'))
+                if (grid[j] != (num[k] - '0'))
                     match = false;
             }
 
@@ -408,21 +420,21 @@ int crossing_validate(const State &state,
     return status;
 }
 
-int crossing_solver_marks(State &state, const CrossingSolver &solver) {
-    std::array<int, 9> marks{};
+int State::crossing_solver_marks(const CrossingSolver &solver) {
+    std::array<int, 9> run_marks{};
     int ret = 0;
-    int w = state.puzzle->w;
-    int numcount = static_cast<int>(state.puzzle->numbers.size());
+    int w = puzzle->w;
+    int numcount = static_cast<int>(puzzle->numbers.size());
 
     for (const CrossingRun &run : solver.runs) {
         int s = 0, e = 0, d = 0;
         crossing_iterate(run, w, s, e, d);
         int len = run.len;
 
-        std::fill_n(marks.begin(), len, 0);
+        std::fill_n(run_marks.begin(), len, 0);
 
         for (int l = 0; l < numcount; ++l) {
-            const std::string &num = state.puzzle->numbers[l];
+            const std::string &num = puzzle->numbers[l];
             if (solver.done[l])
                 continue;
             if (static_cast<int>(num.size()) != len)
@@ -431,7 +443,7 @@ int crossing_solver_marks(State &state, const CrossingSolver &solver) {
             bool match = true;
             for (int j = s, k = 0; j < e; j += d, ++k) {
                 int n = num[k] - '0';
-                if (!(state.marks[j] & num_bit(n)))
+                if (!(marks[j] & num_bit(n)))
                     match = false;
             }
             if (!match)
@@ -439,48 +451,48 @@ int crossing_solver_marks(State &state, const CrossingSolver &solver) {
 
             for (int k = 0; k < len; ++k) {
                 int n = num[k] - '0';
-                marks[k] |= num_bit(n);
+                run_marks[k] |= num_bit(n);
             }
         }
 
         for (int j = s, k = 0; j < e; j += d, ++k) {
-            if (!state.grid[j] && state.marks[j] != marks[k]) {
+            if (!grid[j] && marks[j] != run_marks[k]) {
                 ++ret;
-                state.marks[j] &= marks[k];
+                marks[j] &= run_marks[k];
             }
         }
     }
     return ret;
 }
 
-int crossing_solver_confirm(State &state) {
+int State::crossing_solver_confirm() {
     int ret = 0;
-    int s = state.puzzle->w * state.puzzle->h;
+    int s = puzzle->w * puzzle->h;
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i])
+        if (grid[i])
             continue;
         for (int j = 1; j <= 9; ++j) {
-            if (state.marks[i] == num_bit(j)) {
+            if (marks[i] == num_bit(j)) {
                 ++ret;
-                state.grid[i] = static_cast<char>(j);
+                grid[i] = static_cast<char>(j);
             }
         }
     }
     return ret;
 }
 
-int crossing_solve_game(State &state) {
-    CrossingSolver solver = crossing_solver_init(state);
+int State::crossing_solve_game() {
+    CrossingSolver solver = crossing_solver_init();
     int status = STATUS_PROGRESS;
 
     while (true) {
-        status = crossing_validate(state, &solver.runs, &solver.done, nullptr);
+        status = crossing_validate(&solver.runs, &solver.done, nullptr);
         if (status != STATUS_PROGRESS)
             break;
 
         int done = 0;
-        done += crossing_solver_marks(state, solver);
-        done += crossing_solver_confirm(state);
+        done += crossing_solver_marks(solver);
+        done += crossing_solver_confirm();
 
         if (done)
             continue;
@@ -489,6 +501,8 @@ int crossing_solve_game(State &state) {
 
     return status;
 }
+
+namespace {
 
 bool crossing_gen_walls_checkpool(int w, int h, std::vector<char> &walls) {
     bool ret = true;
@@ -633,7 +647,7 @@ bool crossing_gen_numbers(CrossingPuzzle &puzzle, const std::vector<char> &grid)
 
 bool crossing_gen_solve(std::shared_ptr<CrossingPuzzle> puzzle) {
     auto state = blank_game(puzzle->w, puzzle->h, std::move(puzzle));
-    return crossing_solve_game(*state) == STATUS_VALID;
+    return state->crossing_solve_game() == STATUS_VALID;
 }
 
 bool crossing_generate(std::shared_ptr<CrossingPuzzle> puzzle, Random rs, const Params &params) {
@@ -916,7 +930,7 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int s = state.puzzle->w * state.puzzle->h;
         State solved = state;
-        crossing_solve_game(solved);
+        solved.crossing_solve_game();
 
         std::string ret;
         ret.reserve(static_cast<std::size_t>(s + 1));
@@ -1111,7 +1125,7 @@ public:
                     state->marks[y * w + x] ^= num_bit(c - '0');
             }
 
-            if (crossing_validate(*state, nullptr, nullptr, nullptr) == STATUS_VALID)
+            if (state->crossing_validate(nullptr, nullptr, nullptr) == STATUS_VALID)
                 state->completed = true;
 
             return state;
@@ -1129,7 +1143,7 @@ public:
                 ++p;
                 ++i;
             }
-            state->completed = (crossing_validate(*state, nullptr, nullptr, nullptr) == STATUS_VALID);
+            state->completed = (state->crossing_validate(nullptr, nullptr, nullptr) == STATUS_VALID);
             state->cheated = state->completed;
             return state;
         }
@@ -1221,7 +1235,7 @@ public:
 
         /* Find errors */
         ds.gridfs.fill(0);
-        crossing_validate(state, &ui.runs, &ds.done, &ds.runerrs);
+        state.crossing_validate(&ui.runs, &ds.done, &ds.runerrs);
 
         for (std::size_t i = 0; i < ui.runs.size(); ++i) {
             if (!ds.runerrs[i])
@@ -1269,13 +1283,13 @@ public:
 
                     if (cshow && !ui.cpencil && !ui.ckey && ui.cx == x && ui.cy == y) {
                         draw_tile(dr, ds, tx, ty, color + 1, color, color - 1);
-                        ::draw_text_outline(dr.raw(), (x + 1) * tilesize, (y + 1) * tilesize,
+                        dr.text_outline( (x + 1) * tilesize, (y + 1) * tilesize,
                                             FONT_VARIABLE, tilesize / 2,
                                             ALIGN_HCENTRE | ALIGN_VCENTRE,
                                             color - 1, COL_GRID, buf);
                     } else {
                         draw_tile(dr, ds, tx, ty, color - 1, color, color + 1);
-                        ::draw_text_outline(dr.raw(), (x + 1) * tilesize, (y + 1) * tilesize,
+                        dr.text_outline( (x + 1) * tilesize, (y + 1) * tilesize,
                                             FONT_VARIABLE, tilesize / 2,
                                             ALIGN_HCENTRE | ALIGN_VCENTRE,
                                             color + 1, COL_GRID, buf);
@@ -1403,12 +1417,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1432,7 +1446,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::string encoded = game.encode_params(*params, true);
@@ -1440,7 +1454,6 @@ int main(int argc, char *argv[]) {
 
         std::optional<std::string> aux;
         std::string desc_gen = game.new_desc(*params, Random(rs), aux, false);
-        random_free(rs);
 
         if (!solver_verbose) {
             auto st = game.new_game(nullptr, *params, desc_gen);

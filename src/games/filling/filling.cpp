@@ -137,7 +137,7 @@ std::string board_to_string(const int *board, int w, int h) {
     repr[4 * w + 1] = '\n';
 
     for (int i = 0; i < h; ++i)
-        std::memcpy(repr.data() + (2 * i + 2) * chw, repr.data(), static_cast<std::size_t>(chw));
+        std::copy_n(repr.data(), chw, repr.data() + (2 * i + 2) * chw);
 
     for (int i = 0; i < w; ++i) {
         repr[chw + 4 * i + 0] = '|';
@@ -149,7 +149,7 @@ std::string board_to_string(const int *board, int w, int h) {
     repr[chw + 4 * w + 1] = '\n';
 
     for (int i = 1; i < h; ++i)
-        std::memcpy(repr.data() + (2 * i + 1) * chw, repr.data() + chw, static_cast<std::size_t>(chw));
+        std::copy_n(repr.data() + chw, chw, repr.data() + (2 * i + 1) * chw);
 
     for (int i = 0; i < sz; ++i) {
         if (board[i] == EMPTY) continue;
@@ -189,6 +189,14 @@ struct SolverState {
           bm(static_cast<std::size_t>(sz), 0),
           bmminsize(static_cast<std::size_t>(sz), 0),
           bmdsf(sz) {}
+
+    void expand(int w, int h, int t, int f);
+    void filled_square(int w, int h, int i);
+    void init_solver_state(int w, int h);
+    bool learn_expand_or_one(int w, int h);
+    bool learn_blocked_expansion(int w, int h);
+    bool learn_critical_square(int w, int h);
+    bool learn_bitmap_deductions(int w, int h);
 };
 
 bool mark_region(int *board, int w, int h, int i, int n, int m) {
@@ -323,21 +331,21 @@ void merge_cc(DisjointSet &dsf, std::vector<int> &connected, int a, int b) {
               connected[static_cast<std::size_t>(b)]);
 }
 
-void expand(SolverState &s, int w, int h, int t, int f) {
-    assert(s.board[static_cast<std::size_t>(t)] == EMPTY);
-    assert(s.board[static_cast<std::size_t>(f)] != EMPTY);
+void SolverState::expand(int w, int h, int t, int f) {
+    assert(board[static_cast<std::size_t>(t)] == EMPTY);
+    assert(board[static_cast<std::size_t>(f)] != EMPTY);
     printv("learn: expanding %d from (%d, %d) into (%d, %d)\n",
-           s.board[static_cast<std::size_t>(f)], f % w, f / w, t % w, t / w);
-    s.board[static_cast<std::size_t>(t)] = s.board[static_cast<std::size_t>(f)];
+           board[static_cast<std::size_t>(f)], f % w, f / w, t % w, t / w);
+    board[static_cast<std::size_t>(t)] = board[static_cast<std::size_t>(f)];
     for (int j = 0; j < 4; ++j) {
         int x = (t % w) + kDx[j], y = (t / w) + kDy[j];
         if (x < 0 || x >= w || y < 0 || y >= h) continue;
         int idx = w * y + x;
-        if (s.board[static_cast<std::size_t>(idx)] != s.board[static_cast<std::size_t>(t)])
+        if (board[static_cast<std::size_t>(idx)] != board[static_cast<std::size_t>(t)])
             continue;
-        merge_cc(s.dsf, s.connected, t, idx);
+        merge_cc(dsf, connected, t, idx);
     }
-    --s.nempty;
+    --nempty;
 }
 
 void clear_count(std::vector<int> &board, int sz) {
@@ -398,33 +406,33 @@ int expandsize(const std::vector<int> &board, DisjointSet &dsf, int w, int h, in
     return size;
 }
 
-void filled_square(SolverState &s, int w, int h, int i) {
+void SolverState::filled_square(int w, int h, int i) {
     for (int j = 0; j < 4; ++j) {
         int x = (i % w) + kDx[j], y = (i / w) + kDy[j];
         if (x < 0 || x >= w || y < 0 || y >= h) continue;
         int idx = w * y + x;
-        if (s.board[static_cast<std::size_t>(i)] == s.board[static_cast<std::size_t>(idx)])
-            merge_cc(s.dsf, s.connected, i, idx);
+        if (board[static_cast<std::size_t>(i)] == board[static_cast<std::size_t>(idx)])
+            merge_cc(dsf, connected, i, idx);
     }
 }
 
-void init_solver_state(SolverState &s, int w, int h) {
+void SolverState::init_solver_state(int w, int h) {
     const int sz = w * h;
-    s.nempty = 0;
-    for (int i = 0; i < sz; ++i) s.connected[static_cast<std::size_t>(i)] = i;
+    nempty = 0;
+    for (int i = 0; i < sz; ++i) connected[static_cast<std::size_t>(i)] = i;
     for (int i = 0; i < sz; ++i) {
-        if (s.board[static_cast<std::size_t>(i)] == EMPTY) ++s.nempty;
-        else filled_square(s, w, h, i);
+        if (board[static_cast<std::size_t>(i)] == EMPTY) ++nempty;
+        else filled_square(w, h, i);
     }
 }
 
-bool learn_expand_or_one(SolverState &s, int w, int h) {
+bool SolverState::learn_expand_or_one(int w, int h) {
     const int sz = w * h;
     const int sentinel = sz + 1;
     bool learn = false;
 
     for (int i = 0; i < sz; ++i) {
-        if (s.board[static_cast<std::size_t>(i)] != EMPTY) continue;
+        if (board[static_cast<std::size_t>(i)] != EMPTY) continue;
         bool one = true;
         int j = 0;
 
@@ -432,47 +440,47 @@ bool learn_expand_or_one(SolverState &s, int w, int h) {
             int x = (i % w) + kDx[j], y = (i / w) + kDy[j];
             if (x < 0 || x >= w || y < 0 || y >= h) continue;
             int idx = w * y + x;
-            int val = s.board[static_cast<std::size_t>(idx)];
+            int val = board[static_cast<std::size_t>(idx)];
             if (val == EMPTY) {
                 one = false;
                 continue;
             }
-            if (one && (val == 1 || val >= expandsize(s.board, s.dsf, w, h, i, val)))
+            if (one && (val == 1 || val >= expandsize(board, dsf, w, h, i, val)))
                 one = false;
-            if (s.dsf.component_size(idx) == val) continue;
+            if (dsf.component_size(idx) == val) continue;
 
-            assert(s.board[static_cast<std::size_t>(i)] == EMPTY);
-            s.board[static_cast<std::size_t>(i)] = -sentinel;
-            if (check_capacity(s.board, w, h, idx)) continue;
-            assert(s.board[static_cast<std::size_t>(i)] == EMPTY);
+            assert(board[static_cast<std::size_t>(i)] == EMPTY);
+            board[static_cast<std::size_t>(i)] = -sentinel;
+            if (check_capacity(board, w, h, idx)) continue;
+            assert(board[static_cast<std::size_t>(i)] == EMPTY);
             printv("learn: expanding in one\n");
-            expand(s, w, h, i, idx);
+            expand(w, h, i, idx);
             learn = true;
             break;
         }
 
         if (j == 4 && one) {
             printv("learn: one at (%d, %d)\n", i % w, i / w);
-            assert(s.board[static_cast<std::size_t>(i)] == EMPTY);
-            s.board[static_cast<std::size_t>(i)] = 1;
-            assert(s.nempty > 0);
-            --s.nempty;
+            assert(board[static_cast<std::size_t>(i)] == EMPTY);
+            board[static_cast<std::size_t>(i)] = 1;
+            assert(nempty > 0);
+            --nempty;
             learn = true;
         }
     }
     return learn;
 }
 
-bool learn_blocked_expansion(SolverState &s, int w, int h) {
+bool SolverState::learn_blocked_expansion(int w, int h) {
     const int sz = w * h;
     const int sentinel = sz + 1;
     bool learn = false;
 
     for (int i = 0; i < sz; ++i) {
-        if (s.board[static_cast<std::size_t>(i)] == EMPTY) continue;
-        int j = s.dsf.canonify(i);
+        if (board[static_cast<std::size_t>(i)] == EMPTY) continue;
+        int j = dsf.canonify(i);
         if (i != j) continue;
-        if (s.dsf.component_size(j) == s.board[static_cast<std::size_t>(j)]) continue;
+        if (dsf.component_size(j) == board[static_cast<std::size_t>(j)]) continue;
 
         int exp = sentinel;
         bool multiple = false;
@@ -483,13 +491,13 @@ bool learn_blocked_expansion(SolverState &s, int w, int h) {
                 int x = (j % w) + kDx[k], y = (j / w) + kDy[k];
                 if (x < 0 || x >= w || y < 0 || y >= h) continue;
                 int idx = w * y + x;
-                if (s.board[static_cast<std::size_t>(idx)] != EMPTY) continue;
+                if (board[static_cast<std::size_t>(idx)] != EMPTY) continue;
                 if (exp == idx) continue;
                 printv("\ttrying to expand onto (%d, %d)\n", x, y);
 
-                int size = expandsize(s.board, s.dsf, w, h, idx, s.board[static_cast<std::size_t>(j)]);
+                int size = expandsize(board, dsf, w, h, idx, board[static_cast<std::size_t>(j)]);
                 printv("\tthat would give a size of %d\n", size);
-                if (size > s.board[static_cast<std::size_t>(j)]) continue;
+                if (size > board[static_cast<std::size_t>(j)]) continue;
                 if (exp != sentinel) {
                     multiple = true;
                     break;
@@ -497,59 +505,57 @@ bool learn_blocked_expansion(SolverState &s, int w, int h) {
                 exp = idx;
             }
             if (multiple) break;
-            j = s.connected[static_cast<std::size_t>(j)];
-            assert(s.board[static_cast<std::size_t>(i)] == s.board[static_cast<std::size_t>(j)]);
+            j = connected[static_cast<std::size_t>(j)];
+            assert(board[static_cast<std::size_t>(i)] == board[static_cast<std::size_t>(j)]);
         } while (j != i);
 
         if (multiple || exp == sentinel) continue;
         printv("learning to expand\n");
-        expand(s, w, h, exp, i);
+        expand(w, h, exp, i);
         learn = true;
     }
     return learn;
 }
 
-bool learn_critical_square(SolverState &s, int w, int h) {
+bool SolverState::learn_critical_square(int w, int h) {
     const int sz = w * h;
     const int sentinel = sz + 1;
     bool learn = false;
 
     for (int i = 0; i < sz; ++i) {
-        if (s.board[static_cast<std::size_t>(i)] == EMPTY) continue;
-        if (i != s.dsf.canonify(i)) continue;
-        int slack = s.board[static_cast<std::size_t>(i)] - s.dsf.component_size(i);
+        if (board[static_cast<std::size_t>(i)] == EMPTY) continue;
+        if (i != dsf.canonify(i)) continue;
+        int slack = board[static_cast<std::size_t>(i)] - dsf.component_size(i);
         if (slack == 0) continue;
-        assert(s.board[static_cast<std::size_t>(i)] != 1);
+        assert(board[static_cast<std::size_t>(i)] != 1);
 
         for (int j = 0; j < sz; ++j) {
-            if (s.board[static_cast<std::size_t>(j)] != EMPTY) continue;
+            if (board[static_cast<std::size_t>(j)] != EMPTY) continue;
             int k = i, jx = j % w, jy = j / w;
             do {
                 int kx = k % w, ky = k / w;
                 if (std::abs(kx - jx) + std::abs(ky - jy) <= slack) break;
-                k = s.connected[static_cast<std::size_t>(k)];
+                k = connected[static_cast<std::size_t>(k)];
             } while (i != k);
             if (i == k) continue;
 
-            s.board[static_cast<std::size_t>(j)] = -sentinel;
-            if (check_capacity(s.board, w, h, i)) continue;
-            assert(s.nempty > 0);
+            board[static_cast<std::size_t>(j)] = -sentinel;
+            if (check_capacity(board, w, h, i)) continue;
+            assert(nempty > 0);
             printv("learn: ds %d at (%d, %d) blocking (%d, %d)\n",
-                   s.board[static_cast<std::size_t>(i)], j % w, j / w, i % w, i / w);
-            --s.nempty;
-            s.board[static_cast<std::size_t>(j)] = s.board[static_cast<std::size_t>(i)];
-            filled_square(s, w, h, j);
+                   board[static_cast<std::size_t>(i)], j % w, j / w, i % w, i / w);
+            --nempty;
+            board[static_cast<std::size_t>(j)] = board[static_cast<std::size_t>(i)];
+            filled_square(w, h, j);
             learn = true;
         }
     }
     return learn;
 }
 
-bool learn_bitmap_deductions(SolverState &s, int w, int h) {
+bool SolverState::learn_bitmap_deductions(int w, int h) {
     const int sz = w * h;
-    auto &bm = s.bm;
-    auto &dsf = s.bmdsf;
-    auto &minsize = s.bmminsize;
+    auto &minsize = bmminsize;
     bool learn = false;
 
     std::fill(bm.begin(), bm.end(), (1 << 10) - (1 << 1));
@@ -557,7 +563,7 @@ bool learn_bitmap_deductions(SolverState &s, int w, int h) {
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            int n = s.board[static_cast<std::size_t>(i)];
+            int n = board[static_cast<std::size_t>(i)];
             if (n != EMPTY) {
                 bm[static_cast<std::size_t>(i)] = 0;
                 if (x > 0)     bm[static_cast<std::size_t>(i - 1)] &= ~(1 << n);
@@ -569,28 +575,28 @@ bool learn_bitmap_deductions(SolverState &s, int w, int h) {
     }
 
     for (int n = 1; n <= 9; ++n) {
-        dsf.reinit();
+        bmdsf.reinit();
         int bit = 1 << n;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x + 1 < w; ++x)
                 if (bm[static_cast<std::size_t>(y * w + x)] &
                     bm[static_cast<std::size_t>(y * w + x + 1)] & bit)
-                    dsf.merge(y * w + x, y * w + x + 1);
+                    bmdsf.merge(y * w + x, y * w + x + 1);
         for (int y = 0; y + 1 < h; ++y)
             for (int x = 0; x < w; ++x)
                 if (bm[static_cast<std::size_t>(y * w + x)] &
                     bm[static_cast<std::size_t>((y + 1) * w + x)] & bit)
-                    dsf.merge(y * w + x, (y + 1) * w + x);
+                    bmdsf.merge(y * w + x, (y + 1) * w + x);
 
         for (int i = 0; i < sz; ++i)
-            if ((bm[static_cast<std::size_t>(i)] & bit) && dsf.component_size(i) < n)
+            if ((bm[static_cast<std::size_t>(i)] & bit) && bmdsf.component_size(i) < n)
                 bm[static_cast<std::size_t>(i)] &= ~bit;
     }
 
     for (int n = 1; n <= 9; ++n) {
         for (int i = 0; i < sz; ++i) {
             minsize[static_cast<std::size_t>(i)] =
-                (s.board[static_cast<std::size_t>(i)] == n) ? s.dsf.component_size(i) : n + 1;
+                (board[static_cast<std::size_t>(i)] == n) ? dsf.component_size(i) : n + 1;
         }
 
         for (int j = 1; j < n; ++j) {
@@ -624,12 +630,12 @@ bool learn_bitmap_deductions(SolverState &s, int w, int h) {
             assert(1 <= n && n <= 9);
             assert(bm[static_cast<std::size_t>(i)] == (1 << n));
 
-            if (s.board[static_cast<std::size_t>(i)] == EMPTY) {
+            if (board[static_cast<std::size_t>(i)] == EMPTY) {
                 printv("learn: %d is only possibility at (%d, %d)\n", n, i % w, i / w);
-                s.board[static_cast<std::size_t>(i)] = n;
-                filled_square(s, w, h, i);
-                assert(s.nempty > 0);
-                --s.nempty;
+                board[static_cast<std::size_t>(i)] = n;
+                filled_square(w, h, i);
+                assert(nempty > 0);
+                --nempty;
                 learn = true;
             }
         }
@@ -644,12 +650,12 @@ bool solver(const int *orig, int w, int h, std::string *solution) {
     printv("trying to solve this:\n");
     print_board(ss.board.data(), w, h);
 
-    init_solver_state(ss, w, h);
+    ss.init_solver_state(w, h);
     do {
-        if (learn_blocked_expansion(ss, w, h)) continue;
-        if (learn_expand_or_one(ss, w, h)) continue;
-        if (learn_critical_square(ss, w, h)) continue;
-        if (learn_bitmap_deductions(ss, w, h)) continue;
+        if (ss.learn_blocked_expansion(w, h)) continue;
+        if (ss.learn_expand_or_one(w, h)) continue;
+        if (ss.learn_critical_square(w, h)) continue;
+        if (ss.learn_bitmap_deductions(w, h)) continue;
         break;
     } while (ss.nempty);
 
@@ -989,9 +995,9 @@ public:
             if (c >= 'a' && c <= 'z') area += c - 'a' + 1;
             else if (c >= '0' && c <= m) ++area;
             else {
-                static char s[] = "Invalid character ' ' in game description";
-                std::snprintf(s, sizeof(s), "Invalid character '%1c' in game description", c);
-                return s;
+                static std::string s;
+                s = std::string("Invalid character '") + c + "' in game description";
+                return s.c_str();
             }
             if (area > sz) return "Too much data to fit in grid";
         }
@@ -1337,12 +1343,12 @@ public:
         DrawState ds(state.shared->params);
         ds.tilesize = tilesize;
 
-        int c = print_mono_colour(dr.raw(), 1); assert(c == COL_BACKGROUND);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_GRID);
-        c = print_mono_colour(dr.raw(), 1); assert(c == COL_HIGHLIGHT);
-        c = print_mono_colour(dr.raw(), 1); assert(c == COL_CORRECT);
-        c = print_mono_colour(dr.raw(), 1); assert(c == COL_ERROR);
-        c = print_mono_colour(dr.raw(), 0); assert(c == COL_USER);
+        int c = dr.print_mono_colour( 1); assert(c == COL_BACKGROUND);
+        c = dr.print_mono_colour( 0); assert(c == COL_GRID);
+        c = dr.print_mono_colour( 1); assert(c == COL_HIGHLIGHT);
+        c = dr.print_mono_colour( 1); assert(c == COL_CORRECT);
+        c = dr.print_mono_colour( 1); assert(c == COL_ERROR);
+        c = dr.print_mono_colour( 0); assert(c == COL_USER);
         (void)c;
 
         int border = ds.border(), bw = ds.border_width();
@@ -1357,7 +1363,7 @@ public:
             }
         }
 
-        print_line_width(dr.raw(), tilesize / 64);
+        dr.print_line_width( tilesize / 64);
         draw_grid(dr, ds, state, nullptr, false, borders, false);
     }
 };
@@ -1372,7 +1378,7 @@ int main(int argc, char **argv) {
     using namespace puzzles::filling_game;
     FillingGame game;
 
-    if (argc > 1 && std::strcmp(argv[1], "--verbose") == 0) {
+    if (argc > 1 && std::string_view(argv[1]) == "--verbose") {
         verbose = true;
         ++argv;
     }

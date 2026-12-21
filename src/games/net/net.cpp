@@ -3,8 +3,11 @@
  */
 
 #include "puzzles/dsf.hpp"
+#include "puzzles/findloop.hpp"
+#include "puzzles/flat_set.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
+#include "puzzles/tdq.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,18 +131,12 @@ struct State : Cloneable<State, GameState> {
     unsigned char barrier(int x, int y) const noexcept { return imm->barriers(x, y); }
 };
 
-struct RandomDeleter {
-    void operator()(random_state *r) const noexcept {
-        if (r) random_free(r);
-    }
-};
-
 struct UI : GameUI {
     int org_x = 0, org_y = 0;
     int cx = 0, cy = 0;
     int cur_x = 0, cur_y = 0;
     bool cur_visible = false;
-    std::unique_ptr<random_state, RandomDeleter> rs;
+    std::unique_ptr<RandomState> rs;
 #ifdef USE_DRAGGING
     int dragtilex = -1, dragtiley = -1, dragstartx = -1, dragstarty = -1;
     bool dragged = false;
@@ -200,46 +197,6 @@ struct XYD {
     bool operator==(const XYD &o) const noexcept = default;
 };
 
-void sorted_insert(std::vector<XYD> &vec, XYD val) {
-    auto it = std::lower_bound(vec.begin(), vec.end(), val);
-    if (it == vec.end() || !(*it == val))
-        vec.insert(it, val);
-}
-
-void sorted_erase(std::vector<XYD> &vec, XYD val) {
-    auto it = std::lower_bound(vec.begin(), vec.end(), val);
-    if (it != vec.end() && *it == val)
-        vec.erase(it);
-}
-
-class TodoQueue {
-public:
-    explicit TodoQueue(int maxsize)
-        : marked_(static_cast<std::size_t>(maxsize), false),
-          buffer_(static_cast<std::size_t>(maxsize + 1), 0) {}
-
-    void add(int index) {
-        if (marked_[static_cast<std::size_t>(index)]) return;
-        marked_[static_cast<std::size_t>(index)] = true;
-        buffer_[static_cast<std::size_t>(tail_++)] = index;
-        if (tail_ == static_cast<int>(buffer_.size())) tail_ = 0;
-    }
-
-    int get() {
-        if (head_ == tail_) return -1;
-        int ret = buffer_[static_cast<std::size_t>(head_++)];
-        if (head_ == static_cast<int>(buffer_.size())) head_ = 0;
-        marked_[static_cast<std::size_t>(ret)] = false;
-        return ret;
-    }
-
-private:
-    std::vector<bool> marked_;
-    std::vector<int> buffer_;
-    int head_ = 0;
-    int tail_ = 0;
-};
-
 int net_solver(int w, int h, unsigned char *tiles,
                const unsigned char *barriers, bool wrapping) {
     std::vector<unsigned char> tilestate(static_cast<std::size_t>(w * h * 4));
@@ -291,12 +248,12 @@ int net_solver(int w, int h, unsigned char *tiles,
     bool done_something = true;
 
     while (true) {
-        int idx = todo.get();
+        int idx = todo.remove();
         if (idx == -1) {
             if (!done_something) break;
-            for (int i = 0; i < w * h; ++i) todo.add(i);
+            todo.fill();
             done_something = false;
-            idx = todo.get();
+            idx = todo.remove();
         }
 
         int y = idx / w, x = idx % w;
@@ -574,9 +531,9 @@ int net_neighbour(int vertex, void *vctx) {
 std::vector<int> compute_loops_inner(int w, int h, const unsigned char *tiles,
                                      const unsigned char *barriers,
                                      bool include_unlocked_squares) {
-    findloopstate *fls = findloop_new_state(w * h);
+    LoopFinder fls(w * h);
     NetNeighbourCtx ctx{w, h, tiles, barriers, 0, 0, {}, include_unlocked_squares};
-    findloop_run(fls, w * h, net_neighbour, &ctx);
+    fls.run(w * h, [&](int v) { return net_neighbour(v, &ctx); });
 
     std::vector<int> loops(static_cast<std::size_t>(w * h), 0);
     for (int y = 0; y < h; ++y) {
@@ -590,7 +547,7 @@ std::vector<int> compute_loops_inner(int w, int h, const unsigned char *tiles,
                     int v1 = y1 * w + x1;
                     if (!include_unlocked_squares && !(tiles[v] & tiles[v1] & LOCKED))
                         continue;
-                    if ((tiles[v1] & rot_f(dir)) && findloop_is_loop_edge(fls, v, v1))
+                    if ((tiles[v1] & rot_f(dir)) && fls.is_loop_edge(v, v1))
                         flags |= err_bit(dir);
                 }
             }
@@ -598,7 +555,6 @@ std::vector<int> compute_loops_inner(int w, int h, const unsigned char *tiles,
         }
     }
 
-    findloop_free_state(fls);
     return loops;
 }
 
@@ -933,9 +889,7 @@ public:
         std::string ret = std::to_string(p.width) + "x" + std::to_string(p.height);
         if (p.wrapping) ret.push_back('w');
         if (full && p.barrier_probability != 0.0f) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "b%g", p.barrier_probability);
-            ret += buf;
+            ret += "b" + format_g(p.barrier_probability);
         }
         if (full && !p.unique) ret.push_back('a');
         return ret;
@@ -943,13 +897,11 @@ public:
 
     std::vector<ConfigField> configure(const GameParams &gp) const override {
         const auto &p = static_cast<const Params &>(gp);
-        char bp_buf[64];
-        std::snprintf(bp_buf, sizeof(bp_buf), "%g", p.barrier_probability);
         return {
             ConfigField::integer("Width", p.width),
             ConfigField::integer("Height", p.height),
             ConfigField::boolean("Walls wrap around", p.wrapping),
-            ConfigField::text("Barrier probability", bp_buf),
+            ConfigField::text("Barrier probability", format_g(p.barrier_probability)),
             ConfigField::boolean("Ensure unique solution", p.unique),
         };
     }
@@ -993,17 +945,16 @@ public:
             tiles.fill(0);
             barriers.fill(0);
 
-            std::vector<XYD> possibilities;
-            if (cx + 1 < w) sorted_insert(possibilities, {cx, cy, R});
-            if (cy - 1 >= 0) sorted_insert(possibilities, {cx, cy, U});
-            if (cx - 1 >= 0) sorted_insert(possibilities, {cx, cy, L});
-            if (cy + 1 < h) sorted_insert(possibilities, {cx, cy, D});
+            FlatSet<XYD> possibilities;
+            if (cx + 1 < w) possibilities.insert({cx, cy, R});
+            if (cy - 1 >= 0) possibilities.insert({cx, cy, U});
+            if (cx - 1 >= 0) possibilities.insert({cx, cy, L});
+            if (cy + 1 < h) possibilities.insert({cx, cy, D});
 
             while (!possibilities.empty()) {
                 std::size_t idx = static_cast<std::size_t>(
                     rs.upto(static_cast<unsigned long>(possibilities.size())));
-                XYD chosen = possibilities[idx];
-                possibilities.erase(possibilities.begin() + static_cast<std::ptrdiff_t>(idx));
+                XYD chosen = possibilities.take_at(idx);
 
                 int x1 = chosen.x, y1 = chosen.y, d1 = chosen.direction;
                 int x2, y2;
@@ -1015,13 +966,13 @@ public:
                 tiles(x2, y2) |= static_cast<unsigned char>(d2);
 
                 if (bit_count4(tiles(x1, y1)) == 3) {
-                    sorted_erase(possibilities, {x1, y1, 0x0F ^ tiles(x1, y1)});
+                    possibilities.erase({x1, y1, 0x0F ^ tiles(x1, y1)});
                 }
 
                 for (int d = 1; d < 0x10; d <<= 1) {
                     int x3, y3;
                     offset_wh(x3, y3, x2, y2, d, w, h);
-                    sorted_erase(possibilities, {x3, y3, rot_f(d)});
+                    possibilities.erase({x3, y3, rot_f(d)});
                 }
 
                 for (int d = 1; d < 0x10; d <<= 1) {
@@ -1035,7 +986,7 @@ public:
                     int x3, y3;
                     offset_wh(x3, y3, x2, y2, d, w, h);
                     if (tiles(x3, y3)) continue;
-                    sorted_insert(possibilities, {x2, y2, d});
+                    possibilities.insert({x2, y2, d});
                 }
             }
 
@@ -1307,8 +1258,8 @@ public:
         void *seed = nullptr;
         int seedsize = 0;
         get_random_seed(&seed, &seedsize);
-        std::unique_ptr<void, decltype(&::sfree)> seed_guard(seed, &::sfree);
-        ui->rs.reset(random_new(static_cast<const char *>(seed), seedsize));
+        std::unique_ptr<unsigned char[]> seed_guard(static_cast<unsigned char *>(seed));
+        ui->rs = std::make_unique<RandomState>(static_cast<const char *>(seed), seedsize);
         return ui;
     }
 
@@ -1515,7 +1466,7 @@ public:
             for (int jy = 0; jy < st.height; ++jy) {
                 for (int jx = 0; jx < st.width; ++jx) {
                     if (!(st.tile(jx, jy) & LOCKED)) {
-                        int rot = static_cast<int>(random_upto(ui.rs.get(), 4));
+                        int rot = static_cast<int>(ui.rs->upto(4));
                         if (rot) {
                             ret.push_back(';');
                             ret.push_back("AFC"[rot - 1]);
@@ -1844,12 +1795,12 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int ts) const override {
         const auto &st = static_cast<const State &>(gs);
         int w = st.width, h = st.height;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
-        print_line_width(dr.raw(), ts / (st.wrapping ? 128 : 12));
+        dr.print_line_width( ts / (st.wrapping ? 128 : 12));
         dr.rect_outline(kWindowOffset, kWindowOffset, ts * w, ts * h, ink);
 
-        print_line_width(dr.raw(), ts / 128);
+        dr.print_line_width( ts / 128);
         for (int x = 1; x < w; ++x)
             dr.line(kWindowOffset + ts * x, kWindowOffset,
                     kWindowOffset + ts * x, kWindowOffset + ts * h, ink);

@@ -91,6 +91,14 @@ struct State : Cloneable<State, GameState> {
     int cuboid(int x, int y, int i) const noexcept { return i + x * n + y * n * w; }
     int hor_clue(int y, int i) const noexcept { return i + y * n; }
     int ver_clue(int x, int i) const noexcept { return i + (x + h) * n; }
+
+    std::string format_letters(bool solve) const;
+    void place_letter(int x, int y, char l, std::vector<int> *remaining);
+    bool solver_runs(std::vector<int> &remaining, bool horizontal, char c);
+    bool validate_adjacency(int sx, int sy, int ex, int ey, int dx, int dy) const;
+    int validate_clues(bool horizontal) const;
+    int validate_puzzle() const;
+    void count_clues(std::vector<int> &cluefs, bool horizontal) const;
 };
 
 struct UI : GameUI {
@@ -151,44 +159,46 @@ std::unique_ptr<State> blank_state(int w, int h, int n, bool diag) {
     return st;
 }
 
-std::string format_letters(const State &st, bool solve) {
+} // namespace
+
+std::string State::format_letters(bool solve) const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>(st.w * st.h + (solve ? 1 : 0)));
+    ret.reserve(static_cast<std::size_t>(w * h + (solve ? 1 : 0)));
     if (solve)
         ret.push_back('S');
-    for (int i = 0; i < st.w * st.h; ++i)
-        ret.push_back(st.grid[i] != kEmpty ? static_cast<char>('A' + st.grid[i]) : '.');
+    for (int i = 0; i < w * h; ++i)
+        ret.push_back(grid[i] != kEmpty ? static_cast<char>('A' + grid[i]) : '.');
     return ret;
 }
 
-void place_letter(State &st, int x, int y, char l, std::vector<int> *remaining) {
-    st.grid(x, y) = l;
+void State::place_letter(int x, int y, char l, std::vector<int> *remaining) {
+    grid(x, y) = l;
 
-    for (int i = 0; i < st.n; ++i) {
+    for (int i = 0; i < n; ++i) {
         if (i != l)
-            st.clues[st.cuboid(x, y, i)] = 0;
+            clues[cuboid(x, y, i)] = 0;
     }
 
-    if (st.diag && x > 0 && y > 0)           st.clues[st.cuboid(x - 1, y - 1, l)] = 0;
-    if (st.diag && x < st.w - 1 && y > 0)    st.clues[st.cuboid(x + 1, y - 1, l)] = 0;
-    if (st.diag && x > 0 && y < st.h - 1)    st.clues[st.cuboid(x - 1, y + 1, l)] = 0;
-    if (st.diag && x < st.w - 1 && y < st.h - 1) st.clues[st.cuboid(x + 1, y + 1, l)] = 0;
-    if (x > 0)        st.clues[st.cuboid(x - 1, y, l)] = 0;
-    if (x < st.w - 1) st.clues[st.cuboid(x + 1, y, l)] = 0;
-    if (y > 0)        st.clues[st.cuboid(x, y - 1, l)] = 0;
-    if (y < st.h - 1) st.clues[st.cuboid(x, y + 1, l)] = 0;
+    if (diag && x > 0 && y > 0)           clues[cuboid(x - 1, y - 1, l)] = 0;
+    if (diag && x < w - 1 && y > 0)       clues[cuboid(x + 1, y - 1, l)] = 0;
+    if (diag && x > 0 && y < h - 1)       clues[cuboid(x - 1, y + 1, l)] = 0;
+    if (diag && x < w - 1 && y < h - 1)   clues[cuboid(x + 1, y + 1, l)] = 0;
+    if (x > 0)        clues[cuboid(x - 1, y, l)] = 0;
+    if (x < w - 1)    clues[cuboid(x + 1, y, l)] = 0;
+    if (y > 0)        clues[cuboid(x, y - 1, l)] = 0;
+    if (y < h - 1)    clues[cuboid(x, y + 1, l)] = 0;
 
     if (remaining) {
-        int hc = st.hor_clue(y, l);
-        int vc = st.ver_clue(x, l);
+        int hc = hor_clue(y, l);
+        int vc = ver_clue(x, l);
         if ((*remaining)[hc] != kNoNumber) (*remaining)[hc]--;
         if ((*remaining)[vc] != kNoNumber) (*remaining)[vc]--;
     }
 }
 
-bool solver_runs(State &st, std::vector<int> &remaining, bool horizontal, char c) {
-    int amx = horizontal ? st.h : st.w;
-    int bmx = horizontal ? st.w : st.h;
+bool State::solver_runs(std::vector<int> &remaining, bool horizontal, char c) {
+    int amx = horizontal ? h : w;
+    int bmx = horizontal ? w : h;
     std::vector<int> rslen(static_cast<std::size_t>(bmx + 1), 0);
     std::vector<int> rspos(static_cast<std::size_t>(bmx + 1), 0);
     bool action = false;
@@ -197,7 +207,7 @@ bool solver_runs(State &st, std::vector<int> &remaining, bool horizontal, char c
         int x = horizontal ? 0 : a;
         int y = horizontal ? a : 0;
 
-        int req = horizontal ? remaining[st.hor_clue(y, c)] : remaining[st.ver_clue(x, c)];
+        int req = horizontal ? remaining[hor_clue(y, c)] : remaining[ver_clue(x, c)];
         if (req == kNoNumber || req == 0)
             continue;
 
@@ -207,7 +217,7 @@ bool solver_runs(State &st, std::vector<int> &remaining, bool horizontal, char c
 
         for (int b = 0; b < bmx; ++b) {
             if (horizontal) x = b; else y = b;
-            if (st.clues[st.cuboid(x, y, c)] && st.grid(x, y) == kEmpty) {
+            if (clues[cuboid(x, y, c)] && grid(x, y) == kEmpty) {
                 if (rslen[point] == 0)
                     rspos[point] = b;
                 rslen[point]++;
@@ -235,7 +245,7 @@ bool solver_runs(State &st, std::vector<int> &remaining, bool horizontal, char c
                                         horizontal ? "Row" : "Column",
                                         a, 'A' + c, px + 1, py + 1);
 #endif
-                        place_letter(st, px, py, c, &remaining);
+                        place_letter(px, py, c, &remaining);
                     }
                 }
             }
@@ -245,23 +255,23 @@ bool solver_runs(State &st, std::vector<int> &remaining, bool horizontal, char c
     return action;
 }
 
-bool validate_adjacency(const State &st, int sx, int sy, int ex, int ey, int dx, int dy) {
+bool State::validate_adjacency(int sx, int sy, int ex, int ey, int dx, int dy) const {
     for (int x = sx; x < ex; ++x)
         for (int y = sy; y < ey; ++y)
-            if (st.grid(x, y) != kEmpty && st.grid(x, y) == st.grid(x + dx, y + dy))
+            if (grid(x, y) != kEmpty && grid(x, y) == grid(x + dx, y + dy))
                 return false;
     return true;
 }
 
-int validate_clues(const State &st, bool horizontal) {
-    int amx = horizontal ? st.h : st.w;
-    int bmx = horizontal ? st.w : st.h;
+int State::validate_clues(bool horizontal) const {
+    int amx = horizontal ? h : w;
+    int bmx = horizontal ? w : h;
     int error = 0;
 
     for (int a = 0; a < amx; ++a) {
-        for (int i = 0; i < st.n; ++i) {
-            int pos = horizontal ? st.hor_clue(a, i) : st.ver_clue(a, i);
-            int clue = st.numbers[pos];
+        for (int i = 0; i < n; ++i) {
+            int pos = horizontal ? hor_clue(a, i) : ver_clue(a, i);
+            int clue = numbers[pos];
             if (clue == kNoNumber)
                 continue;
 
@@ -269,7 +279,7 @@ int validate_clues(const State &st, bool horizontal) {
             for (int b = 0; b < bmx; ++b) {
                 int x = horizontal ? b : a;
                 int y = horizontal ? a : b;
-                if (st.grid(x, y) == i)
+                if (grid(x, y) == i)
                     found++;
             }
 
@@ -282,28 +292,30 @@ int validate_clues(const State &st, bool horizontal) {
     return error;
 }
 
-int validate_puzzle(const State &st) {
-    int invalid = validate_clues(st, true);
+int State::validate_puzzle() const {
+    int invalid = validate_clues(true);
     if (invalid == -1) return -1;
 
-    int invalid2 = validate_clues(st, false);
+    int invalid2 = validate_clues(false);
     if (invalid2 == -1) return -1;
     if (invalid == 0) invalid = invalid2;
 
-    if (!validate_adjacency(st, 0, 0, st.w - 1, st.h, 1, 0)) return -1;
-    if (!validate_adjacency(st, 0, 0, st.w, st.h - 1, 0, 1)) return -1;
-    if (st.diag && !validate_adjacency(st, 0, 0, st.w - 1, st.h - 1, 1, 1)) return -1;
-    if (st.diag && !validate_adjacency(st, 0, 1, st.w - 1, st.h, 1, -1)) return -1;
+    if (!validate_adjacency(0, 0, w - 1, h, 1, 0)) return -1;
+    if (!validate_adjacency(0, 0, w, h - 1, 0, 1)) return -1;
+    if (diag && !validate_adjacency(0, 0, w - 1, h - 1, 1, 1)) return -1;
+    if (diag && !validate_adjacency(0, 1, w - 1, h, 1, -1)) return -1;
 
     if (invalid == 1) return 1;
 
-    for (int y = 0; y < st.h; ++y)
-        for (int x = 0; x < st.w; ++x)
-            if (st.grid(x, y) == kEmpty)
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+            if (grid(x, y) == kEmpty)
                 return 1;
 
     return 0;
 }
+
+namespace {
 
 int solve_board(const std::vector<int> &numbers, State &st) {
     st.numbers = numbers;
@@ -361,7 +373,7 @@ int solve_board(const std::vector<int> &numbers, State &st) {
                         std::printf("Solver: Single possibility %c on %i,%i\n", 'A' + let, x + 1, y + 1);
 #endif
                     busy = true;
-                    place_letter(st, x, y, let, &remaining);
+                    st.place_letter(x, y, let, &remaining);
                 }
             }
         }
@@ -370,20 +382,20 @@ int solve_board(const std::vector<int> &numbers, State &st) {
             continue;
 
         for (char c = 0; c < st.n; ++c) {
-            if (solver_runs(st, remaining, true, c)) busy = true;
-            if (solver_runs(st, remaining, false, c)) busy = true;
+            if (st.solver_runs(remaining, true, c)) busy = true;
+            if (st.solver_runs(remaining, false, c)) busy = true;
         }
     }
 
 #ifdef STANDALONE_SOLVER
     if (solver_verbose) {
-        std::string debug = format_letters(st, false);
+        std::string debug = st.format_letters(false);
         std::printf("Solver letters: %s \n", debug.c_str());
     }
 #endif
 
     if (error == 0)
-        error = validate_puzzle(st);
+        error = st.validate_puzzle();
 
 #ifdef STANDALONE_SOLVER
     if (solver_verbose) {
@@ -408,19 +420,21 @@ void draw_borderletters(Drawing dr, const DrawState &ds, int n, int color) {
     }
 }
 
-void count_clues(const State &st, std::vector<int> &cluefs, bool horizontal) {
-    int amx = horizontal ? st.h : st.w;
-    int bmx = horizontal ? st.w : st.h;
+} // namespace
+
+void State::count_clues(std::vector<int> &cluefs, bool horizontal) const {
+    int amx = horizontal ? h : w;
+    int bmx = horizontal ? w : h;
 
     for (int a = 0; a < amx; ++a) {
-        for (int i = 0; i < st.n; ++i) {
-            int pos = horizontal ? st.hor_clue(a, i) : st.ver_clue(a, i);
-            int clue = st.numbers[pos];
+        for (int i = 0; i < n; ++i) {
+            int pos = horizontal ? hor_clue(a, i) : ver_clue(a, i);
+            int clue = numbers[pos];
             if (clue == kNoNumber) continue;
 
             int found = 0, empty = 0;
             for (int b = 0; b < bmx; ++b) {
-                char cell = horizontal ? st.grid(b, a) : st.grid(a, b);
+                char cell = horizontal ? grid(b, a) : grid(a, b);
                 if (cell == i) found++;
                 else if (cell == kEmpty) empty++;
             }
@@ -432,6 +446,8 @@ void count_clues(const State &st, std::vector<int> &cluefs, bool horizontal) {
         }
     }
 }
+
+namespace {
 
 void draw_clues(Drawing dr, DrawState &ds, const State &st, int print_color, bool horizontal) {
     int amx = horizontal ? st.h : st.w;
@@ -754,7 +770,7 @@ public:
             *error = "Solver could not find a unique solution.";
             return std::nullopt;
         }
-        return format_letters(*solved, true);
+        return solved->format_letters(true);
     }
 
     std::string new_desc(const GameParams &gp, Random rs,
@@ -779,13 +795,13 @@ public:
                     }
                     assert(count > 0);
                     int rl = static_cast<int>(rs.upto(static_cast<unsigned long>(count)));
-                    place_letter(*st, x, y, letters[rl], nullptr);
+                    st->place_letter(x, y, letters[rl], nullptr);
                 }
             }
 
 #ifdef STANDALONE_SOLVER
             if (solver_verbose) {
-                std::string debug = format_letters(*st, false);
+                std::string debug = st->format_letters(false);
                 std::printf("Letters: %s\n", debug.c_str());
             }
 #endif
@@ -833,7 +849,7 @@ public:
             ret.push_back(',');
         }
 
-        aux = format_letters(*st, true);
+        aux = st->format_letters(true);
 
 #ifdef STANDALONE_SOLVER
         std::printf("%s", text_format(*st).c_str());
@@ -1006,7 +1022,7 @@ public:
             else
                 ret->grid(x, y) = i;
 
-            if (!ret->completed && validate_puzzle(*ret) == 0)
+            if (!ret->completed && ret->validate_puzzle() == 0)
                 ret->completed = true;
             return ret;
         }
@@ -1099,8 +1115,8 @@ public:
         if (flashtime > 0.0f)
             flash = static_cast<int>(flashtime / kFlashFrame) % 3;
 
-        count_clues(st, ds.cluefs, true);
-        count_clues(st, ds.cluefs, false);
+        st.count_clues(ds.cluefs, true);
+        st.count_clues(ds.cluefs, false);
         draw_clues(dr, ds, st, -1, true);
         draw_clues(dr, ds, st, -1, false);
 
@@ -1209,7 +1225,7 @@ public:
 
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         int w = st.w, h = st.h, n = st.n;
 
         DrawState ds;
@@ -1283,12 +1299,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1311,14 +1327,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params) params = game.default_params();
         std::optional<std::string> aux;
         std::printf("Generating puzzle with parameters %s\n",
                     game.encode_params(*params, true).c_str());
         std::string desc_gen = game.new_desc(*params, puzzles::Random(rs), aux, false);
         std::printf("Game ID: %s", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");

@@ -131,13 +131,6 @@ constexpr PresetSpec kPresets[] = {
 #endif
 };
 
-MoveResult from_c_move_result(const char *r) {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    return MoveResult::none();
-}
-
 #ifdef STANDALONE_SOLVER
 bool g_verbose = false;
 #endif
@@ -299,9 +292,9 @@ bool do_row(unsigned char *known, unsigned char *deduced,
         --freespace;
 
     if (rowlen == 0) {
-        std::memset(deduced, DOT, static_cast<std::size_t>(len));
+        std::fill_n(deduced, len, static_cast<unsigned char>(DOT));
     } else if (rowlen == 1 && data[0] == len) {
-        std::memset(deduced, BLOCK, static_cast<std::size_t>(len));
+        std::fill_n(deduced, len, static_cast<unsigned char>(BLOCK));
     } else {
         do_recurse(known, deduced, row, minpos_done, maxpos_done,
                    minpos_ok, maxpos_ok, data, len, freespace, 0, 0);
@@ -317,11 +310,10 @@ bool do_row(unsigned char *known, unsigned char *deduced,
     }
 #ifdef STANDALONE_SOLVER
     if (g_verbose && done_any) {
-        char buf[80];
         int thiscluewid = -1;
         std::printf("%s %2d: [", rowcol, index);
         for (int i = 0; data[i]; ++i)
-            thiscluewid += std::sprintf(buf, " %d", data[i]);
+            thiscluewid += static_cast<int>(std::to_string(data[i]).size()) + 1;
         std::printf("%*s", cluewid - thiscluewid, "");
         for (int i = 0; data[i]; ++i)
             std::printf(" %d", data[i]);
@@ -363,9 +355,8 @@ bool solve_puzzle(const State *state, const unsigned char *grid,
     for (int i = 0; i < h; ++i) {
         int rowlen;
         if (has_rowdata) {
-            std::memcpy(rowdata.data(),
-                        state->common->rowdata.data() + state->common->rowsize * (w + i),
-                        static_cast<std::size_t>(maxdim) * sizeof(int));
+            std::copy_n(state->common->rowdata.data() + state->common->rowsize * (w + i),
+                        maxdim, rowdata.data());
             rowlen = state->common->rowlen[static_cast<std::size_t>(w + i)];
         } else {
             rowlen = compute_rowdata(rowdata.data(), grid + i * w, w, 1);
@@ -396,9 +387,8 @@ bool solve_puzzle(const State *state, const unsigned char *grid,
     for (int i = 0; i < w; ++i) {
         int rowlen;
         if (has_rowdata) {
-            std::memcpy(rowdata.data(),
-                        state->common->rowdata.data() + state->common->rowsize * i,
-                        static_cast<std::size_t>(maxdim) * sizeof(int));
+            std::copy_n(state->common->rowdata.data() + state->common->rowsize * i,
+                        maxdim, rowdata.data());
             rowlen = state->common->rowlen[static_cast<std::size_t>(i)];
         } else {
             rowlen = compute_rowdata(rowdata.data(), grid + i, h, w);
@@ -432,9 +422,8 @@ bool solve_puzzle(const State *state, const unsigned char *grid,
             for (int i = 0; i < h; ++i) {
                 if (changed_h[static_cast<std::size_t>(i)] >= max_h) {
                     if (has_rowdata) {
-                        std::memcpy(rowdata.data(),
-                                    state->common->rowdata.data() + state->common->rowsize * (w + i),
-                                    static_cast<std::size_t>(maxdim) * sizeof(int));
+                        std::copy_n(state->common->rowdata.data() + state->common->rowsize * (w + i),
+                                    maxdim, rowdata.data());
                         rowdata[static_cast<std::size_t>(state->common->rowlen[static_cast<std::size_t>(w + i)])] = 0;
                     } else {
                         int rl = compute_rowdata(rowdata.data(), grid + i * w, w, 1);
@@ -459,9 +448,8 @@ bool solve_puzzle(const State *state, const unsigned char *grid,
             for (int i = 0; i < w; ++i) {
                 if (changed_w[static_cast<std::size_t>(i)] >= max_w) {
                     if (has_rowdata) {
-                        std::memcpy(rowdata.data(),
-                                    state->common->rowdata.data() + state->common->rowsize * i,
-                                    static_cast<std::size_t>(maxdim) * sizeof(int));
+                        std::copy_n(state->common->rowdata.data() + state->common->rowsize * i,
+                                    maxdim, rowdata.data());
                         rowdata[static_cast<std::size_t>(state->common->rowlen[static_cast<std::size_t>(i)])] = 0;
                     } else {
                         int rl = compute_rowdata(rowdata.data(), grid + i, h, w);
@@ -762,7 +750,7 @@ public:
 
 #ifdef STANDALONE_PICTURE_GENERATOR
         Grid2D<unsigned char> grid(w, h, GRID_EMPTY);
-        std::memcpy(grid.data(), g_picture.data(), static_cast<std::size_t>(w * h));
+        std::copy_n(g_picture.data(), w * h, grid.data());
 
         State state;
         state.grid = grid;
@@ -1198,15 +1186,15 @@ public:
 
         if (IS_CURSOR_MOVE(button)) {
             int ox = ui.cur_x, oy = ui.cur_y;
-            const char *ret = move_cursor(button, &ui.cur_x, &ui.cur_y,
-                                          state.common->w, state.common->h, false,
-                                          &ui.cur_visible);
+            char *ret = move_cursor(button, &ui.cur_x, &ui.cur_y,
+                                    state.common->w, state.common->h, false,
+                                    &ui.cur_visible);
             if (!control && !shift)
-                return from_c_move_result(ret);
+                return MoveResult::from_legacy(ret);
 
             int newstate = control ? (shift ? GRID_UNKNOWN : GRID_FULL) : GRID_EMPTY;
             if (state.grid(ox, oy) == newstate && state.grid(ui.cur_x, ui.cur_y) == newstate)
-                return from_c_move_result(ret);
+                return MoveResult::from_legacy(ret);
 
             char ch = control ? (shift ? 'U' : 'F') : 'E';
             return MoveResult::move(std::string(1, ch) +
@@ -1453,24 +1441,24 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int w = state.common->w;
         int h = state.common->h;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
         DrawState ds;
         ds.w = w;
         ds.h = h;
         ds.tilesize = tilesize;
 
-        print_line_width(dr.raw(), tilesize / 16);
+        dr.print_line_width( tilesize / 16);
         dr.rect_outline(to_coord(tilesize, w, 0), to_coord(tilesize, h, 0),
                         w * tilesize, h * tilesize, ink);
 
         for (int x = 1; x < w; ++x) {
-            print_line_width(dr.raw(), tilesize / (x % 5 ? 128 : 24));
+            dr.print_line_width( tilesize / (x % 5 ? 128 : 24));
             dr.line(to_coord(tilesize, w, x), to_coord(tilesize, h, 0),
                     to_coord(tilesize, w, x), to_coord(tilesize, h, h), ink);
         }
         for (int y = 1; y < h; ++y) {
-            print_line_width(dr.raw(), tilesize / (y % 5 ? 128 : 24));
+            dr.print_line_width( tilesize / (y % 5 ? 128 : 24));
             dr.line(to_coord(tilesize, w, 0), to_coord(tilesize, h, y),
                     to_coord(tilesize, w, w), to_coord(tilesize, h, y), ink);
         }
@@ -1478,7 +1466,7 @@ public:
         for (int i = 0; i < w + h; ++i)
             draw_numbers(dr, ds, state, i, false, ink);
 
-        print_line_width(dr.raw(), tilesize / 128);
+        dr.print_line_width( tilesize / 128);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 if (state.grid(x, y) == GRID_FULL) {
@@ -1509,7 +1497,7 @@ int main(int argc, char **argv) {
     while (--argc > 0) {
         char *p = *++argv;
         if (*p == '-') {
-            if (std::strcmp(p, "-v") == 0) {
+            if (std::string_view(p) == "-v") {
                 g_verbose = true;
             } else {
                 std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);
@@ -1554,12 +1542,10 @@ int main(int argc, char **argv) {
 
     if (g_verbose) {
         for (int i = 0; i < w + h; ++i) {
-            char buf[80];
             int thiswid = -1;
             for (int j = 0; j < s.common->rowlen[static_cast<std::size_t>(i)]; ++j) {
-                thiswid += std::sprintf(
-                    buf, " %d",
-                    s.common->rowdata[static_cast<std::size_t>(s.common->rowsize * i + j)]);
+                thiswid += static_cast<int>(std::to_string(
+                    s.common->rowdata[static_cast<std::size_t>(s.common->rowsize * i + j)]).size()) + 1;
             }
             if (cluewid < thiswid)
                 cluewid = thiswid;
@@ -1662,14 +1648,13 @@ int main(int argc, char **argv) {
     }
 
     std::time_t seed = std::time(nullptr);
-    random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+    puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
 
     std::optional<std::string> aux;
     std::string desc = game.new_desc(par, puzzles::Random(rs), aux, false);
     std::string params = game.encode_params(par, false);
     std::printf("%s:%s\n", params.c_str(), desc.c_str());
 
-    random_free(rs);
     return 0;
 }
 

@@ -115,6 +115,14 @@ struct BlockStructure {
     const int *block(int b) const noexcept {
         return blocks_data.data() + static_cast<std::size_t>(b) * static_cast<std::size_t>(max_nr_squares);
     }
+
+    void split_block(const int *squares, int nr_sq);
+    void remove_from_block(int b, int n);
+    int check_killer_cage_sum(const digit *kgrid, const digit *grid, int blk) const;
+    void make_blocks_from_whichblock();
+    void merge_blocks(int n1, int n2);
+    bool merge_some_cages(int cr, const digit *grid, Random rs);
+    void compute_kclues(digit *kclues, const digit *grid, int area_) const;
 };
 
 struct State : Cloneable<State, GameState> {
@@ -209,53 +217,59 @@ void precompute_sum_bits() {
     }
 }
 
-void split_block(BlockStructure &b, const int *squares, int nr_squares) {
-    int previous_block = b.whichblock[static_cast<std::size_t>(squares[0])];
-    int newblock = b.nr_blocks;
+} // namespace
 
-    assert(b.max_nr_squares >= nr_squares);
-    assert(b.nr_squares[static_cast<std::size_t>(previous_block)] > nr_squares);
+void BlockStructure::split_block(const int *squares, int nr_sq) {
+    int previous_block = whichblock[static_cast<std::size_t>(squares[0])];
+    int newblock = nr_blocks;
 
-    b.nr_blocks++;
-    b.blocks_data.resize(static_cast<std::size_t>(b.nr_blocks * b.max_nr_squares), 0);
-    b.nr_squares.resize(static_cast<std::size_t>(b.nr_blocks), 0);
+    assert(max_nr_squares >= nr_sq);
+    assert(nr_squares[static_cast<std::size_t>(previous_block)] > nr_sq);
 
-    for (int i = 0; i < nr_squares; ++i) {
-        assert(b.whichblock[static_cast<std::size_t>(squares[i])] == previous_block);
-        b.whichblock[static_cast<std::size_t>(squares[i])] = newblock;
-        b.block(newblock)[i] = squares[i];
+    nr_blocks++;
+    blocks_data.resize(static_cast<std::size_t>(nr_blocks * max_nr_squares), 0);
+    nr_squares.resize(static_cast<std::size_t>(nr_blocks), 0);
+
+    for (int i = 0; i < nr_sq; ++i) {
+        assert(whichblock[static_cast<std::size_t>(squares[i])] == previous_block);
+        whichblock[static_cast<std::size_t>(squares[i])] = newblock;
+        block(newblock)[i] = squares[i];
     }
     int j = 0;
-    int prev_cnt = b.nr_squares[static_cast<std::size_t>(previous_block)];
-    int *prev_ptr = b.block(previous_block);
+    int prev_cnt = nr_squares[static_cast<std::size_t>(previous_block)];
+    int *prev_ptr = block(previous_block);
     for (int i = 0; i < prev_cnt; ++i) {
         int sq = prev_ptr[i];
         int k = 0;
-        for (; k < nr_squares; ++k)
+        for (; k < nr_sq; ++k)
             if (squares[k] == sq) break;
-        if (k == nr_squares)
+        if (k == nr_sq)
             prev_ptr[j++] = sq;
     }
-    b.nr_squares[static_cast<std::size_t>(previous_block)] -= nr_squares;
-    b.nr_squares[static_cast<std::size_t>(newblock)] = nr_squares;
+    nr_squares[static_cast<std::size_t>(previous_block)] -= nr_sq;
+    nr_squares[static_cast<std::size_t>(newblock)] = nr_sq;
 }
 
-void remove_from_block(BlockStructure &blocks, int b, int n) {
-    blocks.whichblock[static_cast<std::size_t>(n)] = -1;
-    int cnt = blocks.nr_squares[static_cast<std::size_t>(b)];
-    int *ptr = blocks.block(b);
+void BlockStructure::remove_from_block(int b, int n) {
+    whichblock[static_cast<std::size_t>(n)] = -1;
+    int cnt = nr_squares[static_cast<std::size_t>(b)];
+    int *ptr = block(b);
     int j = 0;
     for (int i = 0; i < cnt; ++i) {
         if (ptr[i] != n)
             ptr[j++] = ptr[i];
     }
     assert(j + 1 == cnt);
-    blocks.nr_squares[static_cast<std::size_t>(b)]--;
+    nr_squares[static_cast<std::size_t>(b)]--;
 }
+
+namespace {
 
 /* ----------------------------------------------------------------------
  * Solver.
  */
+
+struct SolverScratch;
 
 struct SolverUsage {
     int cr = 0;
@@ -278,6 +292,49 @@ struct SolverUsage {
     int cubepos(int x, int y, int n) const noexcept { return cubepos2(y * cr + x, n); }
     unsigned char &cube_at(int x, int y, int n) noexcept { return cube[static_cast<std::size_t>(cubepos(x, y, n))]; }
     unsigned char &cube2(int xy, int n) noexcept { return cube[static_cast<std::size_t>(cubepos2(xy, n))]; }
+
+    void solver_place(int x, int y, int n);
+    int solver_elim(const int *indices
+#ifdef STANDALONE_SOLVER
+                    , const char *fmt, ...
+#endif
+                    )
+#if defined STANDALONE_SOLVER && defined __GNUC__
+        __attribute__((format(printf, 3, 4)))
+#endif
+        ;
+    int solver_intersect(const int *indices1, const int *indices2
+#ifdef STANDALONE_SOLVER
+                         , const char *fmt, ...
+#endif
+                         )
+#if defined STANDALONE_SOLVER && defined __GNUC__
+        __attribute__((format(printf, 4, 5)))
+#endif
+        ;
+    int solver_set(SolverScratch &scratch, const int *indices
+#ifdef STANDALONE_SOLVER
+                   , const char *fmt, ...
+#endif
+                   )
+#if defined STANDALONE_SOLVER && defined __GNUC__
+        __attribute__((format(printf, 4, 5)))
+#endif
+        ;
+    int solver_forcing(SolverScratch &scratch);
+    int solver_killer_minmax(const BlockStructure &cages,
+                             const std::vector<digit> &clues, int b
+#ifdef STANDALONE_SOLVER
+                             , const char *extra
+#endif
+                             );
+    int solver_killer_sums(int b, const BlockStructure &cages,
+                           int clue, bool cage_is_region
+#ifdef STANDALONE_SOLVER
+                           , const char *cage_type
+#endif
+                           );
+    int filter_whole_cages(int *squares, int n, int &filtered_sum) const;
 };
 
 struct SolverScratch {
@@ -303,66 +360,53 @@ struct SolverScratch {
     {}
 };
 
-void solver_place(SolverUsage &usage, int x, int y, int n) {
-    int cr = usage.cr;
+void SolverUsage::solver_place(int x, int y, int n) {
     int sqindex = y * cr + x;
 
-    assert(usage.cube_at(x, y, n));
+    assert(cube_at(x, y, n));
 
     for (int i = 1; i <= cr; ++i)
-        if (i != n) usage.cube_at(x, y, i) = 0;
+        if (i != n) cube_at(x, y, i) = 0;
     for (int i = 0; i < cr; ++i)
-        if (i != y) usage.cube_at(x, i, n) = 0;
+        if (i != y) cube_at(x, i, n) = 0;
     for (int i = 0; i < cr; ++i)
-        if (i != x) usage.cube_at(i, y, n) = 0;
+        if (i != x) cube_at(i, y, n) = 0;
 
-    int bi = usage.blocks->whichblock[static_cast<std::size_t>(sqindex)];
-    const int *bptr = usage.blocks->block(bi);
+    int bi = blocks->whichblock[static_cast<std::size_t>(sqindex)];
+    const int *bptr = blocks->block(bi);
     for (int i = 0; i < cr; ++i) {
         int bp = bptr[i];
-        if (bp != sqindex) usage.cube2(bp, n) = 0;
+        if (bp != sqindex) cube2(bp, n) = 0;
     }
 
-    usage.grid[sqindex] = static_cast<digit>(n);
-    usage.row[static_cast<std::size_t>(y * cr + n - 1)] = 1;
-    usage.col[static_cast<std::size_t>(x * cr + n - 1)] = 1;
-    usage.blk[static_cast<std::size_t>(bi * cr + n - 1)] = 1;
+    grid[sqindex] = static_cast<digit>(n);
+    row[static_cast<std::size_t>(y * cr + n - 1)] = 1;
+    col[static_cast<std::size_t>(x * cr + n - 1)] = 1;
+    blk[static_cast<std::size_t>(bi * cr + n - 1)] = 1;
 
-    if (!usage.diag.empty()) {
+    if (!diag.empty()) {
         if (ondiag0(cr, sqindex)) {
             for (int i = 0; i < cr; ++i)
-                if (diag0(cr, i) != sqindex) usage.cube2(diag0(cr, i), n) = 0;
-            usage.diag[static_cast<std::size_t>(n - 1)] = 1;
+                if (diag0(cr, i) != sqindex) cube2(diag0(cr, i), n) = 0;
+            diag[static_cast<std::size_t>(n - 1)] = 1;
         }
         if (ondiag1(cr, sqindex)) {
             for (int i = 0; i < cr; ++i)
-                if (diag1(cr, i) != sqindex) usage.cube2(diag1(cr, i), n) = 0;
-            usage.diag[static_cast<std::size_t>(cr + n - 1)] = 1;
+                if (diag1(cr, i) != sqindex) cube2(diag1(cr, i), n) = 0;
+            diag[static_cast<std::size_t>(cr + n - 1)] = 1;
         }
     }
 }
 
-#if defined STANDALONE_SOLVER && defined __GNUC__
-int solver_elim(SolverUsage &usage, const int *indices, const char *fmt, ...)
-    __attribute__((format(printf, 3, 4)));
-int solver_intersect(SolverUsage &usage, const int *indices1, const int *indices2,
-                     const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
-int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices,
-               const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
-#endif
-
-int solver_elim(SolverUsage &usage, const int *indices
+int SolverUsage::solver_elim(const int *indices
 #ifdef STANDALONE_SOLVER
-                , const char *fmt, ...
+                             , const char *fmt, ...
 #endif
-                ) {
-    int cr = usage.cr;
+                             ) {
     int m = 0, fpos = -1;
 
     for (int i = 0; i < cr; ++i) {
-        if (usage.cube[static_cast<std::size_t>(indices[i])]) {
+        if (cube[static_cast<std::size_t>(indices[i])]) {
             fpos = indices[i];
             ++m;
         }
@@ -375,7 +419,7 @@ int solver_elim(SolverUsage &usage, const int *indices
         int y = x / cr;
         x %= cr;
 
-        if (!usage.grid[y * cr + x]) {
+        if (!grid[y * cr + x]) {
 #ifdef STANDALONE_SOLVER
             if (solver_show_working) {
                 va_list ap;
@@ -387,7 +431,7 @@ int solver_elim(SolverUsage &usage, const int *indices
                             solver_recurse_depth * 4, "", n, 1 + x, 1 + y);
             }
 #endif
-            solver_place(usage, x, y, n);
+            solver_place(x, y, n);
             return +1;
         }
     } else if (m == 0) {
@@ -407,17 +451,15 @@ int solver_elim(SolverUsage &usage, const int *indices
     return 0;
 }
 
-int solver_intersect(SolverUsage &usage, const int *indices1, const int *indices2
+int SolverUsage::solver_intersect(const int *indices1, const int *indices2
 #ifdef STANDALONE_SOLVER
-                     , const char *fmt, ...
+                                  , const char *fmt, ...
 #endif
-                     ) {
-    int cr = usage.cr;
-
+                                  ) {
     for (int i = 0, j = 0; i < cr; ++i) {
         int p = indices1[i];
         while (j < cr && indices2[j] < p) ++j;
-        if (usage.cube[static_cast<std::size_t>(p)]) {
+        if (cube[static_cast<std::size_t>(p)]) {
             if (j < cr && indices2[j] == p)
                 continue;
             else
@@ -429,7 +471,7 @@ int solver_intersect(SolverUsage &usage, const int *indices1, const int *indices
     for (int i = 0, j = 0; i < cr; ++i) {
         int p = indices2[i];
         while (j < cr && indices1[j] < p) ++j;
-        if (usage.cube[static_cast<std::size_t>(p)] && (j >= cr || indices1[j] != p)) {
+        if (cube[static_cast<std::size_t>(p)] && (j >= cr || indices1[j] != p)) {
 #ifdef STANDALONE_SOLVER
             if (solver_show_working) {
                 if (!ret) {
@@ -449,19 +491,18 @@ int solver_intersect(SolverUsage &usage, const int *indices1, const int *indices
             }
 #endif
             ret = +1;
-            usage.cube[static_cast<std::size_t>(p)] = 0;
+            cube[static_cast<std::size_t>(p)] = 0;
         }
     }
     return ret;
 }
 
-int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
+int SolverUsage::solver_set(SolverScratch &scratch, const int *indices
 #ifdef STANDALONE_SOLVER
-               , const char *fmt, ...
+                            , const char *fmt, ...
 #endif
-               ) {
-    int cr = usage.cr;
-    auto &grid = scratch.grid;
+                            ) {
+    auto &sgrid = scratch.grid;
     auto &rowidx = scratch.rowidx;
     auto &colidx = scratch.colidx;
     auto &set = scratch.set;
@@ -471,7 +512,7 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
     for (int i = 0; i < cr; ++i) {
         int count = 0, first = -1;
         for (int j = 0; j < cr; ++j)
-            if (usage.cube[static_cast<std::size_t>(indices[i * cr + j])])
+            if (cube[static_cast<std::size_t>(indices[i * cr + j])])
                 first = j, ++count;
 
         if (count == 0) {
@@ -504,8 +545,8 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
 
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j)
-            grid[static_cast<std::size_t>(i * cr + j)] =
-                usage.cube[static_cast<std::size_t>(
+            sgrid[static_cast<std::size_t>(i * cr + j)] =
+                cube[static_cast<std::size_t>(
                     indices[rowidx[static_cast<std::size_t>(i)] * cr + colidx[static_cast<std::size_t>(j)]])];
 
     std::fill(set.begin(), set.begin() + n, 0);
@@ -516,7 +557,7 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
             for (int i = 0; i < n; ++i) {
                 bool ok = true;
                 for (int j = 0; j < n; ++j) {
-                    if (set[static_cast<std::size_t>(j)] && grid[static_cast<std::size_t>(i * cr + j)]) {
+                    if (set[static_cast<std::size_t>(j)] && sgrid[static_cast<std::size_t>(i * cr + j)]) {
                         ok = false;
                         break;
                     }
@@ -544,14 +585,14 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
                 for (int i = 0; i < n; ++i) {
                     bool ok = true;
                     for (int j = 0; j < n; ++j) {
-                        if (set[static_cast<std::size_t>(j)] && grid[static_cast<std::size_t>(i * cr + j)]) {
+                        if (set[static_cast<std::size_t>(j)] && sgrid[static_cast<std::size_t>(i * cr + j)]) {
                             ok = false;
                             break;
                         }
                     }
                     if (!ok) {
                         for (int j = 0; j < n; ++j) {
-                            if (!set[static_cast<std::size_t>(j)] && grid[static_cast<std::size_t>(i * cr + j)]) {
+                            if (!set[static_cast<std::size_t>(j)] && sgrid[static_cast<std::size_t>(i * cr + j)]) {
                                 int fpos = indices[rowidx[static_cast<std::size_t>(i)] * cr +
                                                    colidx[static_cast<std::size_t>(j)]];
 #ifdef STANDALONE_SOLVER
@@ -573,7 +614,7 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
                                 }
 #endif
                                 progress = true;
-                                usage.cube[static_cast<std::size_t>(fpos)] = 0;
+                                cube[static_cast<std::size_t>(fpos)] = 0;
                             }
                         }
                     }
@@ -597,8 +638,7 @@ int solver_set(SolverUsage &usage, SolverScratch &scratch, const int *indices
     return 0;
 }
 
-int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
-    int cr = usage.cr;
+int SolverUsage::solver_forcing(SolverScratch &scratch) {
     auto &bfsqueue = scratch.bfsqueue;
 #ifdef STANDALONE_SOLVER
     auto &bfsprev = scratch.bfsprev;
@@ -610,11 +650,11 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
         for (int x = 0; x < cr; ++x) {
             int count = 0, t = 0;
             for (int n = 1; n <= cr; ++n)
-                if (usage.cube_at(x, y, n)) ++count, t += n;
+                if (cube_at(x, y, n)) ++count, t += n;
             if (count != 2) continue;
 
             for (int n = 1; n <= cr; ++n) {
-                if (!usage.cube_at(x, y, n)) continue;
+                if (!cube_at(x, y, n)) continue;
 
                 int orign = n;
                 std::fill(number.begin(), number.end(), static_cast<unsigned char>(cr + 1));
@@ -636,11 +676,11 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
                         neighbours[static_cast<std::size_t>(nneighbours++)] = yt * cr + xx;
                     for (int xt = 0; xt < cr; ++xt)
                         neighbours[static_cast<std::size_t>(nneighbours++)] = yy * cr + xt;
-                    int bi = usage.blocks->whichblock[static_cast<std::size_t>(yy * cr + xx)];
-                    const int *bptr = usage.blocks->block(bi);
+                    int bi = blocks->whichblock[static_cast<std::size_t>(yy * cr + xx)];
+                    const int *bptr = blocks->block(bi);
                     for (int yt = 0; yt < cr; ++yt)
                         neighbours[static_cast<std::size_t>(nneighbours++)] = bptr[yt];
-                    if (!usage.diag.empty()) {
+                    if (!diag.empty()) {
                         int sqindex = yy * cr + xx;
                         if (ondiag0(cr, sqindex)) {
                             for (int i = 0; i < cr; ++i)
@@ -657,12 +697,12 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
                         int yt = neighbours[static_cast<std::size_t>(i)] / cr;
 
                         if (number[static_cast<std::size_t>(yt * cr + xt)] <= cr) continue;
-                        if (!usage.cube_at(xt, yt, currn)) continue;
+                        if (!cube_at(xt, yt, currn)) continue;
                         if (xt == xx && yt == yy) continue;
 
                         int cc = 0, tt = 0;
                         for (int nn = 1; nn <= cr; ++nn)
-                            if (usage.cube_at(xt, yt, nn)) ++cc, tt += nn;
+                            if (cube_at(xt, yt, nn)) ++cc, tt += nn;
                         if (cc == 2) {
                             bfsqueue[static_cast<std::size_t>(tail++)] = yt * cr + xt;
 #ifdef STANDALONE_SOLVER
@@ -674,9 +714,9 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
 
                         if (currn == orign &&
                             (xt == x || yt == y ||
-                             usage.blocks->whichblock[static_cast<std::size_t>(yt * cr + xt)] ==
-                             usage.blocks->whichblock[static_cast<std::size_t>(y * cr + x)] ||
-                             (!usage.diag.empty() &&
+                             blocks->whichblock[static_cast<std::size_t>(yt * cr + xt)] ==
+                             blocks->whichblock[static_cast<std::size_t>(y * cr + x)] ||
+                             (!diag.empty() &&
                               ((ondiag0(cr, yt * cr + xt) && ondiag0(cr, y * cr + x)) ||
                                (ondiag1(cr, yt * cr + xt) && ondiag1(cr, y * cr + x)))))) {
 #ifdef STANDALONE_SOLVER
@@ -697,7 +737,7 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
                                             solver_recurse_depth * 4, "", orign, 1 + xt, 1 + yt);
                             }
 #endif
-                            usage.cube_at(xt, yt, orign) = 0;
+                            cube_at(xt, yt, orign) = 0;
                             return 1;
                         }
                     }
@@ -708,13 +748,12 @@ int solver_forcing(SolverUsage &usage, SolverScratch &scratch) {
     return 0;
 }
 
-int solver_killer_minmax(SolverUsage &usage, const BlockStructure &cages,
-                         const std::vector<digit> &clues, int b
+int SolverUsage::solver_killer_minmax(const BlockStructure &cages,
+                                      const std::vector<digit> &clues, int b
 #ifdef STANDALONE_SOLVER
-                         , const char *extra
+                                      , const char *extra
 #endif
-                         ) {
-    int cr = usage.cr;
+                                      ) {
     int ret = 0;
     int nsquares = cages.nr_squares[static_cast<std::size_t>(b)];
 
@@ -724,18 +763,18 @@ int solver_killer_minmax(SolverUsage &usage, const BlockStructure &cages,
     for (int i = 0; i < nsquares; ++i) {
         int x = bptr[i];
         for (int n = 1; n <= cr; ++n) {
-            if (!usage.cube2(x, n)) continue;
+            if (!cube2(x, n)) continue;
             int maxval = 0, minval = 0;
             for (int j = 0; j < nsquares; ++j) {
                 if (i == j) continue;
                 int y = bptr[j];
                 for (int m = 1; m <= cr; ++m)
-                    if (usage.cube2(y, m)) { minval += m; break; }
+                    if (cube2(y, m)) { minval += m; break; }
                 for (int m = cr; m > 0; --m)
-                    if (usage.cube2(y, m)) { maxval += m; break; }
+                    if (cube2(y, m)) { maxval += m; break; }
             }
             if (maxval + n < clues[static_cast<std::size_t>(b)]) {
-                usage.cube2(x, n) = 0;
+                cube2(x, n) = 0;
                 ret = 1;
 #ifdef STANDALONE_SOLVER
                 if (solver_show_working)
@@ -745,7 +784,7 @@ int solver_killer_minmax(SolverUsage &usage, const BlockStructure &cages,
 #endif
             }
             if (minval + n > clues[static_cast<std::size_t>(b)]) {
-                usage.cube2(x, n) = 0;
+                cube2(x, n) = 0;
                 ret = 1;
 #ifdef STANDALONE_SOLVER
                 if (solver_show_working)
@@ -759,13 +798,12 @@ int solver_killer_minmax(SolverUsage &usage, const BlockStructure &cages,
     return ret;
 }
 
-int solver_killer_sums(SolverUsage &usage, int b, const BlockStructure &cages,
-                       int clue, bool cage_is_region
+int SolverUsage::solver_killer_sums(int b, const BlockStructure &cages,
+                                    int clue, bool cage_is_region
 #ifdef STANDALONE_SOLVER
-                       , const char *cage_type
+                                    , const char *cage_type
 #endif
-                       ) {
-    int cr = usage.cr;
+                                    ) {
     int nsquares = cages.nr_squares[static_cast<std::size_t>(b)];
 
     if (clue == 0) {
@@ -787,15 +825,15 @@ int solver_killer_sums(SolverUsage &usage, int b, const BlockStructure &cages,
         int known_row = -1, known_col = -1, known_block = -1;
         for (int i = 0; i < nsquares; ++i) {
             int x = bptr[i];
-            assert(usage.grid[x] == 0);
+            assert(grid[x] == 0);
             if (i == 0) {
                 known_row = x / cr;
                 known_col = x % cr;
-                known_block = usage.blocks->whichblock[static_cast<std::size_t>(x)];
+                known_block = blocks->whichblock[static_cast<std::size_t>(x)];
             } else {
                 if (known_row != x / cr) known_row = -1;
                 if (known_col != x % cr) known_col = -1;
-                if (known_block != usage.blocks->whichblock[static_cast<std::size_t>(x)]) known_block = -1;
+                if (known_block != blocks->whichblock[static_cast<std::size_t>(x)]) known_block = -1;
             }
         }
         if (known_block == -1 && known_col == -1 && known_row == -1)
@@ -828,7 +866,7 @@ int solver_killer_sums(SolverUsage &usage, int b, const BlockStructure &cages,
             unsigned long square_bits = bits;
             int x = bptr[j];
             for (int n = 1; n <= cr; ++n)
-                if (!usage.cube2(x, n))
+                if (!cube2(x, n))
                     square_bits &= ~(1UL << n);
             if (square_bits == 0) break;
         }
@@ -842,9 +880,9 @@ int solver_killer_sums(SolverUsage &usage, int b, const BlockStructure &cages,
     for (int i = 0; i < nsquares; ++i) {
         int x = bptr[i];
         for (int n = 1; n <= cr; ++n) {
-            if (!usage.cube2(x, n)) continue;
+            if (!cube2(x, n)) continue;
             if ((possible_addends & (1UL << n)) == 0) {
-                usage.cube2(x, n) = 0;
+                cube2(x, n) = 0;
                 ret = 1;
 #ifdef STANDALONE_SOLVER
                 if (solver_show_working) {
@@ -860,19 +898,19 @@ int solver_killer_sums(SolverUsage &usage, int b, const BlockStructure &cages,
     return ret;
 }
 
-int filter_whole_cages(const SolverUsage &usage, int *squares, int n, int &filtered_sum) {
+int SolverUsage::filter_whole_cages(int *squares, int n, int &filtered_sum) const {
     filtered_sum = 0;
     int j = 0;
     for (int i = 0; i < n; ++i) {
-        if (usage.grid[squares[i]])
-            filtered_sum += usage.grid[squares[i]];
+        if (grid[squares[i]])
+            filtered_sum += grid[squares[i]];
         else
             squares[j++] = squares[i];
     }
     n = j;
 
     int off = 0;
-    const auto &kb = *usage.kblocks;
+    const auto &kb = *kblocks;
     for (int b = 0; b < kb.nr_blocks && off < n; ++b) {
         int b_squares = kb.nr_squares[static_cast<std::size_t>(b)];
         if (b_squares == 0) continue;
@@ -895,7 +933,7 @@ int filter_whole_cages(const SolverUsage &usage, int *squares, int n, int &filte
         std::memmove(squares + off, squares + off + matched,
                      static_cast<std::size_t>(n - off - matched) * sizeof(*squares));
         n -= matched;
-        filtered_sum += usage.kclues[static_cast<std::size_t>(b)];
+        filtered_sum += kclues[static_cast<std::size_t>(b)];
     }
     assert(off == n);
     return off;
@@ -962,7 +1000,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                     impossible = true;
                     break;
                 }
-                solver_place(usage, x, y, n);
+                usage.solver_place(x, y, n);
             }
         }
     }
@@ -977,7 +1015,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.blk[static_cast<std::size_t>(b * cr + n - 1)]) {
                     for (int i = 0; i < cr; ++i)
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos2(bptr[i], n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "positional elimination, %d in block %s",
                                           n, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
@@ -1000,7 +1038,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                     int x = kb.block(b)[i];
                     int t = usage.grid[x];
                     if (t == 0) continue;
-                    remove_from_block(kb, b, x);
+                    kb.remove_from_block(b, x);
                     if (t > usage.kclues[static_cast<std::size_t>(b)]) {
                         diff = DIFF_IMPOSSIBLE;
                         impossible = true;
@@ -1022,7 +1060,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                     int sq = kb.block(b)[0];
                     int x = sq % cr, y = sq / cr;
                     if (!usage.cube_at(x, y, v)) { diff = DIFF_IMPOSSIBLE; impossible = true; break; }
-                    solver_place(usage, x, y, v);
+                    usage.solver_place(x, y, v);
 #ifdef STANDALONE_SOLVER
                     if (solver_show_working) {
                         std::printf("%*s  placing %d at (%d,%d)\n",
@@ -1051,10 +1089,10 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                     int sum = cr * (cr + 1) / 2;
                     int n_extra = ec.nr_blocks;
                     int *extra_list = ec.block(n_extra);
-                    std::memcpy(extra_list, region, static_cast<std::size_t>(cr) * sizeof(*extra_list));
+                    std::copy_n(region, cr, extra_list);
 
                     int filtered = 0;
-                    int nsquares = filter_whole_cages(usage, extra_list, cr, filtered);
+                    int nsquares = usage.filter_whole_cages(extra_list, cr, filtered);
                     sum -= filtered;
                     if (nsquares == cr || nsquares == 0) continue;
                     if (dlev.maxdiff >= DIFF_RECURSIVE) {
@@ -1070,7 +1108,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         if (sum > cr) { diff = DIFF_IMPOSSIBLE; impossible = true; break; }
                         int x = extra_list[0] % cr, y = extra_list[0] / cr;
                         if (!usage.cube_at(x, y, sum)) { diff = DIFF_IMPOSSIBLE; impossible = true; break; }
-                        solver_place(usage, x, y, sum);
+                        usage.solver_place(x, y, sum);
                         changed = true;
 #ifdef STANDALONE_SOLVER
                         if (solver_show_working) {
@@ -1087,7 +1125,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         if (kb.whichblock[static_cast<std::size_t>(extra_list[x])] != b) break;
                     if (x == nsquares) {
                         assert(kb.nr_squares[static_cast<std::size_t>(b)] > nsquares);
-                        split_block(kb, extra_list, nsquares);
+                        kb.split_block(extra_list, nsquares);
                         assert(kb.nr_squares[static_cast<std::size_t>(kb.nr_blocks - 1)] == nsquares);
                         usage.kclues[static_cast<std::size_t>(kb.nr_blocks - 1)] = static_cast<digit>(sum);
                         usage.kclues[static_cast<std::size_t>(b)] =
@@ -1111,7 +1149,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             const auto &kb = *usage.kblocks;
             const auto &ec = *usage.extra_cages;
             for (int b = 0; b < kb.nr_blocks; ++b) {
-                int ret = solver_killer_minmax(usage, kb, usage.kclues, b
+                int ret = usage.solver_killer_minmax(kb, usage.kclues, b
 #ifdef STANDALONE_SOLVER
                                                , ""
 #endif
@@ -1121,7 +1159,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             }
             if (impossible) break;
             for (int b = 0; b < ec.nr_blocks; ++b) {
-                int ret = solver_killer_minmax(usage, ec, usage.extra_clues, b
+                int ret = usage.solver_killer_minmax(ec, usage.extra_clues, b
 #ifdef STANDALONE_SOLVER
                                                , "using deduced cages"
 #endif
@@ -1141,7 +1179,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             const auto &kb = *usage.kblocks;
             const auto &ec = *usage.extra_cages;
             for (int b = 0; b < kb.nr_blocks; ++b) {
-                int ret = solver_killer_sums(usage, b, kb, usage.kclues[static_cast<std::size_t>(b)], true
+                int ret = usage.solver_killer_sums(b, kb, usage.kclues[static_cast<std::size_t>(b)], true
 #ifdef STANDALONE_SOLVER
                                              , "regular clues"
 #endif
@@ -1151,7 +1189,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             }
             if (impossible) break;
             for (int b = 0; b < ec.nr_blocks; ++b) {
-                int ret = solver_killer_sums(usage, b, ec, usage.extra_clues[static_cast<std::size_t>(b)], false
+                int ret = usage.solver_killer_sums(b, ec, usage.extra_clues[static_cast<std::size_t>(b)], false
 #ifdef STANDALONE_SOLVER
                                              , "deduced clues"
 #endif
@@ -1171,7 +1209,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.row[static_cast<std::size_t>(y * cr + n - 1)]) {
                     for (int x = 0; x < cr; ++x)
                         scratch.indexlist[static_cast<std::size_t>(x)] = usage.cubepos(x, y, n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "positional elimination, %d in row %d", n, 1 + y
 #endif
@@ -1190,7 +1228,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.col[static_cast<std::size_t>(x * cr + n - 1)]) {
                     for (int y = 0; y < cr; ++y)
                         scratch.indexlist[static_cast<std::size_t>(y)] = usage.cubepos(x, y, n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "positional elimination, %d in column %d", n, 1 + x
 #endif
@@ -1209,7 +1247,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.diag[static_cast<std::size_t>(n - 1)]) {
                     for (int i = 0; i < cr; ++i)
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos2(diag0(cr, i), n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "positional elimination, %d in \\-diagonal", n
 #endif
@@ -1225,7 +1263,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.diag[static_cast<std::size_t>(cr + n - 1)]) {
                     for (int i = 0; i < cr; ++i)
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos2(diag1(cr, i), n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "positional elimination, %d in /-diagonal", n
 #endif
@@ -1244,7 +1282,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                 if (!usage.grid[y * cr + x]) {
                     for (int n = 1; n <= cr; ++n)
                         scratch.indexlist[static_cast<std::size_t>(n - 1)] = usage.cubepos(x, y, n);
-                    int ret = solver_elim(usage, scratch.indexlist.data()
+                    int ret = usage.solver_elim(scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                           , "numeric elimination at (%d,%d)", 1 + x, 1 + y
 #endif
@@ -1271,13 +1309,13 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos(i, y, n);
                         scratch.indexlist2[static_cast<std::size_t>(i)] = usage.cubepos2(bptr[i], n);
                     }
-                    if (solver_intersect(usage, scratch.indexlist.data(), scratch.indexlist2.data()
+                    if (usage.solver_intersect(scratch.indexlist.data(), scratch.indexlist2.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in row %d vs block %s",
                                          n, 1 + y, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
 #endif
                                          ) ||
-                        solver_intersect(usage, scratch.indexlist2.data(), scratch.indexlist.data()
+                        usage.solver_intersect(scratch.indexlist2.data(), scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in block %s vs row %d",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str(), 1 + y
@@ -1304,13 +1342,13 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos(x, i, n);
                         scratch.indexlist2[static_cast<std::size_t>(i)] = usage.cubepos2(bptr[i], n);
                     }
-                    if (solver_intersect(usage, scratch.indexlist.data(), scratch.indexlist2.data()
+                    if (usage.solver_intersect(scratch.indexlist.data(), scratch.indexlist2.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in column %d vs block %s",
                                          n, 1 + x, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
 #endif
                                          ) ||
-                        solver_intersect(usage, scratch.indexlist2.data(), scratch.indexlist.data()
+                        usage.solver_intersect(scratch.indexlist2.data(), scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in block %s vs column %d",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str(), 1 + x
@@ -1336,13 +1374,13 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos2(diag0(cr, i), n);
                         scratch.indexlist2[static_cast<std::size_t>(i)] = usage.cubepos2(bptr[i], n);
                     }
-                    if (solver_intersect(usage, scratch.indexlist.data(), scratch.indexlist2.data()
+                    if (usage.solver_intersect(scratch.indexlist.data(), scratch.indexlist2.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in \\-diagonal vs block %s",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
 #endif
                                          ) ||
-                        solver_intersect(usage, scratch.indexlist2.data(), scratch.indexlist.data()
+                        usage.solver_intersect(scratch.indexlist2.data(), scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in block %s vs \\-diagonal",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
@@ -1366,13 +1404,13 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                         scratch.indexlist[static_cast<std::size_t>(i)] = usage.cubepos2(diag1(cr, i), n);
                         scratch.indexlist2[static_cast<std::size_t>(i)] = usage.cubepos2(bptr[i], n);
                     }
-                    if (solver_intersect(usage, scratch.indexlist.data(), scratch.indexlist2.data()
+                    if (usage.solver_intersect(scratch.indexlist.data(), scratch.indexlist2.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in /-diagonal vs block %s",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
 #endif
                                          ) ||
-                        solver_intersect(usage, scratch.indexlist2.data(), scratch.indexlist.data()
+                        usage.solver_intersect(scratch.indexlist2.data(), scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                          , "intersectional analysis, %d in block %s vs /-diagonal",
                                          n, blocks.blocknames[static_cast<std::size_t>(b)].c_str()
@@ -1395,7 +1433,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int i = 0; i < cr; ++i)
                 for (int n = 1; n <= cr; ++n)
                     scratch.indexlist[static_cast<std::size_t>(i * cr + n - 1)] = usage.cubepos2(bptr[i], n);
-            int ret = solver_set(usage, scratch, scratch.indexlist.data()
+            int ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                  , "set elimination, block %s",
                                  blocks.blocknames[static_cast<std::size_t>(b)].c_str()
@@ -1412,7 +1450,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int x = 0; x < cr; ++x)
                 for (int n = 1; n <= cr; ++n)
                     scratch.indexlist[static_cast<std::size_t>(x * cr + n - 1)] = usage.cubepos(x, y, n);
-            int ret = solver_set(usage, scratch, scratch.indexlist.data()
+            int ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                  , "set elimination, row %d", 1 + y
 #endif
@@ -1428,7 +1466,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int y = 0; y < cr; ++y)
                 for (int n = 1; n <= cr; ++n)
                     scratch.indexlist[static_cast<std::size_t>(y * cr + n - 1)] = usage.cubepos(x, y, n);
-            int ret = solver_set(usage, scratch, scratch.indexlist.data()
+            int ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                  , "set elimination, column %d", 1 + x
 #endif
@@ -1443,7 +1481,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int i = 0; i < cr; ++i)
                 for (int n = 1; n <= cr; ++n)
                     scratch.indexlist[static_cast<std::size_t>(i * cr + n - 1)] = usage.cubepos2(diag0(cr, i), n);
-            int ret = solver_set(usage, scratch, scratch.indexlist.data()
+            int ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                  , "set elimination, \\-diagonal"
 #endif
@@ -1454,7 +1492,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int i = 0; i < cr; ++i)
                 for (int n = 1; n <= cr; ++n)
                     scratch.indexlist[static_cast<std::size_t>(i * cr + n - 1)] = usage.cubepos2(diag1(cr, i), n);
-            ret = solver_set(usage, scratch, scratch.indexlist.data()
+            ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                              , "set elimination, /-diagonal"
 #endif
@@ -1470,7 +1508,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
             for (int y = 0; y < cr; ++y)
                 for (int x = 0; x < cr; ++x)
                     scratch.indexlist[static_cast<std::size_t>(y * cr + x)] = usage.cubepos(x, y, n);
-            int ret = solver_set(usage, scratch, scratch.indexlist.data()
+            int ret = usage.solver_set(scratch, scratch.indexlist.data()
 #ifdef STANDALONE_SOLVER
                                  , "positional set elimination, number %d", n
 #endif
@@ -1482,7 +1520,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
         if (impossible) break;
 
         // Forcing chains
-        if (solver_forcing(usage, scratch)) {
+        if (usage.solver_forcing(scratch)) {
             diff = std::max(diff, static_cast<int>(DIFF_EXTREME));
             continue;
         }
@@ -1554,7 +1592,7 @@ void solver(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
 #endif
 
                     if (diff == DIFF_IMPOSSIBLE && dlev.diff != DIFF_IMPOSSIBLE)
-                        std::memcpy(grid, outgrid.data(), static_cast<std::size_t>(cr * cr));
+                        std::copy_n(outgrid.data(), cr * cr, grid);
 
                     if (dlev.diff == DIFF_AMBIGUOUS)
                         diff = DIFF_AMBIGUOUS;
@@ -1711,7 +1749,7 @@ bool gridgen_real(GridgenUsage &usage, digit *grid, int &steps) {
 
 bool gridgen(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
              bool xtype, digit *grid, Random rs, int maxsteps) {
-    std::memset(grid, 0, static_cast<std::size_t>(cr * cr));
+    std::fill_n(grid, cr * cr, digit{0});
     GridgenUsage usage(cr, blocks, kblocks, xtype, grid, rs);
 
     for (int x = 0; x < cr; ++x)
@@ -1732,10 +1770,12 @@ bool gridgen(int cr, const BlockStructure &blocks, const BlockStructure *kblocks
     return gridgen_real(usage, grid, maxsteps);
 }
 
-int check_killer_cage_sum(const BlockStructure &kblocks, const digit *kgrid,
-                          const digit *grid, int blk) {
-    int n_squares = kblocks.nr_squares[static_cast<std::size_t>(blk)];
-    const int *bptr = kblocks.block(blk);
+} // namespace
+
+int BlockStructure::check_killer_cage_sum(const digit *kgrid,
+                                          const digit *grid, int blk) const {
+    int n_squares = nr_squares[static_cast<std::size_t>(blk)];
+    const int *bptr = block(blk);
     int sum = 0, clue = 0;
 
     for (int i = 0; i < n_squares; ++i) {
@@ -1750,6 +1790,8 @@ int check_killer_cage_sum(const BlockStructure &kblocks, const digit *kgrid,
     assert(clue != 0);
     return sum == clue ? 1 : 0;
 }
+
+namespace {
 
 bool check_valid(int cr, const BlockStructure &blocks, const BlockStructure *kblocks,
                  const digit *kgrid, bool xtype, const digit *grid) {
@@ -1794,7 +1836,7 @@ bool check_valid(int cr, const BlockStructure &blocks, const BlockStructure *kbl
                     used[static_cast<std::size_t>(d - 1)] = 1;
                 }
             }
-            if (kgrid && check_killer_cage_sum(*kblocks, kgrid, grid, i) != 1)
+            if (kgrid && kblocks->check_killer_cage_sum(kgrid, grid, i) != 1)
                 return false;
         }
     }
@@ -1892,35 +1934,23 @@ void dsf_to_blocks(DisjointSet &dsf, BlockStructure &blocks, int min_expected, i
     blocks.nr_blocks = nb;
 }
 
-void c_dsf_to_blocks(DSF *dsf, BlockStructure &blocks, int min_expected, int max_expected) {
-    int cr = blocks.c * blocks.r, area = cr * cr;
-    int nb = 0;
-    std::fill(blocks.whichblock.begin(), blocks.whichblock.end(), -1);
-    for (int i = 0; i < area; ++i) {
-        int j = dsf_canonify(dsf, i);
-        if (blocks.whichblock[static_cast<std::size_t>(j)] < 0)
-            blocks.whichblock[static_cast<std::size_t>(j)] = nb++;
-        blocks.whichblock[static_cast<std::size_t>(i)] = blocks.whichblock[static_cast<std::size_t>(j)];
+} // namespace
+
+void BlockStructure::make_blocks_from_whichblock() {
+    for (int i = 0; i < nr_blocks; ++i) {
+        block(i)[max_nr_squares - 1] = 0;
+        nr_squares[static_cast<std::size_t>(i)] = 0;
     }
-    assert(nb >= min_expected && nb <= max_expected);
-    (void)min_expected;
-    (void)max_expected;
-    blocks.nr_blocks = nb;
+    for (int i = 0; i < area; ++i) {
+        int b = whichblock[static_cast<std::size_t>(i)];
+        int j = block(b)[max_nr_squares - 1]++;
+        assert(j < max_nr_squares);
+        block(b)[j] = i;
+        nr_squares[static_cast<std::size_t>(b)]++;
+    }
 }
 
-void make_blocks_from_whichblock(BlockStructure &blocks) {
-    for (int i = 0; i < blocks.nr_blocks; ++i) {
-        blocks.block(i)[blocks.max_nr_squares - 1] = 0;
-        blocks.nr_squares[static_cast<std::size_t>(i)] = 0;
-    }
-    for (int i = 0; i < blocks.area; ++i) {
-        int b = blocks.whichblock[static_cast<std::size_t>(i)];
-        int j = blocks.block(b)[blocks.max_nr_squares - 1]++;
-        assert(j < blocks.max_nr_squares);
-        blocks.block(b)[j] = i;
-        blocks.nr_squares[static_cast<std::size_t>(b)]++;
-    }
-}
+namespace {
 
 void encode_block_structure_desc(std::string &out, const BlockStructure &blocks) {
     int cr = blocks.c * blocks.r;
@@ -2010,44 +2040,46 @@ std::string encode_puzzle_desc(const Params &params, const digit *grid,
     return desc;
 }
 
-void merge_blocks(BlockStructure &b, int n1, int n2) {
+} // namespace
+
+void BlockStructure::merge_blocks(int n1, int n2) {
     if (n2 < n1) std::swap(n1, n2);
 
-    int n1_cnt = b.nr_squares[static_cast<std::size_t>(n1)];
-    int n2_cnt = b.nr_squares[static_cast<std::size_t>(n2)];
+    int n1_cnt = nr_squares[static_cast<std::size_t>(n1)];
+    int n2_cnt = nr_squares[static_cast<std::size_t>(n2)];
     for (int i = 0; i < n2_cnt; ++i)
-        b.whichblock[static_cast<std::size_t>(b.block(n2)[i])] = n1;
-    std::memcpy(b.block(n1) + n1_cnt, b.block(n2), static_cast<std::size_t>(n2_cnt) * sizeof(int));
-    b.nr_squares[static_cast<std::size_t>(n1)] += n2_cnt;
+        whichblock[static_cast<std::size_t>(block(n2)[i])] = n1;
+    std::copy_n(block(n2), n2_cnt, block(n1) + n1_cnt);
+    nr_squares[static_cast<std::size_t>(n1)] += n2_cnt;
 
-    int last = b.nr_blocks - 1;
+    int last = nr_blocks - 1;
     if (n2 != last) {
-        int last_cnt = b.nr_squares[static_cast<std::size_t>(last)];
-        std::memcpy(b.block(n2), b.block(last), static_cast<std::size_t>(last_cnt) * sizeof(int));
+        int last_cnt = nr_squares[static_cast<std::size_t>(last)];
+        std::copy_n(block(last), last_cnt, block(n2));
         for (int i = 0; i < last_cnt; ++i)
-            b.whichblock[static_cast<std::size_t>(b.block(last)[i])] = n2;
-        b.nr_squares[static_cast<std::size_t>(n2)] = last_cnt;
+            whichblock[static_cast<std::size_t>(block(last)[i])] = n2;
+        nr_squares[static_cast<std::size_t>(n2)] = last_cnt;
     }
-    b.nr_blocks = last;
+    nr_blocks = last;
 }
 
-bool merge_some_cages(BlockStructure &b, int cr, const digit *grid, Random rs) {
+bool BlockStructure::merge_some_cages(int cr, const digit *grid, Random rs) {
     struct Pair { int b1, b2; };
     std::vector<Pair> pairs;
 
-    for (int i = 0; i < b.nr_blocks; ++i) {
-        for (int j = i + 1; j < b.nr_blocks; ++j) {
-            if (b.nr_squares[static_cast<std::size_t>(i)] +
-                b.nr_squares[static_cast<std::size_t>(j)] > b.max_nr_squares)
+    for (int i = 0; i < nr_blocks; ++i) {
+        for (int j = i + 1; j < nr_blocks; ++j) {
+            if (nr_squares[static_cast<std::size_t>(i)] +
+                nr_squares[static_cast<std::size_t>(j)] > max_nr_squares)
                 continue;
-            const int *bptr = b.block(i);
-            for (int k = 0; k < b.nr_squares[static_cast<std::size_t>(i)]; ++k) {
+            const int *bptr = block(i);
+            for (int k = 0; k < nr_squares[static_cast<std::size_t>(i)]; ++k) {
                 int xy = bptr[k];
                 int y = xy / cr, x = xy % cr;
-                if ((y > 0 && b.whichblock[static_cast<std::size_t>(xy - cr)] == j) ||
-                    (y + 1 < cr && b.whichblock[static_cast<std::size_t>(xy + cr)] == j) ||
-                    (x > 0 && b.whichblock[static_cast<std::size_t>(xy - 1)] == j) ||
-                    (x + 1 < cr && b.whichblock[static_cast<std::size_t>(xy + 1)] == j)) {
+                if ((y > 0 && whichblock[static_cast<std::size_t>(xy - cr)] == j) ||
+                    (y + 1 < cr && whichblock[static_cast<std::size_t>(xy + cr)] == j) ||
+                    (x > 0 && whichblock[static_cast<std::size_t>(xy - 1)] == j) ||
+                    (x + 1 < cr && whichblock[static_cast<std::size_t>(xy + 1)] == j)) {
                     pairs.push_back({i, j});
                     break;
                 }
@@ -2063,34 +2095,36 @@ bool merge_some_cages(BlockStructure &b, int cr, const digit *grid, Random rs) {
         pairs.pop_back();
 
         unsigned int digits_found = 0;
-        const int *p1 = b.block(n1);
-        for (int i = 0; i < b.nr_squares[static_cast<std::size_t>(n1)]; ++i)
+        const int *p1 = block(n1);
+        for (int i = 0; i < nr_squares[static_cast<std::size_t>(n1)]; ++i)
             digits_found |= 1U << grid[p1[i]];
-        const int *p2 = b.block(n2);
+        const int *p2 = block(n2);
         int i = 0;
-        for (; i < b.nr_squares[static_cast<std::size_t>(n2)]; ++i)
+        for (; i < nr_squares[static_cast<std::size_t>(n2)]; ++i)
             if (digits_found & (1U << grid[p2[i]])) break;
-        if (i != b.nr_squares[static_cast<std::size_t>(n2)]) continue;
+        if (i != nr_squares[static_cast<std::size_t>(n2)]) continue;
 
-        merge_blocks(b, n1, n2);
+        merge_blocks(n1, n2);
         return true;
     }
     return false;
 }
 
-void compute_kclues(const BlockStructure &cages, digit *kclues, const digit *grid, int area) {
-    std::memset(kclues, 0, static_cast<std::size_t>(area) * sizeof(*kclues));
-    for (int i = 0; i < cages.nr_blocks; ++i) {
+void BlockStructure::compute_kclues(digit *kclues, const digit *grid, int area_) const {
+    std::fill_n(kclues, area_, digit{0});
+    for (int i = 0; i < nr_blocks; ++i) {
         int sum = 0;
-        for (int j = 0; j < area; ++j)
-            if (cages.whichblock[static_cast<std::size_t>(j)] == i) sum += grid[j];
+        for (int j = 0; j < area_; ++j)
+            if (whichblock[static_cast<std::size_t>(j)] == i) sum += grid[j];
         int j = 0;
-        for (; j < area; ++j)
-            if (cages.whichblock[static_cast<std::size_t>(j)] == i) break;
-        assert(j != area);
+        for (; j < area_; ++j)
+            if (whichblock[static_cast<std::size_t>(j)] == i) break;
+        assert(j != area_);
         kclues[j] = static_cast<digit>(sum);
     }
 }
+
+namespace {
 
 BlockStructure gen_killer_cages(int cr, Random rs, bool remove_singletons) {
     int area = cr * cr;
@@ -2123,7 +2157,7 @@ BlockStructure gen_killer_cages(int cr, Random rs, bool remove_singletons) {
     }
 
     b.nr_blocks = nr;
-    make_blocks_from_whichblock(b);
+    b.make_blocks_from_whichblock();
 
     int check_s = 0;
     for (int x = 0; x < b.nr_blocks; ++x)
@@ -2149,7 +2183,7 @@ BlockStructure gen_killer_cages(int cr, Random rs, bool remove_singletons) {
 
             if (b.nr_squares[static_cast<std::size_t>(other)] == 1) --n_singletons;
             --n_singletons;
-            merge_blocks(b, n, other);
+            b.merge_blocks(n, other);
             if (n < other) ++n;
         }
         assert(n_singletons == 0);
@@ -2527,9 +2561,8 @@ void draw_number(Drawing dr, DrawState &ds, const State &state, int x, int y, in
     dr.update(cx, cy, cw, ch);
 
     ds.grid[idx] = state.grid[idx];
-    std::memcpy(ds.pencil.data() + idx * static_cast<std::size_t>(cr),
-                state.pencil.data() + idx * static_cast<std::size_t>(cr),
-                static_cast<std::size_t>(cr));
+    std::copy_n(state.pencil.data() + idx * static_cast<std::size_t>(cr),
+                cr, ds.pencil.data() + idx * static_cast<std::size_t>(cr));
     ds.hl[idx] = static_cast<unsigned char>(hl);
 }
 
@@ -2819,15 +2852,14 @@ public:
         int coords[16];
         while (true) {
             if (r == 1) {
-                DSF *dsf = divvy_rectangle(cr, cr, cr, rs.raw());
-                c_dsf_to_blocks(dsf, blocks, cr, cr);
-                dsf_free(dsf);
+                DisjointSet dsf = divvy_rectangle(cr, cr, cr, rs.raw());
+                dsf_to_blocks(dsf, blocks, cr, cr);
             } else {
                 for (int y = 0; y < cr; ++y)
                     for (int x = 0; x < cr; ++x)
                         blocks.whichblock[static_cast<std::size_t>(y * cr + x)] = (y / c) * c + (x / r);
             }
-            make_blocks_from_whichblock(blocks);
+            blocks.make_blocks_from_whichblock();
 
             if (params.killer)
                 kblocks = gen_killer_cages(cr, rs, params.kdiff > DIFF_KSINGLE);
@@ -2846,20 +2878,20 @@ public:
 
                 grid2 = grid;
                 while (true) {
-                    compute_kclues(*kblocks, kgrid.data(), grid2.data(), area);
+                    kblocks->compute_kclues(kgrid.data(), grid2.data(), area);
                     std::fill(grid.begin(), grid.end(), 0);
                     solver(cr, blocks, &*kblocks, params.xtype, grid.data(), kgrid.data(), dlev);
 
                     if (dlev.diff == dlev.maxdiff && dlev.kdiff == dlev.maxkdiff) {
                         ntries = 0;
                         good_cages = *kblocks;
-                        if (!merge_some_cages(*kblocks, cr, grid2.data(), rs))
+                        if (!kblocks->merge_some_cages(cr, grid2.data(), rs))
                             break;
                     } else if (dlev.diff > dlev.maxdiff || dlev.kdiff > dlev.maxkdiff) {
                         if (++ntries > 50) break;
                         if (good_cages) {
                             kblocks = *good_cages;
-                            if (!merge_some_cages(*kblocks, cr, grid2.data(), rs))
+                            if (!kblocks->merge_some_cages(cr, grid2.data(), rs))
                                 break;
                         } else {
                             if (!last_cages) break;
@@ -2868,13 +2900,13 @@ public:
                         }
                     } else {
                         last_cages = *kblocks;
-                        if (!merge_some_cages(*kblocks, cr, grid2.data(), rs))
+                        if (!kblocks->merge_some_cages(cr, grid2.data(), rs))
                             break;
                     }
                 }
                 if (good_cages) {
                     kblocks = std::move(*good_cages);
-                    compute_kclues(*kblocks, kgrid.data(), grid2.data(), area);
+                    kblocks->compute_kclues(kgrid.data(), grid2.data(), area);
                     std::fill(grid.begin(), grid.end(), 0);
                     break;
                 }
@@ -2997,7 +3029,7 @@ public:
                     state->blocks->whichblock[static_cast<std::size_t>(y * cr + x)] =
                         (y / c) * c + (x / r);
         }
-        make_blocks_from_whichblock(*state->blocks);
+        state->blocks->make_blocks_from_whichblock();
 
         if (params.killer) {
             assert(*desc == ',');
@@ -3007,7 +3039,7 @@ public:
             assert(err == nullptr);
             (void)err;
             dsf_to_blocks(dsf, *state->kblocks, cr, area);
-            make_blocks_from_whichblock(*state->kblocks);
+            state->kblocks->make_blocks_from_whichblock();
 
             assert(*desc == ',');
             ++desc;
@@ -3391,8 +3423,8 @@ public:
                     highlight |= 16;
 
                 if (d && state.kblocks) {
-                    if (check_killer_cage_sum(*state.kblocks, state.kgrid.data(), state.grid.data(),
-                                              state.kblocks->whichblock[static_cast<std::size_t>(y * cr + x)]) == 0)
+                    if (state.kblocks->check_killer_cage_sum(state.kgrid.data(), state.grid.data(),
+                                                             state.kblocks->whichblock[static_cast<std::size_t>(y * cr + x)]) == 0)
                         highlight |= 32;
                 }
 
@@ -3441,17 +3473,17 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int cr = state.cr;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         DrawState ds;
         ds.tilesize = tilesize;
         int ts = ds.tilesize;
         int bd = ds.border();
 
-        print_line_width(dr.raw(), 3 * ts / 40);
+        dr.print_line_width( 3 * ts / 40);
         dr.rect_outline(bd, bd, cr * ts, cr * ts, ink);
 
         if (state.xtype) {
-            int xhighlight = print_grey_colour(dr.raw(), 0.90f);
+            int xhighlight = dr.print_grey_colour( 0.90f);
             for (int i = 0; i < cr; ++i)
                 dr.rect(bd + i * ts, bd + i * ts, ts, ts, xhighlight);
             for (int i = 0; i < cr; ++i)
@@ -3460,22 +3492,22 @@ public:
         }
 
         for (int x = 1; x < cr; ++x) {
-            print_line_width(dr.raw(), ts / 40);
+            dr.print_line_width( ts / 40);
             dr.line(bd + x * ts, bd, bd + x * ts, bd + cr * ts, ink);
         }
         for (int y = 1; y < cr; ++y) {
-            print_line_width(dr.raw(), ts / 40);
+            dr.print_line_width( ts / 40);
             dr.line(bd, bd + y * ts, bd + cr * ts, bd + y * ts, ink);
         }
 
-        print_line_width(dr.raw(), 3 * ts / 40);
+        dr.print_line_width( 3 * ts / 40);
         outline_block_structure(dr, ds, state, *state.blocks, ink, 0);
 
         if (state.kblocks) {
-            print_line_width(dr.raw(), ts / 40);
-            print_line_dotted(dr.raw(), true);
+            dr.print_line_width( ts / 40);
+            dr.print_line_dotted( true);
             outline_block_structure(dr, ds, state, *state.kblocks, ink, 5 * ts / 40);
-            print_line_dotted(dr.raw(), false);
+            dr.print_line_dotted( false);
             for (int y = 0; y < cr; ++y) {
                 for (int x = 0; x < cr; ++x) {
                     digit kd = state.kgrid[static_cast<std::size_t>(y * cr + x)];
@@ -3517,9 +3549,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             solver_show_working = 1;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", argv[0], p);

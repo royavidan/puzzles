@@ -190,6 +190,8 @@ constexpr std::array<PresetSpec, 12> kBoatsPresets = {{
 
 constexpr std::size_t kDefaultPreset = 7;
 
+struct BoatsRun;
+
 struct State : Cloneable<State, GameState> {
     int w = 0;
     int h = 0;
@@ -201,6 +203,63 @@ struct State : Cloneable<State, GameState> {
     Grid2D<char> grid;
     bool completed = false;
     bool cheated = false;
+
+    std::string boats_text_format() const;
+    SolveStatus boats_count_ships(std::vector<int> *blankcounts,
+                                  std::vector<int> *shipcounts,
+                                  std::vector<int> *errs) const;
+    SolveStatus boats_adjust_ships();
+    bool boats_check_collision(Grid2D<int> *errs) const;
+    SolveStatus boats_check_fleet(std::vector<int> *fleetcount,
+                                  Grid2D<int> *errs) const;
+    int boats_collect_runs(std::vector<BoatsRun> &runs) const;
+    SolveStatus boats_validate_gridclues(Grid2D<int> *errs) const;
+    SolveStatus boats_check_dsf(DisjointSet &dsf,
+                                const std::vector<int> &fleetcount) const;
+    SolveStatus boats_validate_full_state(std::vector<int> *blankcounts,
+                                          std::vector<int> *shipcounts,
+                                          std::vector<int> *fleetcount,
+                                          DisjointSet *dsf);
+    SolveStatus boats_validate_state();
+    int boats_solver_place_water(int x, int y);
+    int boats_solver_place_ship(int x, int y);
+    int boats_solver_initial();
+    int boats_solver_fill_row(int sx, int sy, int ex, int ey, char fill);
+    int boats_solver_check_fill(const std::vector<int> &blankcounts);
+    int boats_solver_check_counts(const std::vector<int> &blankcounts,
+                                  const std::vector<int> &shipcounts);
+    int boats_solver_remove_singles(const std::vector<int> &fleetcount);
+    int boats_solver_centers_trivial(bool &hascenters);
+    int boats_solver_centers_normal(const std::vector<int> &shipcounts);
+    int boats_solver_min_expand_dsf_forward(const std::vector<int> &fleetcount,
+                                            DisjointSet &dsf, int sx, int sy, int d, char ship);
+    int boats_solver_min_expand_dsf_back(const std::vector<int> &fleetcount,
+                                         DisjointSet &dsf, int d, char ship);
+    int boats_solver_min_expand_dsf(const std::vector<int> &fleetcount,
+                                    DisjointSet &dsf);
+    int boats_solver_max_expand_dsf(const std::vector<int> &fleetcount,
+                                    DisjointSet &dsf);
+    int boats_solver_find_max_fleet(const std::vector<int> &shipcounts,
+                                    const std::vector<int> &fleetcount,
+                                    const std::vector<BoatsRun> &runs, int runcount,
+                                    bool simple);
+    int boats_solver_split_runs(const std::vector<int> &fleetcount,
+                                const std::vector<BoatsRun> &runs, int runcount);
+    int boats_solver_shared_diagonals(const std::vector<int> &watercounts,
+                                      const std::vector<int> &shipcounts);
+    int boats_solver_attempt_ship_rows(Grid2D<char> &tmpgrid,
+                                       const std::vector<int> &watercounts);
+    int boats_solver_attempt_water_rows(Grid2D<char> &tmpgrid,
+                                        const std::vector<int> &shipcounts);
+    int boats_solver_centers_attempt(Grid2D<char> &tmpgrid);
+    bool boats_solver_borderclues_fill(const std::vector<int> &blankcounts,
+                                       const std::vector<int> &shipcounts);
+    int boats_solver_borderclues_last();
+    int boats_solve_game(int maxdiff);
+    bool boats_generate_fleet(std::optional<Random> rs,
+                              std::vector<BoatsRun> &runs, std::vector<int> &spaces);
+    void boats_create_borderclues();
+    bool boats_validate_move(int sx, int sy, int ex, int ey, char from, char to) const;
 };
 
 struct UI : GameUI {
@@ -251,8 +310,9 @@ State make_blank_state(int w, int h, int fleet, const std::vector<int> &fleetdat
     return st;
 }
 
-std::string boats_text_format(const State &state) {
-    int w = state.w, h = state.h;
+} // namespace
+
+std::string State::boats_text_format() const {
     int lr = (w * 2) + 2;
     std::string ret(static_cast<std::size_t>(lr * (h + 1)), ' ');
 
@@ -260,19 +320,19 @@ std::string boats_text_format(const State &state) {
         ret[static_cast<std::size_t>(((i + 1) * lr) - 1)] = '\n';
 
     for (int i = 0; i < w; ++i) {
-        if (state.borderclues[static_cast<std::size_t>(i)] != kNoClue)
+        if (borderclues[static_cast<std::size_t>(i)] != kNoClue)
             ret[static_cast<std::size_t>((lr * h) + (i * 2))] =
-                static_cast<char>(state.borderclues[static_cast<std::size_t>(i)] + '0');
+                static_cast<char>(borderclues[static_cast<std::size_t>(i)] + '0');
     }
 
     for (int i = 0; i < h; ++i) {
-        if (state.borderclues[static_cast<std::size_t>(i + w)] != kNoClue)
+        if (borderclues[static_cast<std::size_t>(i + w)] != kNoClue)
             ret[static_cast<std::size_t>(((i + 1) * lr) - 2)] =
-                static_cast<char>(state.borderclues[static_cast<std::size_t>(i + w)] + '0');
+                static_cast<char>(borderclues[static_cast<std::size_t>(i + w)] + '0');
     }
 
     for (int i = 0; i < w * h; ++i) {
-        char ship = (state.gridclues[i] != EMPTY) ? state.gridclues[i] : state.grid[i];
+        char ship = (gridclues[i] != EMPTY) ? gridclues[i] : grid[i];
         char c = '?';
         switch (ship) {
             case EMPTY:       c = '.'; break;
@@ -296,17 +356,15 @@ std::string boats_text_format(const State &state) {
  * Validation and Tools *
  * ******************** */
 
-SolveStatus boats_count_ships(const State &state,
-                              std::vector<int> *blankcounts,
-                              std::vector<int> *shipcounts,
-                              std::vector<int> *errs) {
-    int w = state.w, h = state.h;
+SolveStatus State::boats_count_ships(std::vector<int> *blankcounts,
+                                     std::vector<int> *shipcounts,
+                                     std::vector<int> *errs) const {
     SolveStatus ret = STATUS_COMPLETE;
 
     for (int x = 0; x < w; ++x) {
         int blanks = 0, ships = 0;
         for (int y = 0; y < h; ++y) {
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (v == WATER) ++blanks;
             else if (is_ship(v)) ++ships;
             else if (v == CORRUPT) ret = STATUS_INVALID;
@@ -316,7 +374,7 @@ SolveStatus boats_count_ships(const State &state,
         if (blankcounts) (*blankcounts)[ux] = blanks;
         if (shipcounts) (*shipcounts)[ux] = ships;
 
-        int clue = state.borderclues[ux];
+        int clue = borderclues[ux];
         if (clue == kNoClue) continue;
 
         if (ships > clue || blanks > (h - clue)) {
@@ -333,7 +391,7 @@ SolveStatus boats_count_ships(const State &state,
     for (int y = 0; y < h; ++y) {
         int blanks = 0, ships = 0;
         for (int x = 0; x < w; ++x) {
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (v == WATER) ++blanks;
             else if (is_ship(v)) ++ships;
         }
@@ -342,7 +400,7 @@ SolveStatus boats_count_ships(const State &state,
         if (blankcounts) (*blankcounts)[uy] = blanks;
         if (shipcounts) (*shipcounts)[uy] = ships;
 
-        int clue = state.borderclues[uy];
+        int clue = borderclues[uy];
         if (clue == kNoClue) continue;
 
         if (ships > clue || blanks > (w - clue)) {
@@ -359,16 +417,15 @@ SolveStatus boats_count_ships(const State &state,
     return ret;
 }
 
-SolveStatus boats_adjust_ships(State &state) {
-    int w = state.w, h = state.h;
+SolveStatus State::boats_adjust_ships() {
     int maxships = 0, shipsum = 0, watersum = 0;
     SolveStatus ret = STATUS_COMPLETE;
 
-    for (int i = 0; i < state.fleet; ++i)
-        maxships += state.fleetdata[static_cast<std::size_t>(i)] * (i + 1);
+    for (int i = 0; i < fleet; ++i)
+        maxships += fleetdata[static_cast<std::size_t>(i)] * (i + 1);
     for (int i = 0; i < w * h; ++i) {
-        if (is_ship(state.grid[i])) ++shipsum;
-        else if (state.grid[i] == WATER) ++watersum;
+        if (is_ship(grid[i])) ++shipsum;
+        else if (grid[i] == WATER) ++watersum;
     }
 
     if (shipsum > maxships || (w * h) - watersum < maxships)
@@ -378,14 +435,14 @@ SolveStatus boats_adjust_ships(State &state) {
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (!is_ship(state.grid(x, y))) continue;
+            if (!is_ship(grid(x, y))) continue;
 
-            char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-            char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-            char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-            char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+            char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+            char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+            char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+            char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
-            char clue = state.gridclues(x, y);
+            char clue = gridclues(x, y);
             bool edge = is_ship(clue) && clue != SHIP_VAGUE && clue != SHIP_CENTER;
 
             if (maxships == shipsum) {
@@ -396,47 +453,44 @@ SolveStatus boats_adjust_ships(State &state) {
             }
 
             if (sleft == WATER && sright == WATER && sup == WATER && sdown == WATER)
-                state.grid(x, y) = SHIP_SINGLE;
+                grid(x, y) = SHIP_SINGLE;
             else if ((is_ship(sleft) && is_ship(sright)) || (is_ship(sup) && is_ship(sdown)))
-                state.grid(x, y) = SHIP_CENTER;
+                grid(x, y) = SHIP_CENTER;
             else if ((edge || sleft == WATER) && is_ship(sright))
-                state.grid(x, y) = SHIP_LEFT;
+                grid(x, y) = SHIP_LEFT;
             else if ((edge || sright == WATER) && is_ship(sleft))
-                state.grid(x, y) = SHIP_RIGHT;
+                grid(x, y) = SHIP_RIGHT;
             else if ((edge || sup == WATER) && is_ship(sdown))
-                state.grid(x, y) = SHIP_TOP;
+                grid(x, y) = SHIP_TOP;
             else if ((edge || sdown == WATER) && is_ship(sup))
-                state.grid(x, y) = SHIP_BOTTOM;
+                grid(x, y) = SHIP_BOTTOM;
             else
-                state.grid(x, y) = SHIP_VAGUE;
+                grid(x, y) = SHIP_VAGUE;
         }
     }
 
     return ret;
 }
 
-bool boats_check_collision(const State &state, Grid2D<int> *grid) {
-    int w = state.w, h = state.h;
+bool State::boats_check_collision(Grid2D<int> *errs) const {
     bool ret = false;
 
     for (int x = 0; x < w - 1; ++x) {
         for (int y = 0; y < h - 1; ++y) {
-            if ((is_ship(state.grid(x, y)) && is_ship(state.grid(x + 1, y + 1))) ||
-                (is_ship(state.grid(x, y + 1)) && is_ship(state.grid(x + 1, y)))) {
-                if (grid) (*grid)(x, y) |= FE_COLLISION;
+            if ((is_ship(grid(x, y)) && is_ship(grid(x + 1, y + 1))) ||
+                (is_ship(grid(x, y + 1)) && is_ship(grid(x + 1, y)))) {
+                if (errs) (*errs)(x, y) |= FE_COLLISION;
                 ret = true;
-            } else if (grid) {
-                (*grid)(x, y) &= ~FE_COLLISION;
+            } else if (errs) {
+                (*errs)(x, y) &= ~FE_COLLISION;
             }
         }
     }
     return ret;
 }
 
-SolveStatus boats_check_fleet(const State &state,
-                              std::vector<int> *fleetcount,
-                              Grid2D<int> *errs) {
-    int fleet = state.fleet, w = state.w, h = state.h;
+SolveStatus State::boats_check_fleet(std::vector<int> *fleetcount,
+                                     Grid2D<int> *errs) const {
     std::vector<int> local_fc;
     if (!fleetcount) {
         local_fc.assign(static_cast<std::size_t>(fleet), 0);
@@ -454,8 +508,8 @@ SolveStatus boats_check_fleet(const State &state,
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (fleet >= 1 && state.grid(x, y) == SHIP_SINGLE) {
-                if (errs && state.fleetdata[0] == 0)
+            if (fleet >= 1 && grid(x, y) == SHIP_SINGLE) {
+                if (errs && fleetdata[0] == 0)
                     (*errs)(x, y) |= FE_FLEET;
                 ++(*fleetcount)[0];
             }
@@ -467,7 +521,7 @@ SolveStatus boats_check_fleet(const State &state,
         bool inship = false;
         for (int y = 0; y < h; ++y) {
             bool iserror = false;
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (v == SHIP_TOP) inship = true;
             if (inship) ++len;
 
@@ -478,7 +532,7 @@ SolveStatus boats_check_fleet(const State &state,
                     iserror = true;
                 } else if (len > 0) {
                     ++(*fleetcount)[static_cast<std::size_t>(len - 1)];
-                    if (state.fleetdata[static_cast<std::size_t>(len - 1)] == 0)
+                    if (fleetdata[static_cast<std::size_t>(len - 1)] == 0)
                         iserror = true;
                 }
                 if (errs && iserror) {
@@ -498,7 +552,7 @@ SolveStatus boats_check_fleet(const State &state,
         bool inship = false;
         for (int x = 0; x < w; ++x) {
             bool iserror = false;
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (v == SHIP_LEFT) inship = true;
             if (inship) ++len;
 
@@ -509,7 +563,7 @@ SolveStatus boats_check_fleet(const State &state,
                     iserror = true;
                 } else if (len > 0) {
                     ++(*fleetcount)[static_cast<std::size_t>(len - 1)];
-                    if (state.fleetdata[static_cast<std::size_t>(len - 1)] == 0)
+                    if (fleetdata[static_cast<std::size_t>(len - 1)] == 0)
                         iserror = true;
                 }
                 if (errs && iserror) {
@@ -526,22 +580,22 @@ SolveStatus boats_check_fleet(const State &state,
 
     for (int i = 0; i < fleet; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        if ((*fleetcount)[idx] < state.fleetdata[idx] && ret != STATUS_INVALID)
+        if ((*fleetcount)[idx] < fleetdata[idx] && ret != STATUS_INVALID)
             ret = STATUS_INCOMPLETE;
-        else if ((*fleetcount)[idx] > state.fleetdata[idx])
+        else if ((*fleetcount)[idx] > fleetdata[idx])
             ret = STATUS_INVALID;
     }
 
     return ret;
 }
 
-int boats_collect_runs(const State &state, std::vector<BoatsRun> &runs) {
-    int i = 0, w = state.w, h = state.h;
+int State::boats_collect_runs(std::vector<BoatsRun> &runs) const {
+    int i = 0;
 
     for (int y = 0; y < h; ++y) {
         bool inrun = false;
         for (int x = 0; x <= w; ++x) {
-            if (inrun && (x == w || state.grid(x, y) == WATER)) {
+            if (inrun && (x == w || grid(x, y) == WATER)) {
                 inrun = false;
                 ++i;
                 continue;
@@ -549,7 +603,7 @@ int boats_collect_runs(const State &state, std::vector<BoatsRun> &runs) {
                 continue;
             }
 
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (!inrun && v == WATER)
                 continue;
             if (!inrun && v != WATER) {
@@ -566,7 +620,7 @@ int boats_collect_runs(const State &state, std::vector<BoatsRun> &runs) {
     for (int x = 0; x < w; ++x) {
         bool inrun = false;
         for (int y = 0; y <= h; ++y) {
-            if (inrun && (y == h || state.grid(x, y) == WATER)) {
+            if (inrun && (y == h || grid(x, y) == WATER)) {
                 inrun = false;
                 ++i;
                 continue;
@@ -574,7 +628,7 @@ int boats_collect_runs(const State &state, std::vector<BoatsRun> &runs) {
                 continue;
             }
 
-            char v = state.grid(x, y);
+            char v = grid(x, y);
             if (!inrun && v == WATER)
                 continue;
             if (!inrun && v != WATER) {
@@ -591,14 +645,13 @@ int boats_collect_runs(const State &state, std::vector<BoatsRun> &runs) {
     return i;
 }
 
-SolveStatus boats_validate_gridclues(const State &state, Grid2D<int> *errs) {
-    int w = state.w, h = state.h;
+SolveStatus State::boats_validate_gridclues(Grid2D<int> *errs) const {
     SolveStatus ret = STATUS_COMPLETE;
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            char v = state.grid(x, y);
-            char clue = state.gridclues(x, y);
+            char v = grid(x, y);
+            char clue = gridclues(x, y);
             if (v == SHIP_VAGUE && ret != STATUS_INVALID)
                 ret = STATUS_INCOMPLETE;
 
@@ -611,10 +664,10 @@ SolveStatus boats_validate_gridclues(const State &state, Grid2D<int> *errs) {
             if (clue != SHIP_VAGUE && v != SHIP_VAGUE && clue != v) {
                 error = true;
             } else {
-                char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-                char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-                char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-                char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+                char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+                char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+                char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+                char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
                 if (clue == SHIP_LEFT && sright == WATER) error = true;
                 else if (clue == SHIP_RIGHT && sleft == WATER) error = true;
@@ -638,9 +691,9 @@ SolveStatus boats_validate_gridclues(const State &state, Grid2D<int> *errs) {
     return ret;
 }
 
-SolveStatus boats_check_dsf(const State &state, DisjointSet &dsf,
-                            const std::vector<int> &fleetcount) {
-    int w = state.w, h = state.h, end = w * h;
+SolveStatus State::boats_check_dsf(DisjointSet &dsf,
+                                   const std::vector<int> &fleetcount) const {
+    int end = w * h;
     std::vector<int> tempfleet = fleetcount;
     SolveStatus ret = STATUS_COMPLETE;
 
@@ -648,22 +701,22 @@ SolveStatus boats_check_dsf(const State &state, DisjointSet &dsf,
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
-            char v = state.grid[i];
+            char v = grid[i];
             if (v == EMPTY || v == WATER) {
                 dsf.merge(i, end);
                 continue;
             }
 
-            if (x < w - 1 && is_ship(v) && is_ship(state.grid(x + 1, y)))
+            if (x < w - 1 && is_ship(v) && is_ship(grid(x + 1, y)))
                 dsf.merge(i, y * w + x + 1);
-            if (y < h - 1 && is_ship(v) && is_ship(state.grid(x, y + 1)))
+            if (y < h - 1 && is_ship(v) && is_ship(grid(x, y + 1)))
                 dsf.merge(i, (y + 1) * w + x);
 
             if (v == SHIP_SINGLE)
                 dsf.merge(i, end);
-            else if (v == SHIP_RIGHT && state.grid[dsf.canonify(i)] == SHIP_LEFT)
+            else if (v == SHIP_RIGHT && grid[dsf.canonify(i)] == SHIP_LEFT)
                 dsf.merge(i, end);
-            else if (v == SHIP_BOTTOM && state.grid[dsf.canonify(i)] == SHIP_TOP)
+            else if (v == SHIP_BOTTOM && grid[dsf.canonify(i)] == SHIP_TOP)
                 dsf.merge(i, end);
         }
     }
@@ -677,7 +730,7 @@ SolveStatus boats_check_dsf(const State &state, DisjointSet &dsf,
             if (i == dsf.canonify(i)) {
                 if (ret != STATUS_INVALID) ret = STATUS_INCOMPLETE;
                 int sz = dsf.component_size(i);
-                if (sz > state.fleet)
+                if (sz > fleet)
                     ret = STATUS_INVALID;
                 else
                     ++tempfleet[static_cast<std::size_t>(sz - 1)];
@@ -685,35 +738,34 @@ SolveStatus boats_check_dsf(const State &state, DisjointSet &dsf,
         }
     }
 
-    for (int i = state.fleet - 1; i >= 0; --i) {
+    for (int i = fleet - 1; i >= 0; --i) {
         auto idx = static_cast<std::size_t>(i);
-        if (fleetcount[idx] < state.fleetdata[idx])
+        if (fleetcount[idx] < fleetdata[idx])
             break;
-        if (tempfleet[idx] > state.fleetdata[idx])
+        if (tempfleet[idx] > fleetdata[idx])
             ret = STATUS_INVALID;
     }
 
     return ret;
 }
 
-SolveStatus boats_validate_full_state(State &state,
-                                      std::vector<int> *blankcounts,
-                                      std::vector<int> *shipcounts,
-                                      std::vector<int> *fleetcount,
-                                      DisjointSet *dsf) {
-    SolveStatus status = boats_count_ships(state, blankcounts, shipcounts, nullptr);
+SolveStatus State::boats_validate_full_state(std::vector<int> *blankcounts,
+                                             std::vector<int> *shipcounts,
+                                             std::vector<int> *fleetcount,
+                                             DisjointSet *dsf) {
+    SolveStatus status = boats_count_ships(blankcounts, shipcounts, nullptr);
     if (status == STATUS_INVALID)
         return status;
-    if (boats_check_collision(state, nullptr))
+    if (boats_check_collision(nullptr))
         return STATUS_INVALID;
 
-    SolveStatus adjuststatus = boats_adjust_ships(state);
+    SolveStatus adjuststatus = boats_adjust_ships();
 
-    status = std::max(status, boats_check_fleet(state, fleetcount, nullptr));
-    status = std::max(status, boats_validate_gridclues(state, nullptr));
+    status = std::max(status, boats_check_fleet(fleetcount, nullptr));
+    status = std::max(status, boats_validate_gridclues(nullptr));
 
     if (status != STATUS_INVALID && dsf && fleetcount)
-        status = std::max(status, boats_check_dsf(state, *dsf, *fleetcount));
+        status = std::max(status, boats_check_dsf(*dsf, *fleetcount));
 
     if (adjuststatus == STATUS_INVALID ||
         (adjuststatus == STATUS_COMPLETE && status != STATUS_COMPLETE))
@@ -722,92 +774,92 @@ SolveStatus boats_validate_full_state(State &state,
     return status;
 }
 
-SolveStatus boats_validate_state(State &state) {
-    return boats_validate_full_state(state, nullptr, nullptr, nullptr, nullptr);
+SolveStatus State::boats_validate_state() {
+    return boats_validate_full_state(nullptr, nullptr, nullptr, nullptr);
 }
 
 /* ****** *
  * Solver *
  * ****** */
 
-int boats_solver_place_water(State &state, int x, int y) {
-    if (!state.grid.in_bounds(x, y))
+int State::boats_solver_place_water(int x, int y) {
+    if (!grid.in_bounds(x, y))
         return 0;
 
-    if (is_ship(state.grid(x, y))) {
-        state.grid(x, y) = CORRUPT;
+    if (is_ship(grid(x, y))) {
+        grid(x, y) = CORRUPT;
         return 1;
     }
-    if (state.grid(x, y) == EMPTY) {
-        state.grid(x, y) = WATER;
+    if (grid(x, y) == EMPTY) {
+        grid(x, y) = WATER;
         solver_printf("Place water at %i,%i\n", x, y);
         return 1;
     }
     return 0;
 }
 
-int boats_solver_place_ship(State &state, int x, int y) {
-    assert(state.grid.in_bounds(x, y));
+int State::boats_solver_place_ship(int x, int y) {
+    assert(grid.in_bounds(x, y));
     int ret = 0;
 
-    if (state.grid(x, y) == WATER) {
-        state.grid(x, y) = CORRUPT;
+    if (grid(x, y) == WATER) {
+        grid(x, y) = CORRUPT;
         return 1;
     }
-    if (state.grid(x, y) == EMPTY) {
+    if (grid(x, y) == EMPTY) {
         ++ret;
-        state.grid(x, y) = SHIP_VAGUE;
+        grid(x, y) = SHIP_VAGUE;
         solver_printf("Place ship at %i,%i\n", x, y);
 
-        ret += boats_solver_place_water(state, x - 1, y - 1);
-        ret += boats_solver_place_water(state, x + 1, y - 1);
-        ret += boats_solver_place_water(state, x - 1, y + 1);
-        ret += boats_solver_place_water(state, x + 1, y + 1);
+        ret += boats_solver_place_water(x - 1, y - 1);
+        ret += boats_solver_place_water(x + 1, y - 1);
+        ret += boats_solver_place_water(x - 1, y + 1);
+        ret += boats_solver_place_water(x + 1, y + 1);
     }
     return ret;
 }
 
-int boats_solver_initial(State &state) {
-    int w = state.w, h = state.h, ret = 0;
-    state.grid.fill(EMPTY);
+int State::boats_solver_initial() {
+    int ret = 0;
+    grid.fill(EMPTY);
     solver_printf("Processing grid clues\n");
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            switch (state.gridclues(x, y)) {
+            switch (gridclues(x, y)) {
                 case WATER:
-                    ret += boats_solver_place_water(state, x, y);
+                    ret += boats_solver_place_water(x, y);
                     break;
                 case SHIP_VAGUE:
                 case SHIP_CENTER:
-                    ret += boats_solver_place_ship(state, x, y);
+                    ret += boats_solver_place_ship(x, y);
                     break;
                 case SHIP_TOP:
-                    ret += boats_solver_place_ship(state, x, y);
-                    ret += boats_solver_place_ship(state, x, y + 1);
-                    ret += boats_solver_place_water(state, x, y - 1);
+                    ret += boats_solver_place_ship(x, y);
+                    ret += boats_solver_place_ship(x, y + 1);
+                    ret += boats_solver_place_water(x, y - 1);
                     break;
                 case SHIP_BOTTOM:
-                    ret += boats_solver_place_ship(state, x, y);
-                    ret += boats_solver_place_ship(state, x, y - 1);
-                    ret += boats_solver_place_water(state, x, y + 1);
+                    ret += boats_solver_place_ship(x, y);
+                    ret += boats_solver_place_ship(x, y - 1);
+                    ret += boats_solver_place_water(x, y + 1);
                     break;
                 case SHIP_LEFT:
-                    ret += boats_solver_place_ship(state, x, y);
-                    ret += boats_solver_place_ship(state, x + 1, y);
-                    ret += boats_solver_place_water(state, x - 1, y);
+                    ret += boats_solver_place_ship(x, y);
+                    ret += boats_solver_place_ship(x + 1, y);
+                    ret += boats_solver_place_water(x - 1, y);
                     break;
                 case SHIP_RIGHT:
-                    ret += boats_solver_place_ship(state, x, y);
-                    ret += boats_solver_place_ship(state, x - 1, y);
-                    ret += boats_solver_place_water(state, x + 1, y);
+                    ret += boats_solver_place_ship(x, y);
+                    ret += boats_solver_place_ship(x - 1, y);
+                    ret += boats_solver_place_water(x + 1, y);
                     break;
                 case SHIP_SINGLE:
-                    ret += boats_solver_place_ship(state, x, y);
-                    ret += boats_solver_place_water(state, x + 1, y);
-                    ret += boats_solver_place_water(state, x - 1, y);
-                    ret += boats_solver_place_water(state, x, y + 1);
-                    ret += boats_solver_place_water(state, x, y - 1);
+                    ret += boats_solver_place_ship(x, y);
+                    ret += boats_solver_place_water(x + 1, y);
+                    ret += boats_solver_place_water(x - 1, y);
+                    ret += boats_solver_place_water(x, y + 1);
+                    ret += boats_solver_place_water(x, y - 1);
                     break;
             }
         }
@@ -815,127 +867,126 @@ int boats_solver_initial(State &state) {
     return ret;
 }
 
-int boats_solver_fill_row(State &state, int sx, int sy, int ex, int ey, char fill) {
+int State::boats_solver_fill_row(int sx, int sy, int ex, int ey, char fill) {
     int ret = 0;
     for (int x = sx; x <= ex; ++x) {
         for (int y = sy; y <= ey; ++y) {
-            if (state.grid(x, y) == EMPTY) {
+            if (grid(x, y) == EMPTY) {
                 if (is_ship(fill))
-                    ret += boats_solver_place_ship(state, x, y);
+                    ret += boats_solver_place_ship(x, y);
                 else if (fill == WATER)
-                    ret += boats_solver_place_water(state, x, y);
+                    ret += boats_solver_place_water(x, y);
             }
         }
     }
     return ret;
 }
 
-int boats_solver_check_fill(State &state, const std::vector<int> &blankcounts) {
-    int w = state.w, h = state.h, ret = 0, count = 0;
+int State::boats_solver_check_fill(const std::vector<int> &blankcounts) {
+    int ret = 0, count = 0;
 
-    for (int i = 0; i < state.fleet; ++i)
-        count += state.fleetdata[static_cast<std::size_t>(i)] * (i + 1);
+    for (int i = 0; i < fleet; ++i)
+        count += fleetdata[static_cast<std::size_t>(i)] * (i + 1);
     for (int i = 0; i < w; ++i)
         count += blankcounts[static_cast<std::size_t>(i)];
 
     if (count == w * h) {
         solver_printf("Fill the rest of the grid with ships\n");
         for (int i = 0; i < w * h; ++i) {
-            if (state.grid[i] == EMPTY)
-                ret += boats_solver_place_ship(state, i % w, i / w);
+            if (grid[i] == EMPTY)
+                ret += boats_solver_place_ship(i % w, i / w);
         }
     }
     return ret;
 }
 
-int boats_solver_check_counts(State &state,
-                              const std::vector<int> &blankcounts,
-                              const std::vector<int> &shipcounts) {
-    int ret = 0, w = state.w, h = state.h;
+int State::boats_solver_check_counts(const std::vector<int> &blankcounts,
+                                     const std::vector<int> &shipcounts) {
+    int ret = 0;
 
     for (int i = 0; i < w; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        int clue = state.borderclues[idx];
+        int clue = borderclues[idx];
         if (clue == kNoClue) continue;
 
         if (shipcounts[idx] == clue && blankcounts[idx] != (h - clue)) {
             solver_printf("Complete column %i with water\n", i);
-            ret += boats_solver_fill_row(state, i, 0, i, h - 1, WATER);
+            ret += boats_solver_fill_row(i, 0, i, h - 1, WATER);
         } else if (shipcounts[idx] != clue && blankcounts[idx] == (h - clue)) {
             solver_printf("Complete column %i with ships\n", i);
-            ret += boats_solver_fill_row(state, i, 0, i, h - 1, SHIP_VAGUE);
+            ret += boats_solver_fill_row(i, 0, i, h - 1, SHIP_VAGUE);
         }
     }
 
     for (int i = 0; i < h; ++i) {
         auto idx = static_cast<std::size_t>(i + w);
-        int clue = state.borderclues[idx];
+        int clue = borderclues[idx];
         if (clue == kNoClue) continue;
 
         if (shipcounts[idx] == clue && blankcounts[idx] != (w - clue)) {
             solver_printf("Complete row %i with water\n", i);
-            ret += boats_solver_fill_row(state, 0, i, w - 1, i, WATER);
+            ret += boats_solver_fill_row(0, i, w - 1, i, WATER);
         } else if (shipcounts[idx] != clue && blankcounts[idx] == (w - clue)) {
             solver_printf("Complete row %i with ships\n", i);
-            ret += boats_solver_fill_row(state, 0, i, w - 1, i, SHIP_VAGUE);
+            ret += boats_solver_fill_row(0, i, w - 1, i, SHIP_VAGUE);
         }
     }
 
     return ret;
 }
 
-int boats_solver_remove_singles(State &state, const std::vector<int> &fleetcount) {
-    if (fleetcount[0] != state.fleetdata[0])
+int State::boats_solver_remove_singles(const std::vector<int> &fleetcount) {
+    if (fleetcount[0] != fleetdata[0])
         return 0;
 
-    int ret = 0, w = state.w, h = state.h;
+    int ret = 0;
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (state.grid(x, y) == WATER) continue;
+            if (grid(x, y) == WATER) continue;
 
-            char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-            char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-            char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-            char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+            char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+            char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+            char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+            char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
             if (sleft == WATER && sright == WATER && sup == WATER && sdown == WATER &&
-                state.grid(x, y) == EMPTY) {
+                grid(x, y) == EMPTY) {
                 solver_printf("Single square at %i,%i cannot contain boat\n", x, y);
-                ret += boats_solver_place_water(state, x, y);
+                ret += boats_solver_place_water(x, y);
             }
 
-            if (state.grid(x, y) != SHIP_VAGUE) continue;
+            if (grid(x, y) != SHIP_VAGUE) continue;
 
             if (sleft == WATER && sright == WATER && sup == WATER && sdown == EMPTY) {
                 solver_printf("Single ship at %i,%i must extend downward\n", x, y);
-                ret += boats_solver_place_ship(state, x, y + 1);
+                ret += boats_solver_place_ship(x, y + 1);
             } else if (sleft == WATER && sright == WATER && sdown == WATER && sup == EMPTY) {
                 solver_printf("Single ship at %i,%i must extend upward\n", x, y);
-                ret += boats_solver_place_ship(state, x, y - 1);
+                ret += boats_solver_place_ship(x, y - 1);
             } else if (sdown == WATER && sright == WATER && sup == WATER && sleft == EMPTY) {
                 solver_printf("Single ship at %i,%i must extend to the left\n", x, y);
-                ret += boats_solver_place_ship(state, x - 1, y);
+                ret += boats_solver_place_ship(x - 1, y);
             } else if (sdown == WATER && sleft == WATER && sup == WATER && sright == EMPTY) {
                 solver_printf("Single ship at %i,%i must extend to the right\n", x, y);
-                ret += boats_solver_place_ship(state, x + 1, y);
+                ret += boats_solver_place_ship(x + 1, y);
             }
         }
     }
     return ret;
 }
 
-int boats_solver_centers_trivial(State &state, bool &hascenters) {
-    int ret = 0, w = state.w, h = state.h;
+int State::boats_solver_centers_trivial(bool &hascenters) {
+    int ret = 0;
     bool hc = false;
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (state.gridclues(x, y) != SHIP_CENTER) continue;
+            if (gridclues(x, y) != SHIP_CENTER) continue;
 
-            char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-            char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-            char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-            char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+            char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+            char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+            char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+            char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
             if ((is_ship(sleft) && is_ship(sright)) || (is_ship(sup) && is_ship(sdown)))
                 continue;
@@ -943,12 +994,12 @@ int boats_solver_centers_trivial(State &state, bool &hascenters) {
             hc = true;
             if (sleft == WATER || sright == WATER) {
                 solver_printf("Center clue at %i,%i confirmed vertical\n", x, y);
-                ret += boats_solver_place_ship(state, x, y - 1);
-                ret += boats_solver_place_ship(state, x, y + 1);
+                ret += boats_solver_place_ship(x, y - 1);
+                ret += boats_solver_place_ship(x, y + 1);
             } else if (sup == WATER || sdown == WATER) {
                 solver_printf("Center clue at %i,%i confirmed horizontal\n", x, y);
-                ret += boats_solver_place_ship(state, x - 1, y);
-                ret += boats_solver_place_ship(state, x + 1, y);
+                ret += boats_solver_place_ship(x - 1, y);
+                ret += boats_solver_place_ship(x + 1, y);
             }
         }
     }
@@ -957,143 +1008,140 @@ int boats_solver_centers_trivial(State &state, bool &hascenters) {
     return ret;
 }
 
-int boats_solver_centers_normal(State &state, const std::vector<int> &shipcounts) {
-    int ret = 0, w = state.w, h = state.h;
+int State::boats_solver_centers_normal(const std::vector<int> &shipcounts) {
+    int ret = 0;
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (state.gridclues(x, y) != SHIP_CENTER) continue;
+            if (gridclues(x, y) != SHIP_CENTER) continue;
 
-            char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-            char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-            char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-            char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+            char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+            char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+            char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+            char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
             if ((is_ship(sleft) && is_ship(sright)) || (is_ship(sup) && is_ship(sdown)))
                 continue;
 
             auto ry = static_cast<std::size_t>(y + w);
-            if (state.borderclues[ry] != kNoClue && state.borderclues[ry] - shipcounts[ry] < 2) {
+            if (borderclues[ry] != kNoClue && borderclues[ry] - shipcounts[ry] < 2) {
                 solver_printf("Center clue %d,%d: Horizontal ship will violate border clue\n", x, y);
-                ret += boats_solver_place_water(state, x + 1, y);
+                ret += boats_solver_place_water(x + 1, y);
             }
             auto cx = static_cast<std::size_t>(x);
-            if (state.borderclues[cx] != kNoClue && state.borderclues[cx] - shipcounts[cx] < 2) {
+            if (borderclues[cx] != kNoClue && borderclues[cx] - shipcounts[cx] < 2) {
                 solver_printf("Center clue %d,%d: Vertical ship will violate border clue\n", x, y);
-                ret += boats_solver_place_water(state, x, y + 1);
+                ret += boats_solver_place_water(x, y + 1);
             }
         }
     }
     return ret;
 }
 
-int boats_solver_min_expand_dsf_forward(State &state, const std::vector<int> &fleetcount,
-                                        DisjointSet &dsf, int sx, int sy, int d, char ship) {
-    int w = state.w, h = state.h;
+int State::boats_solver_min_expand_dsf_forward(const std::vector<int> &fleetcount,
+                                               DisjointSet &dsf, int sx, int sy, int d, char ship) {
     int end = dsf.canonify(w * h);
 
     for (int y = sy; y < h; ++y) {
         for (int x = sx; x < w; ++x) {
             int i1 = y * w + x;
             int i2 = i1 - d;
-            if (state.grid[i1] != EMPTY || dsf.canonify(i2) == end)
+            if (grid[i1] != EMPTY || dsf.canonify(i2) == end)
                 continue;
-            if (state.grid[dsf.canonify(i2)] != ship)
+            if (grid[dsf.canonify(i2)] != ship)
                 continue;
 
             int s = dsf.component_size(i2) - 1;
-            if (s < 1 || s >= state.fleet ||
-                state.fleetdata[static_cast<std::size_t>(s)] != fleetcount[static_cast<std::size_t>(s)])
+            if (s < 1 || s >= fleet ||
+                fleetdata[static_cast<std::size_t>(s)] != fleetcount[static_cast<std::size_t>(s)])
                 continue;
 
             solver_printf("Boat of size %d must expand to %d,%d\n", s + 1, x, y);
-            return boats_solver_place_ship(state, x, y);
+            return boats_solver_place_ship(x, y);
         }
     }
     return 0;
 }
 
-int boats_solver_min_expand_dsf_back(State &state, const std::vector<int> &fleetcount,
-                                     DisjointSet &dsf, int d, char ship) {
-    int w = state.w, h = state.h;
+int State::boats_solver_min_expand_dsf_back(const std::vector<int> &fleetcount,
+                                            DisjointSet &dsf, int d, char ship) {
     int end = dsf.canonify(w * h);
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int i1 = y * w + x;
-            if (state.grid[i1] != ship) continue;
+            if (grid[i1] != ship) continue;
             int c1 = dsf.canonify(i1);
             if (c1 == end) continue;
 
             int s = dsf.component_size(i1) - 1;
-            if (s < 1 || s >= state.fleet ||
-                state.fleetdata[static_cast<std::size_t>(s)] != fleetcount[static_cast<std::size_t>(s)])
+            if (s < 1 || s >= fleet ||
+                fleetdata[static_cast<std::size_t>(s)] != fleetcount[static_cast<std::size_t>(s)])
                 continue;
 
             int i2 = c1 - d;
             solver_printf("Boat of size %d must expand to %d,%d\n", s + 1, i2 % w, i2 / w);
-            return boats_solver_place_ship(state, i2 % w, i2 / w);
+            return boats_solver_place_ship(i2 % w, i2 / w);
         }
     }
     return 0;
 }
 
-int boats_solver_min_expand_dsf(State &state, const std::vector<int> &fleetcount,
-                                DisjointSet &dsf) {
-    int w = state.w;
-    if (boats_solver_min_expand_dsf_forward(state, fleetcount, dsf, 0, 1, w, SHIP_TOP)) return 1;
-    if (boats_solver_min_expand_dsf_forward(state, fleetcount, dsf, 1, 0, 1, SHIP_LEFT)) return 1;
-    if (boats_solver_min_expand_dsf_back(state, fleetcount, dsf, w, SHIP_BOTTOM)) return 1;
-    if (boats_solver_min_expand_dsf_back(state, fleetcount, dsf, 1, SHIP_RIGHT)) return 1;
+int State::boats_solver_min_expand_dsf(const std::vector<int> &fleetcount,
+                                       DisjointSet &dsf) {
+    if (boats_solver_min_expand_dsf_forward(fleetcount, dsf, 0, 1, w, SHIP_TOP)) return 1;
+    if (boats_solver_min_expand_dsf_forward(fleetcount, dsf, 1, 0, 1, SHIP_LEFT)) return 1;
+    if (boats_solver_min_expand_dsf_back(fleetcount, dsf, w, SHIP_BOTTOM)) return 1;
+    if (boats_solver_min_expand_dsf_back(fleetcount, dsf, 1, SHIP_RIGHT)) return 1;
     return 0;
 }
 
-int boats_solver_max_expand_dsf(State &state, const std::vector<int> &fleetcount,
-                                DisjointSet &dsf) {
-    int w = state.w, h = state.h, ret = 0, maxsz = -1;
+int State::boats_solver_max_expand_dsf(const std::vector<int> &fleetcount,
+                                       DisjointSet &dsf) {
+    int ret = 0, maxsz = -1;
 
-    for (int i = 0; i < state.fleet; ++i) {
+    for (int i = 0; i < fleet; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        if ((state.fleetdata[idx] - fleetcount[idx]) != 0)
+        if ((fleetdata[idx] - fleetcount[idx]) != 0)
             maxsz = i;
     }
 
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
-            if (state.grid(x, y) != EMPTY) continue;
+            if (grid(x, y) != EMPTY) continue;
 
             int count = 1;
-            if (x > 0 && state.grid(x - 1, y) == SHIP_VAGUE)
+            if (x > 0 && grid(x - 1, y) == SHIP_VAGUE)
                 count += dsf.component_size(y * w + x - 1);
-            if (x < w - 1 && state.grid(x + 1, y) == SHIP_VAGUE)
+            if (x < w - 1 && grid(x + 1, y) == SHIP_VAGUE)
                 count += dsf.component_size(y * w + x + 1);
-            if (y > 0 && state.grid(x, y - 1) == SHIP_VAGUE)
+            if (y > 0 && grid(x, y - 1) == SHIP_VAGUE)
                 count += dsf.component_size((y - 1) * w + x);
-            if (y < h - 1 && state.grid(x, y + 1) == SHIP_VAGUE)
+            if (y < h - 1 && grid(x, y + 1) == SHIP_VAGUE)
                 count += dsf.component_size((y + 1) * w + x);
 
             if (count > maxsz + 1) {
                 solver_printf("Ship at %d,%d will result in boat of size %d\n", x, y, count);
-                ret += boats_solver_place_water(state, x, y);
+                ret += boats_solver_place_water(x, y);
             }
         }
     }
     return ret;
 }
 
-int boats_solver_find_max_fleet(State &state, const std::vector<int> &shipcounts,
-                                const std::vector<int> &fleetcount,
-                                const std::vector<BoatsRun> &runs, int runcount,
-                                bool simple) {
-    int ret = 0, w = state.w, maxsz = -1;
-    for (int i = 0; i < state.fleet; ++i) {
+int State::boats_solver_find_max_fleet(const std::vector<int> &shipcounts,
+                                       const std::vector<int> &fleetcount,
+                                       const std::vector<BoatsRun> &runs, int runcount,
+                                       bool simple) {
+    int ret = 0, maxsz = -1;
+    for (int i = 0; i < fleet; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        if ((state.fleetdata[idx] - fleetcount[idx]) != 0)
+        if ((fleetdata[idx] - fleetcount[idx]) != 0)
             maxsz = i;
     }
     if (maxsz == -1) return 0;
 
-    int bc = state.fleetdata[static_cast<std::size_t>(maxsz)] -
+    int bc = fleetdata[static_cast<std::size_t>(maxsz)] -
              fleetcount[static_cast<std::size_t>(maxsz)];
     if (simple && bc > 1) return 0;
 
@@ -1106,8 +1154,8 @@ int boats_solver_find_max_fleet(State &state, const std::vector<int> &shipcounts
         if (run.len < maxsz + 1) continue;
 
         auto j = static_cast<std::size_t>(run.row + (run.horizontal ? w : 0));
-        if (state.borderclues[j] != kNoClue &&
-            state.borderclues[j] - (shipcounts[j] - run.ships) < (maxsz + 1))
+        if (borderclues[j] != kNoClue &&
+            borderclues[j] - (shipcounts[j] - run.ships) < (maxsz + 1))
             continue;
 
         if (run.len >= ((maxsz + 1) * 2) + 1)
@@ -1135,21 +1183,21 @@ int boats_solver_find_max_fleet(State &state, const std::vector<int> &shipcounts
                 solver_printf("Required position for ship: row=%i start=%i end=%i Single cell %s\n",
                               run.row, start, end, run.horizontal ? "Horizontal" : "Vertical");
                 if (run.horizontal) {
-                    ret += boats_solver_place_ship(state, start, run.row);
-                    ret += boats_solver_place_water(state, start, run.row - 1);
-                    ret += boats_solver_place_water(state, start, run.row + 1);
+                    ret += boats_solver_place_ship(start, run.row);
+                    ret += boats_solver_place_water(start, run.row - 1);
+                    ret += boats_solver_place_water(start, run.row + 1);
                 } else {
-                    ret += boats_solver_place_ship(state, run.row, start);
-                    ret += boats_solver_place_water(state, run.row - 1, start);
-                    ret += boats_solver_place_water(state, run.row + 1, start);
+                    ret += boats_solver_place_ship(run.row, start);
+                    ret += boats_solver_place_water(run.row - 1, start);
+                    ret += boats_solver_place_water(run.row + 1, start);
                 }
             } else if (end - start > 1) {
                 solver_printf("Required position for ship: row=%i start=%i end=%i Multiple cells %s\n",
                               run.row, start, end, run.horizontal ? "Horizontal" : "Vertical");
                 if (run.horizontal)
-                    ret += boats_solver_fill_row(state, start, run.row, end - 1, run.row, SHIP_VAGUE);
+                    ret += boats_solver_fill_row(start, run.row, end - 1, run.row, SHIP_VAGUE);
                 else
-                    ret += boats_solver_fill_row(state, run.row, start, run.row, end - 1, SHIP_VAGUE);
+                    ret += boats_solver_fill_row(run.row, start, run.row, end - 1, SHIP_VAGUE);
             }
         }
     }
@@ -1157,65 +1205,64 @@ int boats_solver_find_max_fleet(State &state, const std::vector<int> &shipcounts
     return ret;
 }
 
-int boats_solver_split_runs(State &state, const std::vector<int> &fleetcount,
-                            const std::vector<BoatsRun> &runs, int runcount) {
+int State::boats_solver_split_runs(const std::vector<int> &fleetcount,
+                                   const std::vector<BoatsRun> &runs, int runcount) {
     int ret = 0;
     for (int i = 0; i < runcount; ++i) {
         const auto &run = runs[static_cast<std::size_t>(i)];
         int len = run.len;
-        if (len < 2 || len > state.fleet) continue;
+        if (len < 2 || len > fleet) continue;
         if (len - run.ships != 1) continue;
 
         auto lidx = static_cast<std::size_t>(len - 1);
-        if (state.fleetdata[lidx] == fleetcount[lidx]) {
+        if (fleetdata[lidx] == fleetcount[lidx]) {
             solver_printf("Run of size %d at %s %d must not be filled\n",
                           len, run.horizontal ? "row" : "column", run.row);
             if (run.horizontal)
-                ret += boats_solver_fill_row(state, run.start, run.row, run.start + len - 1, run.row, WATER);
+                ret += boats_solver_fill_row(run.start, run.row, run.start + len - 1, run.row, WATER);
             else
-                ret += boats_solver_fill_row(state, run.row, run.start, run.row, run.start + len - 1, WATER);
+                ret += boats_solver_fill_row(run.row, run.start, run.row, run.start + len - 1, WATER);
         }
     }
     return ret;
 }
 
-int boats_solver_shared_diagonals(State &state,
-                                  const std::vector<int> &watercounts,
-                                  const std::vector<int> &shipcounts) {
-    int ret = 0, w = state.w, h = state.h;
+int State::boats_solver_shared_diagonals(const std::vector<int> &watercounts,
+                                         const std::vector<int> &shipcounts) {
+    int ret = 0;
 
     for (int y = 0; y < h; ++y) {
         auto ry = static_cast<std::size_t>(y + w);
-        if (state.borderclues[ry] == kNoClue) continue;
-        int target = w - (state.borderclues[ry] + watercounts[ry]);
+        if (borderclues[ry] == kNoClue) continue;
+        int target = w - (borderclues[ry] + watercounts[ry]);
         if (target != 1 && target != 2) continue;
 
         for (int x = 0; x < w; ++x) {
             auto cx = static_cast<std::size_t>(x);
-            int front  = (x > 0 && state.grid(x - 1, y) == EMPTY) ? 1 : 0;
-            int center = (state.grid(x, y) == EMPTY && state.borderclues[cx] - shipcounts[cx] == 1) ? 1 : 0;
-            int back   = (x < w - 1 && state.grid(x + 1, y) == EMPTY) ? 1 : 0;
+            int front  = (x > 0 && grid(x - 1, y) == EMPTY) ? 1 : 0;
+            int center = (grid(x, y) == EMPTY && borderclues[cx] - shipcounts[cx] == 1) ? 1 : 0;
+            int back   = (x < w - 1 && grid(x + 1, y) == EMPTY) ? 1 : 0;
             if (front + center + back > target) {
-                ret += boats_solver_place_water(state, x, y - 1);
-                ret += boats_solver_place_water(state, x, y + 1);
+                ret += boats_solver_place_water(x, y - 1);
+                ret += boats_solver_place_water(x, y + 1);
             }
         }
     }
 
     for (int x = 0; x < w; ++x) {
         auto cx = static_cast<std::size_t>(x);
-        if (state.borderclues[cx] == kNoClue) continue;
-        int target = h - (state.borderclues[cx] + watercounts[cx]);
+        if (borderclues[cx] == kNoClue) continue;
+        int target = h - (borderclues[cx] + watercounts[cx]);
         if (target != 1 && target != 2) continue;
 
         for (int y = 0; y < h; ++y) {
             auto ry = static_cast<std::size_t>(y + w);
-            int front  = (y > 0 && state.grid(x, y - 1) == EMPTY) ? 1 : 0;
-            int center = (state.grid(x, y) == EMPTY && state.borderclues[ry] - shipcounts[ry] == 1) ? 1 : 0;
-            int back   = (y < h - 1 && state.grid(x, y + 1) == EMPTY) ? 1 : 0;
+            int front  = (y > 0 && grid(x, y - 1) == EMPTY) ? 1 : 0;
+            int center = (grid(x, y) == EMPTY && borderclues[ry] - shipcounts[ry] == 1) ? 1 : 0;
+            int back   = (y < h - 1 && grid(x, y + 1) == EMPTY) ? 1 : 0;
             if (front + center + back > target) {
-                ret += boats_solver_place_water(state, x - 1, y);
-                ret += boats_solver_place_water(state, x + 1, y);
+                ret += boats_solver_place_water(x - 1, y);
+                ret += boats_solver_place_water(x + 1, y);
             }
         }
     }
@@ -1228,39 +1275,39 @@ int boats_solver_shared_diagonals(State &state,
     return ret;
 }
 
-int boats_solver_attempt_ship_rows(State &state, Grid2D<char> &tmpgrid,
-                                   const std::vector<int> &watercounts) {
-    int w = state.w, h = state.h, ret = 0;
+int State::boats_solver_attempt_ship_rows(Grid2D<char> &tmpgrid,
+                                          const std::vector<int> &watercounts) {
+    int ret = 0;
 
 #ifdef STANDALONE_SOLVER
     bool temp_verbose = solver_verbose;
     solver_verbose = false;
 #endif
 
-    tmpgrid = state.grid;
+    tmpgrid = grid;
 
     for (int y = 0; y < h; ++y) {
         auto ry = static_cast<std::size_t>(y + w);
-        if (state.borderclues[ry] != kNoClue && (w - (state.borderclues[ry] + watercounts[ry])) == 1) {
+        if (borderclues[ry] != kNoClue && (w - (borderclues[ry] + watercounts[ry])) == 1) {
             for (int x = 0; x < w; ++x) {
-                if (state.grid(x, y) == EMPTY) {
+                if (grid(x, y) == EMPTY) {
                     auto cx = static_cast<std::size_t>(x);
-                    boats_solver_place_water(state, x, y);
-                    boats_solver_fill_row(state, 0, y, w - 1, y, SHIP_VAGUE);
-                    if (state.borderclues[cx] != kNoClue &&
-                        (h - (state.borderclues[cx] + watercounts[cx])) == 1)
-                        boats_solver_fill_row(state, x, 0, x, h - 1, SHIP_VAGUE);
+                    boats_solver_place_water(x, y);
+                    boats_solver_fill_row(0, y, w - 1, y, SHIP_VAGUE);
+                    if (borderclues[cx] != kNoClue &&
+                        (h - (borderclues[cx] + watercounts[cx])) == 1)
+                        boats_solver_fill_row(x, 0, x, h - 1, SHIP_VAGUE);
 
-                    if (boats_validate_state(state) == STATUS_INVALID) {
+                    if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                         if (temp_verbose)
                             std::printf("Row %i: Water at %i,%i leads to violation\n", y, x, y);
 #endif
-                        state.grid = tmpgrid;
-                        ret += boats_solver_place_ship(state, x, y);
-                        tmpgrid = state.grid;
+                        grid = tmpgrid;
+                        ret += boats_solver_place_ship(x, y);
+                        tmpgrid = grid;
                     } else {
-                        state.grid = tmpgrid;
+                        grid = tmpgrid;
                     }
                 }
             }
@@ -1269,27 +1316,27 @@ int boats_solver_attempt_ship_rows(State &state, Grid2D<char> &tmpgrid,
 
     for (int x = 0; x < w; ++x) {
         auto cx = static_cast<std::size_t>(x);
-        if (state.borderclues[cx] != kNoClue && (h - (state.borderclues[cx] + watercounts[cx])) == 1) {
+        if (borderclues[cx] != kNoClue && (h - (borderclues[cx] + watercounts[cx])) == 1) {
             for (int y = 0; y < h; ++y) {
                 auto ry = static_cast<std::size_t>(y + w);
-                if (state.borderclues[ry] != kNoClue &&
-                    (w - (state.borderclues[ry] + watercounts[ry])) == 1)
+                if (borderclues[ry] != kNoClue &&
+                    (w - (borderclues[ry] + watercounts[ry])) == 1)
                     continue;
 
-                if (state.grid(x, y) == EMPTY) {
-                    boats_solver_place_water(state, x, y);
-                    boats_solver_fill_row(state, x, 0, x, h - 1, SHIP_VAGUE);
+                if (grid(x, y) == EMPTY) {
+                    boats_solver_place_water(x, y);
+                    boats_solver_fill_row(x, 0, x, h - 1, SHIP_VAGUE);
 
-                    if (boats_validate_state(state) == STATUS_INVALID) {
+                    if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                         if (temp_verbose)
                             std::printf("Column %i: Water at %i,%i leads to violation\n", x, x, y);
 #endif
-                        state.grid = tmpgrid;
-                        ret += boats_solver_place_ship(state, x, y);
-                        tmpgrid = state.grid;
+                        grid = tmpgrid;
+                        ret += boats_solver_place_ship(x, y);
+                        tmpgrid = grid;
                     } else {
-                        state.grid = tmpgrid;
+                        grid = tmpgrid;
                     }
                 }
             }
@@ -1300,42 +1347,42 @@ int boats_solver_attempt_ship_rows(State &state, Grid2D<char> &tmpgrid,
     solver_verbose = temp_verbose;
 #endif
 
-    state.grid = tmpgrid;
+    grid = tmpgrid;
     return ret;
 }
 
-int boats_solver_attempt_water_rows(State &state, Grid2D<char> &tmpgrid,
-                                    const std::vector<int> &shipcounts) {
-    int w = state.w, h = state.h, ret = 0;
+int State::boats_solver_attempt_water_rows(Grid2D<char> &tmpgrid,
+                                           const std::vector<int> &shipcounts) {
+    int ret = 0;
 
 #ifdef STANDALONE_SOLVER
     bool temp_verbose = solver_verbose;
     solver_verbose = false;
 #endif
 
-    tmpgrid = state.grid;
+    tmpgrid = grid;
 
     for (int y = 0; y < h; ++y) {
         auto ry = static_cast<std::size_t>(y + w);
-        if (state.borderclues[ry] != kNoClue && state.borderclues[ry] - shipcounts[ry] == 1) {
+        if (borderclues[ry] != kNoClue && borderclues[ry] - shipcounts[ry] == 1) {
             for (int x = 0; x < w; ++x) {
-                if (state.grid(x, y) == EMPTY) {
+                if (grid(x, y) == EMPTY) {
                     auto cx = static_cast<std::size_t>(x);
-                    boats_solver_place_ship(state, x, y);
-                    boats_solver_fill_row(state, 0, y, w - 1, y, WATER);
-                    if (state.borderclues[cx] != kNoClue && state.borderclues[cx] - shipcounts[cx] == 1)
-                        boats_solver_fill_row(state, x, 0, x, h - 1, WATER);
+                    boats_solver_place_ship(x, y);
+                    boats_solver_fill_row(0, y, w - 1, y, WATER);
+                    if (borderclues[cx] != kNoClue && borderclues[cx] - shipcounts[cx] == 1)
+                        boats_solver_fill_row(x, 0, x, h - 1, WATER);
 
-                    if (boats_validate_state(state) == STATUS_INVALID) {
+                    if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                         if (temp_verbose)
                             std::printf("Row %i: Ship at %i,%i leads to violation\n", y, x, y);
 #endif
-                        state.grid = tmpgrid;
-                        ret += boats_solver_place_water(state, x, y);
-                        tmpgrid = state.grid;
+                        grid = tmpgrid;
+                        ret += boats_solver_place_water(x, y);
+                        tmpgrid = grid;
                     } else {
-                        state.grid = tmpgrid;
+                        grid = tmpgrid;
                     }
                 }
             }
@@ -1344,26 +1391,26 @@ int boats_solver_attempt_water_rows(State &state, Grid2D<char> &tmpgrid,
 
     for (int x = 0; x < w; ++x) {
         auto cx = static_cast<std::size_t>(x);
-        if (state.borderclues[cx] != kNoClue && state.borderclues[cx] - shipcounts[cx] == 1) {
+        if (borderclues[cx] != kNoClue && borderclues[cx] - shipcounts[cx] == 1) {
             for (int y = 0; y < h; ++y) {
                 auto ry = static_cast<std::size_t>(y + w);
-                if (state.borderclues[ry] != kNoClue && state.borderclues[ry] - shipcounts[ry] == 1)
+                if (borderclues[ry] != kNoClue && borderclues[ry] - shipcounts[ry] == 1)
                     continue;
 
-                if (state.grid(x, y) == EMPTY) {
-                    boats_solver_place_ship(state, x, y);
-                    boats_solver_fill_row(state, x, 0, x, h - 1, WATER);
+                if (grid(x, y) == EMPTY) {
+                    boats_solver_place_ship(x, y);
+                    boats_solver_fill_row(x, 0, x, h - 1, WATER);
 
-                    if (boats_validate_state(state) == STATUS_INVALID) {
+                    if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                         if (temp_verbose)
                             std::printf("Column %i: Ship at %i,%i leads to violation\n", x, x, y);
 #endif
-                        state.grid = tmpgrid;
-                        ret += boats_solver_place_water(state, x, y);
-                        tmpgrid = state.grid;
+                        grid = tmpgrid;
+                        ret += boats_solver_place_water(x, y);
+                        tmpgrid = grid;
                     } else {
-                        state.grid = tmpgrid;
+                        grid = tmpgrid;
                     }
                 }
             }
@@ -1374,59 +1421,59 @@ int boats_solver_attempt_water_rows(State &state, Grid2D<char> &tmpgrid,
     solver_verbose = temp_verbose;
 #endif
 
-    state.grid = tmpgrid;
+    grid = tmpgrid;
     return ret;
 }
 
-int boats_solver_centers_attempt(State &state, Grid2D<char> &tmpgrid) {
-    int ret = 0, w = state.w, h = state.h;
+int State::boats_solver_centers_attempt(Grid2D<char> &tmpgrid) {
+    int ret = 0;
 
 #ifdef STANDALONE_SOLVER
     bool temp_verbose = solver_verbose;
     solver_verbose = false;
 #endif
 
-    tmpgrid = state.grid;
+    tmpgrid = grid;
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (state.gridclues(x, y) != SHIP_CENTER) continue;
+            if (gridclues(x, y) != SHIP_CENTER) continue;
 
-            char sleft  = (x == 0)     ? WATER : state.grid(x - 1, y);
-            char sright = (x == w - 1) ? WATER : state.grid(x + 1, y);
-            char sup    = (y == 0)     ? WATER : state.grid(x, y - 1);
-            char sdown  = (y == h - 1) ? WATER : state.grid(x, y + 1);
+            char sleft  = (x == 0)     ? WATER : grid(x - 1, y);
+            char sright = (x == w - 1) ? WATER : grid(x + 1, y);
+            char sup    = (y == 0)     ? WATER : grid(x, y - 1);
+            char sdown  = (y == h - 1) ? WATER : grid(x, y + 1);
 
             if ((is_ship(sleft) && is_ship(sright)) || (is_ship(sup) && is_ship(sdown)))
                 continue;
 
-            boats_solver_place_ship(state, x - 1, y);
-            boats_solver_place_ship(state, x + 1, y);
-            if (boats_validate_state(state) == STATUS_INVALID) {
+            boats_solver_place_ship(x - 1, y);
+            boats_solver_place_ship(x + 1, y);
+            if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                 if (temp_verbose)
                     std::printf("Horizontal ship at %i,%i leads to violation\n", x, y);
 #endif
-                state.grid = tmpgrid;
-                ret += boats_solver_place_water(state, x + 1, y);
-                tmpgrid = state.grid;
+                grid = tmpgrid;
+                ret += boats_solver_place_water(x + 1, y);
+                tmpgrid = grid;
                 continue;
             }
-            state.grid = tmpgrid;
+            grid = tmpgrid;
 
-            boats_solver_place_ship(state, x, y - 1);
-            boats_solver_place_ship(state, x, y + 1);
-            if (boats_validate_state(state) == STATUS_INVALID) {
+            boats_solver_place_ship(x, y - 1);
+            boats_solver_place_ship(x, y + 1);
+            if (boats_validate_state() == STATUS_INVALID) {
 #ifdef STANDALONE_SOLVER
                 if (temp_verbose)
                     std::printf("Vertical ship at %i,%i leads to violation\n", x, y);
 #endif
-                state.grid = tmpgrid;
-                ret += boats_solver_place_water(state, x, y + 1);
-                tmpgrid = state.grid;
+                grid = tmpgrid;
+                ret += boats_solver_place_water(x, y + 1);
+                tmpgrid = grid;
                 continue;
             }
-            state.grid = tmpgrid;
+            grid = tmpgrid;
         }
     }
 
@@ -1437,52 +1484,50 @@ int boats_solver_centers_attempt(State &state, Grid2D<char> &tmpgrid) {
     return ret;
 }
 
-bool boats_solver_borderclues_fill(State &state,
-                                   const std::vector<int> &blankcounts,
-                                   const std::vector<int> &shipcounts) {
-    int w = state.w, h = state.h;
+bool State::boats_solver_borderclues_fill(const std::vector<int> &blankcounts,
+                                          const std::vector<int> &shipcounts) {
     bool found = false;
 
     for (int i = 0; i < w; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        if (state.borderclues[idx] != kNoClue) continue;
+        if (borderclues[idx] != kNoClue) continue;
         found = true;
         if (shipcounts[idx] + blankcounts[idx] == h) {
             solver_printf("Column %d is finished, add clue %d\n", i, shipcounts[idx]);
-            state.borderclues[idx] = shipcounts[idx];
+            borderclues[idx] = shipcounts[idx];
         }
     }
 
     for (int i = 0; i < h; ++i) {
         auto idx = static_cast<std::size_t>(i + w);
-        if (state.borderclues[idx] != kNoClue) continue;
+        if (borderclues[idx] != kNoClue) continue;
         found = true;
         if (shipcounts[idx] + blankcounts[idx] == w) {
             solver_printf("Row %d is finished, add clue %d\n", i, shipcounts[idx]);
-            state.borderclues[idx] = shipcounts[idx];
+            borderclues[idx] = shipcounts[idx];
         }
     }
 
     return found;
 }
 
-int boats_solver_borderclues_last(State &state) {
-    int maxships = 0, ret = 0, w = state.w, h = state.h;
-    for (int i = 0; i < state.fleet; ++i)
-        maxships += state.fleetdata[static_cast<std::size_t>(i)] * (i + 1);
+int State::boats_solver_borderclues_last() {
+    int maxships = 0, ret = 0;
+    for (int i = 0; i < fleet; ++i)
+        maxships += fleetdata[static_cast<std::size_t>(i)] * (i + 1);
 
     int found = -1, shipcount = 0;
     for (int i = 0; i < w; ++i) {
         auto idx = static_cast<std::size_t>(i);
-        if (state.borderclues[idx] != kNoClue) {
-            shipcount += state.borderclues[idx];
+        if (borderclues[idx] != kNoClue) {
+            shipcount += borderclues[idx];
             continue;
         }
         found = (found == -1) ? i : -2;
     }
     if (found >= 0) {
         solver_printf("Last Column clue is at %d, add clue %d\n", found, maxships - shipcount);
-        state.borderclues[static_cast<std::size_t>(found)] = maxships - shipcount;
+        borderclues[static_cast<std::size_t>(found)] = maxships - shipcount;
         ++ret;
     }
 
@@ -1490,23 +1535,22 @@ int boats_solver_borderclues_last(State &state) {
     shipcount = 0;
     for (int i = 0; i < h; ++i) {
         auto idx = static_cast<std::size_t>(i + w);
-        if (state.borderclues[idx] != kNoClue) {
-            shipcount += state.borderclues[idx];
+        if (borderclues[idx] != kNoClue) {
+            shipcount += borderclues[idx];
             continue;
         }
         found = (found == -1) ? i : -2;
     }
     if (found >= 0) {
         solver_printf("Last Row clue is at %d, add clue %d\n", found, maxships - shipcount);
-        state.borderclues[static_cast<std::size_t>(found + w)] = maxships - shipcount;
+        borderclues[static_cast<std::size_t>(found + w)] = maxships - shipcount;
         ++ret;
     }
 
     return ret;
 }
 
-int boats_solve_game(State &state, int maxdiff) {
-    int w = state.w, h = state.h;
+int State::boats_solve_game(int maxdiff) {
     std::vector<BoatsRun> runs;
     Grid2D<char> tmpgrid;
     std::optional<DisjointSet> dsf;
@@ -1518,7 +1562,7 @@ int boats_solve_game(State &state, int maxdiff) {
 
     std::vector<int> blankcounts(static_cast<std::size_t>(w + h), 0);
     std::vector<int> shipcounts(static_cast<std::size_t>(w + h), 0);
-    std::vector<int> fleetcount(static_cast<std::size_t>(state.fleet), 0);
+    std::vector<int> fleetcount(static_cast<std::size_t>(fleet), 0);
 
     if (maxdiff >= DIFF_NORMAL) {
         runs.resize(static_cast<std::size_t>(w * h * 2));
@@ -1526,26 +1570,26 @@ int boats_solve_game(State &state, int maxdiff) {
     }
 
     for (int i = 0; i < w + h && !hasnoclue; ++i) {
-        if (state.borderclues[static_cast<std::size_t>(i)] == kNoClue)
+        if (borderclues[static_cast<std::size_t>(i)] == kNoClue)
             hasnoclue = true;
     }
 
     if (maxdiff >= DIFF_TRICKY && hasnoclue)
-        saved_borderclues = state.borderclues;
+        saved_borderclues = borderclues;
 
     if (maxdiff >= DIFF_HARD)
         tmpgrid.resize(w, h, EMPTY);
 
-    boats_solver_initial(state);
+    boats_solver_initial();
 
     while (true) {
-        if (boats_validate_full_state(state, &blankcounts, &shipcounts, &fleetcount,
+        if (boats_validate_full_state(&blankcounts, &shipcounts, &fleetcount,
                                       dsf ? &*dsf : nullptr) != STATUS_INCOMPLETE)
             break;
 
 #ifdef STANDALONE_SOLVER
         if (solver_steps) {
-            std::fputs(boats_text_format(state).c_str(), stdout);
+            std::fputs(boats_text_format().c_str(), stdout);
             std::printf("Press any key to continue...\n");
             std::fflush(stdout);
             std::getchar();
@@ -1553,33 +1597,33 @@ int boats_solve_game(State &state, int maxdiff) {
 #endif
 
         /* Easy techniques */
-        if (hasnoclue && boats_solver_check_fill(state, blankcounts))
+        if (hasnoclue && boats_solver_check_fill(blankcounts))
             continue;
-        if (boats_solver_check_counts(state, blankcounts, shipcounts))
+        if (boats_solver_check_counts(blankcounts, shipcounts))
             continue;
-        if (hascenters && boats_solver_centers_trivial(state, hascenters))
+        if (hascenters && boats_solver_centers_trivial(hascenters))
             continue;
-        if (fleetcount[0] == state.fleetdata[0] &&
-            boats_solver_remove_singles(state, fleetcount))
+        if (fleetcount[0] == fleetdata[0] &&
+            boats_solver_remove_singles(fleetcount))
             continue;
 
         /* Normal techniques */
         if (maxdiff < DIFF_NORMAL) break;
         diff = std::max(diff, static_cast<int>(DIFF_NORMAL));
 
-        if (hascenters && boats_solver_centers_normal(state, shipcounts))
+        if (hascenters && boats_solver_centers_normal(shipcounts))
             continue;
-        if (boats_solver_max_expand_dsf(state, fleetcount, *dsf))
+        if (boats_solver_max_expand_dsf(fleetcount, *dsf))
             continue;
-        if (boats_solver_min_expand_dsf(state, fleetcount, *dsf))
+        if (boats_solver_min_expand_dsf(fleetcount, *dsf))
             continue;
 
-        int runcount = boats_collect_runs(state, runs);
+        int runcount = boats_collect_runs(runs);
 
         if (diff < DIFF_TRICKY &&
-            boats_solver_find_max_fleet(state, shipcounts, fleetcount, runs, runcount, true))
+            boats_solver_find_max_fleet(shipcounts, fleetcount, runs, runcount, true))
             continue;
-        if (boats_solver_split_runs(state, fleetcount, runs, runcount))
+        if (boats_solver_split_runs(fleetcount, runs, runcount))
             continue;
 
         /* Tricky techniques */
@@ -1587,31 +1631,31 @@ int boats_solve_game(State &state, int maxdiff) {
         diff = std::max(diff, static_cast<int>(DIFF_TRICKY));
 
         if (hasnoclue) {
-            hasnoclue = boats_solver_borderclues_fill(state, blankcounts, shipcounts);
-            if (boats_solver_borderclues_last(state))
+            hasnoclue = boats_solver_borderclues_fill(blankcounts, shipcounts);
+            if (boats_solver_borderclues_last())
                 continue;
         }
 
-        if (boats_solver_shared_diagonals(state, blankcounts, shipcounts))
+        if (boats_solver_shared_diagonals(blankcounts, shipcounts))
             continue;
-        if (boats_solver_find_max_fleet(state, shipcounts, fleetcount, runs, runcount, false))
+        if (boats_solver_find_max_fleet(shipcounts, fleetcount, runs, runcount, false))
             continue;
 
         /* Hard techniques */
         if (maxdiff < DIFF_HARD) break;
         diff = std::max(diff, static_cast<int>(DIFF_HARD));
 
-        if (hascenters && boats_solver_centers_attempt(state, tmpgrid))
+        if (hascenters && boats_solver_centers_attempt(tmpgrid))
             continue;
-        if (boats_solver_attempt_ship_rows(state, tmpgrid, blankcounts))
+        if (boats_solver_attempt_ship_rows(tmpgrid, blankcounts))
             continue;
-        if (boats_solver_attempt_water_rows(state, tmpgrid, shipcounts))
+        if (boats_solver_attempt_water_rows(tmpgrid, shipcounts))
             continue;
 
         break;
     }
 
-    SolveStatus status = boats_validate_full_state(state, &blankcounts, &shipcounts,
+    SolveStatus status = boats_validate_full_state(&blankcounts, &shipcounts,
                                                    &fleetcount, nullptr);
     if (status == STATUS_INCOMPLETE)
         diff = -1;
@@ -1619,7 +1663,7 @@ int boats_solve_game(State &state, int maxdiff) {
         diff = -2;
 
     if (!saved_borderclues.empty())
-        state.borderclues = std::move(saved_borderclues);
+        borderclues = std::move(saved_borderclues);
 
     return diff;
 }
@@ -1628,21 +1672,19 @@ int boats_solve_game(State &state, int maxdiff) {
  * Generator *
  * ********* */
 
-bool boats_generate_fleet(State &state, std::optional<Random> rs,
-                          std::vector<BoatsRun> &runs, std::vector<int> &spaces) {
-    int w = state.w, h = state.h, fleet = state.fleet;
-
+bool State::boats_generate_fleet(std::optional<Random> rs,
+                                 std::vector<BoatsRun> &runs, std::vector<int> &spaces) {
     for (int f = fleet - 1; f >= 0; --f) {
-        for (int j = 0; j < state.fleetdata[static_cast<std::size_t>(f)]; ++j) {
+        for (int j = 0; j < fleetdata[static_cast<std::size_t>(f)]; ++j) {
 #ifdef STANDALONE_SOLVER
             if (solver_steps) {
-                std::fputs(boats_text_format(state).c_str(), stdout);
+                std::fputs(boats_text_format().c_str(), stdout);
                 std::printf("Press any key to continue...\n");
                 std::fflush(stdout);
                 std::getchar();
             }
 #endif
-            int runcount = boats_collect_runs(state, runs);
+            int runcount = boats_collect_runs(runs);
             for (int i = 0; i < runcount; ++i)
                 spaces[static_cast<std::size_t>(i)] = i;
             if (rs)
@@ -1657,24 +1699,24 @@ bool boats_generate_fleet(State &state, std::optional<Random> rs,
                 int pos = run.start + (rs ? static_cast<int>(rs->upto(static_cast<unsigned long>(run.len - f))) : 0);
 
                 if (run.horizontal) {
-                    boats_solver_fill_row(state, pos, run.row, pos + f, run.row, SHIP_VAGUE);
-                    boats_solver_place_water(state, pos - 1, run.row);
-                    boats_solver_place_water(state, pos + f + 1, run.row);
+                    boats_solver_fill_row(pos, run.row, pos + f, run.row, SHIP_VAGUE);
+                    boats_solver_place_water(pos - 1, run.row);
+                    boats_solver_place_water(pos + f + 1, run.row);
                     if (f == 0) {
-                        boats_solver_place_water(state, pos, run.row - 1);
-                        boats_solver_place_water(state, pos, run.row + 1);
+                        boats_solver_place_water(pos, run.row - 1);
+                        boats_solver_place_water(pos, run.row + 1);
                     }
                 } else {
-                    boats_solver_fill_row(state, run.row, pos, run.row, pos + f, SHIP_VAGUE);
-                    boats_solver_place_water(state, run.row, pos - 1);
-                    boats_solver_place_water(state, run.row, pos + f + 1);
+                    boats_solver_fill_row(run.row, pos, run.row, pos + f, SHIP_VAGUE);
+                    boats_solver_place_water(run.row, pos - 1);
+                    boats_solver_place_water(run.row, pos + f + 1);
                     if (f == 0) {
-                        boats_solver_place_water(state, run.row - 1, pos);
-                        boats_solver_place_water(state, run.row + 1, pos);
+                        boats_solver_place_water(run.row - 1, pos);
+                        boats_solver_place_water(run.row + 1, pos);
                     }
                 }
 
-                boats_adjust_ships(state);
+                boats_adjust_ships();
                 break;
             }
 
@@ -1684,33 +1726,32 @@ bool boats_generate_fleet(State &state, std::optional<Random> rs,
     }
 
     for (int i = 0; i < w * h; ++i) {
-        if (state.grid[i] == EMPTY)
-            state.grid[i] = WATER;
+        if (grid[i] == EMPTY)
+            grid[i] = WATER;
     }
 
     return true;
 }
 
-void boats_create_borderclues(State &state) {
-    int w = state.w, h = state.h;
+void State::boats_create_borderclues() {
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (is_ship(state.grid(x, y))) {
-                ++state.borderclues[static_cast<std::size_t>(x)];
-                ++state.borderclues[static_cast<std::size_t>(y + w)];
+            if (is_ship(grid(x, y))) {
+                ++borderclues[static_cast<std::size_t>(x)];
+                ++borderclues[static_cast<std::size_t>(y + w)];
             }
         }
     }
 }
 
-bool boats_validate_move(const State &state, int sx, int sy, int ex, int ey,
-                         char from, char to) {
+bool State::boats_validate_move(int sx, int sy, int ex, int ey,
+                                char from, char to) const {
     if (from == to) return false;
 
     for (int x = sx; x <= ex; ++x) {
         for (int y = sy; y <= ey; ++y) {
-            if (state.gridclues(x, y) != EMPTY) continue;
-            char v = state.grid(x, y);
+            if (gridclues(x, y) != EMPTY) continue;
+            char v = grid(x, y);
 
             if (from == 'B' && !is_ship(v)) continue;
             if (from == 'W' && v != WATER) continue;
@@ -1723,6 +1764,8 @@ bool boats_validate_move(const State &state, int sx, int sy, int ex, int ey,
     }
     return false;
 }
+
+namespace {
 
 /* **************** *
  * Drawing helpers  *
@@ -2034,7 +2077,7 @@ public:
 #endif
 
         const char *ret = nullptr;
-        if (!boats_generate_fleet(state, std::nullopt, runs, spaces))
+        if (!state.boats_generate_fleet(std::nullopt, runs, spaces))
             ret = "Fleet does not fit into the grid";
 
 #ifdef STANDALONE_SOLVER
@@ -2073,17 +2116,17 @@ public:
             state.grid.fill(EMPTY);
             std::fill(state.borderclues.begin(), state.borderclues.end(), 0);
 
-            while (!boats_generate_fleet(state, rs, runs, spaces))
+            while (!state.boats_generate_fleet(rs, runs, spaces))
                 state.grid.fill(EMPTY);
 
-            boats_create_borderclues(state);
+            state.boats_create_borderclues();
             grid = state.grid;
 
             for (int i = 0; i < w * h; ++i)
                 spaces[static_cast<std::size_t>(i)] = i;
             rs.shuffle(std::span<int>(spaces.data(), static_cast<std::size_t>(w * h)));
             while (true) {
-                if (boats_solve_game(state, DIFF_EASY) != -1)
+                if (state.boats_solve_game(DIFF_EASY) != -1)
                     break;
                 for (int i = 0; i < w * h; ++i) {
                     int j = spaces[static_cast<std::size_t>(i)];
@@ -2100,7 +2143,7 @@ public:
 
                 char tempg = state.gridclues[j];
                 state.gridclues[j] = EMPTY;
-                if (boats_solve_game(state, diff) == -1)
+                if (state.boats_solve_game(diff) == -1)
                     state.gridclues[j] = tempg;
             }
 
@@ -2115,11 +2158,11 @@ public:
 
                     int tempb = state.borderclues[j];
                     state.borderclues[j] = kNoClue;
-                    if (boats_solve_game(state, diff) == -1)
+                    if (state.boats_solve_game(diff) == -1)
                         state.borderclues[j] = tempb;
                 }
 
-                boats_solver_borderclues_last(state);
+                state.boats_solver_borderclues_last();
 
                 bool any_missing = false;
                 for (int i = 0; i < w + h; ++i) {
@@ -2132,7 +2175,7 @@ public:
                     continue;
             }
 
-            if (boats_solve_game(state, diff) != diff)
+            if (state.boats_solve_game(diff) != diff)
                 continue;
 
             break;
@@ -2258,7 +2301,7 @@ public:
     std::optional<std::string> solve(const GameState &orig, const GameState &,
                                      const char *, const char **error) const override {
         State solved = static_cast<const State &>(orig);
-        int diff = boats_solve_game(solved, DIFFCOUNT);
+        int diff = solved.boats_solve_game(DIFFCOUNT);
 
         if (diff == -2) {
             if (error) *error = "Puzzle is invalid.";
@@ -2279,7 +2322,7 @@ public:
     }
 
     std::string text_format(const GameState &gs) const override {
-        return boats_text_format(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).boats_text_format();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -2349,7 +2392,7 @@ public:
 
                 ui.drag_ok = false;
 
-                if (boats_validate_move(state, xmin, ymin, xmax, ymax, from, to)) {
+                if (state.boats_validate_move(xmin, ymin, xmax, ymax, from, to)) {
                     return MoveResult::move(
                         "P" + std::to_string(xmin) + "," + std::to_string(ymin) + "," +
                         std::to_string(xmax) + "," + std::to_string(ymax) + "," +
@@ -2371,7 +2414,7 @@ public:
                 char to = (button & MOD_CTRL) ? ((button & MOD_SHFT) ? '-' : 'B') : 'W';
                 char from = (to == '-') ? '*' : '-';
 
-                if (boats_validate_move(state, xmin, ymin, xmax, ymax, from, to)) {
+                if (state.boats_validate_move(xmin, ymin, xmax, ymax, from, to)) {
                     return MoveResult::move(
                         "P" + std::to_string(xmin) + "," + std::to_string(ymin) + "," +
                         std::to_string(xmax) + "," + std::to_string(ymax) + "," +
@@ -2391,7 +2434,7 @@ public:
             if (button == CURSOR_SELECT && from == '-') to = 'B';
             if (button == CURSOR_SELECT2 && from == '-') to = 'W';
 
-            if (boats_validate_move(state, gx, gy, gx, gy, from, to)) {
+            if (state.boats_validate_move(gx, gy, gx, gy, from, to)) {
                 return MoveResult::move(
                     "P" + std::to_string(gx) + "," + std::to_string(gy) + "," +
                     std::to_string(gx) + "," + std::to_string(gy) + "," +
@@ -2426,8 +2469,8 @@ public:
                 }
             }
 
-            boats_adjust_ships(*ret);
-            if (boats_validate_state(*ret) == STATUS_COMPLETE)
+            ret->boats_adjust_ships();
+            if (ret->boats_validate_state() == STATUS_COMPLETE)
                 ret->completed = true;
             return ret;
         }
@@ -2442,8 +2485,8 @@ public:
                 ++p;
             }
 
-            boats_adjust_ships(*ret);
-            if (boats_validate_state(*ret) == STATUS_COMPLETE)
+            ret->boats_adjust_ships();
+            if (ret->boats_validate_state() == STATUS_COMPLETE)
                 ret->completed = true;
             ret->cheated = ret->completed;
             return ret;
@@ -2509,8 +2552,8 @@ public:
             dr.update(0, 0, (w + 2) * tilesize, (h + 2) * tilesize + ds.fleeth);
         }
 
-        boats_count_ships(state, nullptr, nullptr, &ds.border);
-        boats_check_fleet(state, &ds.fleetcount, &ds.gridfs);
+        state.boats_count_ships(nullptr, nullptr, &ds.border);
+        state.boats_check_fleet(&ds.fleetcount, &ds.gridfs);
 
         /* Draw column numbers */
         int ty = static_cast<int>((h + 1) * tilesize + (0.5 * tilesize));
@@ -2544,8 +2587,8 @@ public:
             ds.oldborder[uy] = ds.border[uy];
         }
 
-        boats_validate_gridclues(state, &ds.gridfs);
-        boats_check_collision(state, &ds.gridfs);
+        state.boats_validate_gridclues(&ds.gridfs);
+        state.boats_check_collision(&ds.gridfs);
 
         /* Invalidate squares near change in collision */
         for (int x = 0; x < w - 1; ++x) {
@@ -2699,7 +2742,7 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int w = state.w, h = state.h;
         bool solution = false;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
@@ -2780,14 +2823,14 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
-        } else if (std::strcmp(p, "-s") == 0) {
+        } else if (std::string_view(p) == "-s") {
             solver_verbose = true;
             solver_steps = true;
         } else if (*p == '-') {
@@ -2813,7 +2856,7 @@ int main(int argc, char *argv[]) {
 
     if (!desc) {
         solver_steps = false;
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params)
             params = game.default_params();
         std::printf("Generating puzzle with parameters %s\n",
@@ -2824,7 +2867,6 @@ int main(int argc, char *argv[]) {
         auto st = game.new_game(nullptr, *params, desc_gen);
         std::fputs(game.text_format(*st).c_str(), stdout);
         std::printf("Game ID: %s\n", desc_gen.c_str());
-        random_free(rs);
     } else {
         if (const char *err = game.validate_desc(*params, desc)) {
             std::fprintf(stderr, "Description is invalid\n");
@@ -2834,7 +2876,7 @@ int main(int argc, char *argv[]) {
 
         auto gs = game.new_game(nullptr, *params, desc);
         auto &input = static_cast<State &>(*gs);
-        int maxdiff = boats_solve_game(input, DIFFCOUNT);
+        int maxdiff = input.boats_solve_game(DIFFCOUNT);
 
         if (maxdiff != -2) {
             std::fputs(game.text_format(input).c_str(), stdout);

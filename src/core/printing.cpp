@@ -9,15 +9,17 @@
 
 #include "puzzles/game.hpp"
 
+namespace puzzles {
+
 struct PuzzleEntry {
-    const puzzles::Game *game_ptr = nullptr;
-    std::unique_ptr<puzzles::GameParams> par;
-    std::unique_ptr<puzzles::GameUI> ui;
-    std::unique_ptr<puzzles::GameState> st;
-    std::unique_ptr<puzzles::GameState> st2;
+    const Game *game_ptr = nullptr;
+    std::unique_ptr<GameParams> par;
+    std::unique_ptr<GameUI> ui;
+    std::unique_ptr<GameState> st;
+    std::unique_ptr<GameState> st2;
 };
 
-struct document {
+struct Document::Impl {
     int pw = 0;
     int ph = 0;
     std::vector<PuzzleEntry> puzzles;
@@ -26,67 +28,58 @@ struct document {
     mutable std::vector<float> rowht;
     float userscale = 1.0f;
 
-    document(int pw_, int ph_, float scale_)
+    Impl(int pw_, int ph_, float scale_)
         : pw(pw_), ph(ph_), colwid(pw_, 0.0f), rowht(ph_, 0.0f), userscale(scale_) {}
+
+    void get_puzzle_size(const PuzzleEntry &pz,
+                         float &w, float &h, float &scale) const {
+        float ww = 0.0f, hh = 0.0f;
+        auto ui = pz.game_ptr->new_ui(*pz.st);
+        pz.game_ptr->print_size(*pz.par, ui.get(), &ww, &hh);
+
+        scale = userscale;
+        w = ww * scale;
+        h = hh * scale;
+    }
 };
 
-namespace {
+Document::Document(int pw, int ph, float userscale)
+    : impl_(std::make_unique<Impl>(pw, ph, userscale)) {}
 
-void get_puzzle_size(const document *doc, const PuzzleEntry &pz,
-                     float &w, float &h, float &scale) {
-    float ww = 0.0f, hh = 0.0f;
-    auto ui = pz.game_ptr->new_ui(*pz.st);
-    pz.game_ptr->print_size(*pz.par, ui.get(), &ww, &hh);
+Document::~Document() = default;
 
-    scale = doc->userscale;
-    w = ww * scale;
-    h = hh * scale;
-}
-
-} // namespace
-
-extern "C" {
-
-document *document_new(int pw, int ph, float userscale) {
-    return new document(pw, ph, userscale);
-}
-
-void document_free(document *doc) {
-    delete doc;
-}
-
-void document_add_puzzle(document *doc, const game *g, game_params *par,
-                         game_ui *ui, game_state *st, game_state *st2) {
-    doc->puzzles.push_back({
+void Document::add_puzzle(const game *g, game_params *par,
+                          game_ui *ui, game_state *st, game_state *st2) {
+    impl_->puzzles.push_back({
         g,
-        std::unique_ptr<puzzles::GameParams>(par),
-        std::unique_ptr<puzzles::GameUI>(ui),
-        std::unique_ptr<puzzles::GameState>(st),
-        std::unique_ptr<puzzles::GameState>(st2),
+        std::unique_ptr<GameParams>(par),
+        std::unique_ptr<GameUI>(ui),
+        std::unique_ptr<GameState>(st),
+        std::unique_ptr<GameState>(st2),
     });
     if (st2)
-        doc->got_solns = true;
+        impl_->got_solns = true;
 }
 
-int document_npages(const document *doc) {
-    int ppp = doc->pw * doc->ph;
-    int npuzzles = static_cast<int>(doc->puzzles.size());
+int Document::npages() const {
+    int ppp = impl_->pw * impl_->ph;
+    int npuzzles = static_cast<int>(impl_->puzzles.size());
     int pages = (npuzzles + ppp - 1) / ppp;
-    int passes = doc->got_solns ? 2 : 1;
+    int passes = impl_->got_solns ? 2 : 1;
     return pages * passes;
 }
 
-void document_begin(const document *doc, drawing *dr) {
-    print_begin_doc(dr, document_npages(doc));
+void Document::begin(drawing *dr) const {
+    dr->print_begin_doc(npages());
 }
 
-void document_end(const document *, drawing *dr) {
-    print_end_doc(dr);
+void Document::end(drawing *dr) const {
+    dr->print_end_doc();
 }
 
-void document_print_page(const document *doc, drawing *dr, int page_nr) {
-    int ppp = doc->pw * doc->ph;
-    int npuzzles = static_cast<int>(doc->puzzles.size());
+void Document::print_page(drawing *dr, int page_nr) const {
+    int ppp = impl_->pw * impl_->ph;
+    int npuzzles = static_cast<int>(impl_->puzzles.size());
     int pages = (npuzzles + ppp - 1) / ppp;
 
     int page = 0, pass = 0;
@@ -94,7 +87,7 @@ void document_print_page(const document *doc, drawing *dr, int page_nr) {
         page = page_nr;
         pass = 0;
     } else {
-        assert(doc->got_solns);
+        assert(impl_->got_solns);
         page = page_nr - pages;
         pass = 1;
     }
@@ -102,60 +95,60 @@ void document_print_page(const document *doc, drawing *dr, int page_nr) {
     int offset = page * ppp;
     int n = std::min(ppp, npuzzles - offset);
 
-    print_begin_page(dr, pageno);
+    dr->print_begin_page(pageno);
 
-    std::fill(doc->colwid.begin(), doc->colwid.end(), 0.0f);
-    std::fill(doc->rowht.begin(), doc->rowht.end(), 0.0f);
+    std::fill(impl_->colwid.begin(), impl_->colwid.end(), 0.0f);
+    std::fill(impl_->rowht.begin(), impl_->rowht.end(), 0.0f);
 
     for (int i = 0; i < n; ++i) {
-        const auto &pz = doc->puzzles[static_cast<std::size_t>(offset + i)];
-        int x = i % doc->pw, y = i / doc->pw;
+        const auto &pz = impl_->puzzles[static_cast<std::size_t>(offset + i)];
+        int x = i % impl_->pw, y = i / impl_->pw;
         float w, h, scale;
-        get_puzzle_size(doc, pz, w, h, scale);
-        doc->colwid[x] = std::max(doc->colwid[x], w);
-        doc->rowht[y] = std::max(doc->rowht[y], h);
+        impl_->get_puzzle_size(pz, w, h, scale);
+        impl_->colwid[x] = std::max(impl_->colwid[x], w);
+        impl_->rowht[y] = std::max(impl_->rowht[y], h);
     }
 
     float colsum = 0.0f, rowsum = 0.0f;
-    for (float w : doc->colwid) colsum += w;
-    for (float h : doc->rowht) rowsum += h;
+    for (float w : impl_->colwid) colsum += w;
+    for (float h : impl_->rowht) rowsum += h;
 
     for (int i = 0; i < n; ++i) {
-        const auto &pz = doc->puzzles[static_cast<std::size_t>(offset + i)];
-        int x = i % doc->pw, y = i / doc->pw;
+        const auto &pz = impl_->puzzles[static_cast<std::size_t>(offset + i)];
+        int x = i % impl_->pw, y = i / impl_->pw;
         if (pass == 1 && !pz.st2)
             continue;
 
-        float xm = static_cast<float>(x + 1) / static_cast<float>(doc->pw + 1);
+        float xm = static_cast<float>(x + 1) / static_cast<float>(impl_->pw + 1);
         float xc = -xm * colsum;
-        float ym = static_cast<float>(y + 1) / static_cast<float>(doc->ph + 1);
+        float ym = static_cast<float>(y + 1) / static_cast<float>(impl_->ph + 1);
         float yc = -ym * rowsum;
 
-        for (int j = 0; j < x; ++j) xc += doc->colwid[j];
-        for (int j = 0; j < y; ++j) yc += doc->rowht[j];
+        for (int j = 0; j < x; ++j) xc += impl_->colwid[j];
+        for (int j = 0; j < y; ++j) yc += impl_->rowht[j];
 
         float w, h, scale;
-        get_puzzle_size(doc, pz, w, h, scale);
-        xc += (doc->colwid[x] - w) / 2.0f;
-        yc += (doc->rowht[y] - h) / 2.0f;
+        impl_->get_puzzle_size(pz, w, h, scale);
+        xc += (impl_->colwid[x] - w) / 2.0f;
+        yc += (impl_->rowht[y] - h) / 2.0f;
 
         int tilesize = 512;
         int pixw = 0, pixh = 0;
         pz.game_ptr->compute_size(*pz.par, tilesize, pz.ui.get(), pixw, pixh);
-        print_begin_puzzle(dr, xm, xc, ym, yc, pixw, pixh, w, scale);
-        pz.game_ptr->print(puzzles::Drawing(dr), pass == 0 ? *pz.st : *pz.st2, pz.ui.get(), tilesize);
-        print_end_puzzle(dr);
+        dr->print_begin_puzzle(xm, xc, ym, yc, pixw, pixh, w, scale);
+        pz.game_ptr->print(Drawing(dr), pass == 0 ? *pz.st : *pz.st2, pz.ui.get(), tilesize);
+        dr->print_end_puzzle();
     }
 
-    print_end_page(dr, pageno);
+    dr->print_end_page(pageno);
 }
 
-void document_print(const document *doc, drawing *dr) {
-    int pages = document_npages(doc);
-    print_begin_doc(dr, pages);
+void Document::print(drawing *dr) const {
+    int pages = npages();
+    dr->print_begin_doc(pages);
     for (int page = 0; page < pages; ++page)
-        document_print_page(doc, dr, page);
-    print_end_doc(dr);
+        print_page(dr, page);
+    dr->print_end_doc();
 }
 
-} // extern "C"
+} // namespace puzzles

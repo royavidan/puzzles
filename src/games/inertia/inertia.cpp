@@ -130,7 +130,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (player_background)
-            blitter_free(dr_raw, player_background);
+            dr_raw->blitter_free( player_background);
     }
 
     static int border_for(int ts) noexcept {
@@ -1149,7 +1149,7 @@ public:
         assert(!ds.player_background);
         assert(!ds.player_bg_saved);
         ds.dr_raw = dr.raw();
-        ds.player_background = blitter_new(dr.raw(), tilesize, tilesize);
+        ds.player_background = dr.blitter_new( tilesize, tilesize);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -1191,7 +1191,7 @@ public:
 
         if (ds.player_bg_saved) {
             assert(ds.player_background);
-            blitter_load(dr.raw(), ds.player_background, ds.pbgx, ds.pbgy);
+            dr.blitter_load( ds.player_background, ds.pbgx, ds.pbgy);
             dr.update(ds.pbgx, ds.pbgy, ds.tilesize, ds.tilesize);
             ds.player_bg_saved = false;
         }
@@ -1265,7 +1265,7 @@ public:
         ds.pbgx = ox + static_cast<int>(ap * (nx - ox));
         ds.pbgy = oy + static_cast<int>(ap * (ny - oy));
 
-        blitter_save(dr.raw(), ds.player_background, ds.pbgx, ds.pbgy);
+        dr.blitter_save( ds.player_background, ds.pbgx, ds.pbgy);
         draw_player(dr, ds, ds.pbgx, ds.pbgy,
                     (st.dead && !oldst),
                     (!oldst && st.soln) ? static_cast<int>((*st.soln)[st.solnpos]) : -1);

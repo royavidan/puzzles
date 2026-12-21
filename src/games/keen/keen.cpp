@@ -6,7 +6,7 @@
 #include "puzzles/dsf.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 #undef grid
 #undef cube
 
@@ -77,25 +77,6 @@ enum PrefItem {
     PREF_PENCIL_KEEP_HIGHLIGHT,
     N_PREF_ITEMS
 };
-
-struct SFreeDeleter {
-    void operator()(void *p) const noexcept { sfree(p); }
-};
-
-std::string fallback_text(Drawing dr, std::span<const char *const> candidates) {
-    std::unique_ptr<char, SFreeDeleter> raw(
-        text_fallback(dr.raw(), candidates.data(), static_cast<int>(candidates.size())));
-    return std::string(raw.get());
-}
-
-MoveResult from_c_move(char *r) {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    if (r == nullptr) return MoveResult::none();
-    std::unique_ptr<char, SFreeDeleter> owned(r);
-    return MoveResult::move(std::string(owned.get()));
-}
 
 constexpr std::array<const char *, 2> kMinusSigns = { "\xE2\x88\x92", "-" };
 constexpr std::array<const char *, 2> kTimesSigns = { "\xC3\x97", "*" };
@@ -202,7 +183,7 @@ void solver_clue_candidate(SolverCtx &ctx, int diff, int box) {
     }
 }
 
-int solver_common(struct latin_solver *solver, void *vctx, int diff) {
+int solver_common(LatinSolver *solver, void *vctx, int diff) {
     auto &ctx = *static_cast<SolverCtx *>(vctx);
     int w = ctx.w;
     int ret = 0;
@@ -301,13 +282,11 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
 
         if (diff < DIFF_HARD) {
 #ifdef STANDALONE_SOLVER
-            char prefix[256];
+            std::string prefix;
             if (solver_show_working)
-                std::snprintf(prefix, sizeof(prefix), "%*susing clue at (%d,%d):\n",
-                              solver_recurse_depth * 4, "",
-                              sq[0] / w + 1, sq[0] % w + 1);
-            else
-                prefix[0] = '\0';
+                prefix = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                         "using clue at (" + std::to_string(sq[0] / w + 1) + "," +
+                         std::to_string(sq[0] % w + 1) + "):\n";
 #endif
             for (int i = 0; i < n; ++i) {
                 for (int j = 1; j <= w; ++j) {
@@ -316,9 +295,9 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
 #ifdef STANDALONE_SOLVER
                         if (solver_show_working) {
                             std::printf("%s%*s  ruling out %d at (%d,%d)\n",
-                                        prefix, solver_recurse_depth * 4, "",
+                                        prefix.c_str(), solver_recurse_depth * 4, "",
                                         j, sq[i] / w + 1, sq[i] % w + 1);
-                            prefix[0] = '\0';
+                            prefix.clear();
                         }
 #endif
                         solver->cube[sq[i] * w + j - 1] = 0;
@@ -328,13 +307,11 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
             }
         } else {
 #ifdef STANDALONE_SOLVER
-            char prefix[256];
+            std::string prefix;
             if (solver_show_working)
-                std::snprintf(prefix, sizeof(prefix), "%*susing clue at (%d,%d):\n",
-                              solver_recurse_depth * 4, "",
-                              sq[0] / w + 1, sq[0] % w + 1);
-            else
-                prefix[0] = '\0';
+                prefix = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                         "using clue at (" + std::to_string(sq[0] / w + 1) + "," +
+                         std::to_string(sq[0] % w + 1) + "):\n";
 #endif
             for (int i = 0; i < 2 * w; ++i) {
                 int start = (i < w ? i * w : i - w);
@@ -342,14 +319,11 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
                 for (int j = 1; j <= w; ++j) {
                     if (!(ctx.iscratch[i] & (1 << j))) continue;
 #ifdef STANDALONE_SOLVER
-                    char prefix2[256];
+                    std::string prefix2;
                     if (solver_show_working)
-                        std::snprintf(prefix2, sizeof(prefix2),
-                                      "%*s  this clue requires %d in %s %d:\n",
-                                      solver_recurse_depth * 4, "",
-                                      j, i < w ? "column" : "row", i % w + 1);
-                    else
-                        prefix2[0] = '\0';
+                        prefix2 = std::string(static_cast<std::size_t>(solver_recurse_depth * 4), ' ') +
+                                  "  this clue requires " + std::to_string(j) + " in " +
+                                  (i < w ? "column" : "row") + " " + std::to_string(i % w + 1) + ":\n";
 #endif
                     for (int k = 0; k < w; ++k) {
                         int pos = start + k * step;
@@ -358,10 +332,11 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
 #ifdef STANDALONE_SOLVER
                             if (solver_show_working) {
                                 std::printf("%s%s%*s   ruling out %d at (%d,%d)\n",
-                                            prefix, prefix2,
+                                            prefix.c_str(), prefix2.c_str(),
                                             solver_recurse_depth * 4, "",
                                             j, pos / w + 1, pos % w + 1);
-                                prefix[0] = prefix2[0] = '\0';
+                                prefix.clear();
+                                prefix2.clear();
                             }
 #endif
                             solver->cube[pos * w + j - 1] = 0;
@@ -379,18 +354,18 @@ int solver_common(struct latin_solver *solver, void *vctx, int diff) {
     return ret;
 }
 
-int solver_easy(struct latin_solver *solver, void *vctx) {
+int solver_easy(LatinSolver *solver, void *vctx) {
     auto &ctx = *static_cast<SolverCtx *>(vctx);
     if (ctx.diff > DIFF_EASY)
         return 0;
     return solver_common(solver, vctx, DIFF_EASY);
 }
 
-int solver_normal(struct latin_solver *solver, void *vctx) {
+int solver_normal(LatinSolver *solver, void *vctx) {
     return solver_common(solver, vctx, DIFF_NORMAL);
 }
 
-int solver_hard(struct latin_solver *solver, void *vctx) {
+int solver_hard(LatinSolver *solver, void *vctx) {
     return solver_common(solver, vctx, DIFF_HARD);
 }
 
@@ -402,7 +377,7 @@ int transpose(int index, int w) noexcept {
     return (index % w) * w + (index / w);
 }
 
-bool keen_valid(struct latin_solver *solver, void *vctx) {
+bool keen_valid(LatinSolver *solver, void *vctx) {
     auto &ctx = *static_cast<SolverCtx *>(vctx);
     int w = ctx.w;
 
@@ -513,7 +488,7 @@ int run_solver(int w, DisjointSet &dsf, const std::vector<long> &clues,
     ctx.dscratch.resize(static_cast<std::size_t>(a + 1));
     ctx.iscratch.resize(static_cast<std::size_t>(std::max(a + 1, 4 * w)));
 
-    return latin_solver(soln, w, maxdiff,
+    return LatinSolver::solve_grid(soln, w, maxdiff,
                         DIFF_EASY, DIFF_HARD, DIFF_EXTREME,
                         DIFF_EXTREME, DIFF_UNREASONABLE,
                         kKeenSolvers, keen_valid, &ctx, nullptr, nullptr);
@@ -1041,7 +1016,7 @@ public:
         if (w == 3 && diff > DIFF_NORMAL)
             diff = DIFF_NORMAL;
 
-        std::unique_ptr<digit, SFreeDeleter> grid;
+        std::vector<digit> grid;
         std::vector<int> order(static_cast<std::size_t>(a));
         std::vector<int> revorder(static_cast<std::size_t>(a));
         std::vector<int> singletons(static_cast<std::size_t>(a));
@@ -1051,7 +1026,7 @@ public:
         std::vector<digit> soln(static_cast<std::size_t>(a));
 
         while (true) {
-            grid.reset(latin_generate(w, rs.raw()));
+            grid = latin_generate_vec(w, rs.raw());
 
             for (int i = 0; i < a; ++i)
                 order[i] = i;
@@ -1133,7 +1108,7 @@ public:
                 } else if (j == i && k > 2) {
                     singletons[j] |= F_ADD | F_MUL;
                 } else if (j != i && k == 2) {
-                    int p = grid.get()[j], q = grid.get()[i];
+                    int p = grid[j], q = grid[i];
                     if (p < q) std::swap(p, q);
 
                     int v = p + q;
@@ -1206,21 +1181,21 @@ public:
             for (int i = 0; i < a; ++i) {
                 int j = dsf.minimal(i);
                 if (j == i) {
-                    cluevals[j] = grid.get()[i];
+                    cluevals[j] = grid[i];
                 } else {
                     switch (clues[j]) {
                     case C_ADD:
-                        cluevals[j] += grid.get()[i];
+                        cluevals[j] += grid[i];
                         break;
                     case C_MUL:
-                        cluevals[j] *= grid.get()[i];
+                        cluevals[j] *= grid[i];
                         break;
                     case C_SUB:
-                        cluevals[j] = std::labs(cluevals[j] - grid.get()[i]);
+                        cluevals[j] = std::labs(cluevals[j] - grid[i]);
                         break;
                     case C_DIV: {
                         int d1 = static_cast<int>(cluevals[j]);
-                        int d2 = grid.get()[i];
+                        int d2 = grid[i];
                         if (d1 == 0 || d2 == 0)
                             cluevals[j] = 0;
                         else
@@ -1266,7 +1241,7 @@ public:
             }
         }
 
-        assert(std::memcmp(soln.data(), grid.get(), static_cast<std::size_t>(a)) == 0);
+        assert(soln == grid);
         std::string aux_str;
         aux_str.reserve(static_cast<std::size_t>(a + 1));
         aux_str.push_back('S');
@@ -1490,7 +1465,7 @@ public:
 
         if (IS_CURSOR_MOVE(button)) {
             ui.hcursor = true;
-            return from_c_move(move_cursor(button, &ui.hx, &ui.hy, w, w, false, &ui.hshow));
+            return MoveResult::from_legacy(move_cursor(button, &ui.hx, &ui.hy, w, w, false, &ui.hshow));
         }
         if (ui.hshow && button == CURSOR_SELECT) {
             ui.hpencil = !ui.hpencil;
@@ -1617,9 +1592,9 @@ public:
         auto ds = std::make_unique<DrawState>();
         ds->tiles.resize(w, w, -1L);
         ds->errors.resize(w, w, 0L);
-        ds->minus_sign = fallback_text(dr, kMinusSigns);
-        ds->times_sign = fallback_text(dr, kTimesSigns);
-        ds->divide_sign = fallback_text(dr, kDivideSigns);
+        ds->minus_sign = dr.text_fallback(kMinusSigns);
+        ds->times_sign = dr.text_fallback(kTimesSigns);
+        ds->divide_sign = dr.text_fallback(kDivideSigns);
         return ds;
     }
 
@@ -1706,33 +1681,33 @@ public:
                int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         int w = state.par.w;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
         DrawState ds;
         ds.tilesize = tilesize;
         int border = ds.border();
         int ts = ds.tilesize;
 
-        std::string minus_sign = fallback_text(dr, kMinusSigns);
-        std::string times_sign = fallback_text(dr, kTimesSigns);
-        std::string divide_sign = fallback_text(dr, kDivideSigns);
+        std::string minus_sign = dr.text_fallback(kMinusSigns);
+        std::string times_sign = dr.text_fallback(kTimesSigns);
+        std::string divide_sign = dr.text_fallback(kDivideSigns);
 
         /* Border. */
-        print_line_width(dr.raw(), 3 * ts / 40);
+        dr.print_line_width( 3 * ts / 40);
         dr.rect_outline(border, border, w * ts, w * ts, ink);
 
         /* Main grid. */
         for (int x = 1; x < w; ++x) {
-            print_line_width(dr.raw(), ts / 40);
+            dr.print_line_width( ts / 40);
             dr.line(border + x * ts, border, border + x * ts, border + w * ts, ink);
         }
         for (int y = 1; y < w; ++y) {
-            print_line_width(dr.raw(), ts / 40);
+            dr.print_line_width( ts / 40);
             dr.line(border, border + y * ts, border + w * ts, border + y * ts, ink);
         }
 
         /* Thick lines between cells. */
-        print_line_width(dr.raw(), 3 * ts / 40);
+        dr.print_line_width( 3 * ts / 40);
         outline_block_structure(dr, ds, w, state.clues->dsf, ink);
 
         /* Clues. */
@@ -1788,9 +1763,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             really_show_working = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

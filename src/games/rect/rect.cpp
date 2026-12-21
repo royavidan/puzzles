@@ -801,24 +801,20 @@ public:
 
     std::string encode_params(const GameParams &gp, bool full) const override {
         const auto &p = static_cast<const Params &>(gp);
-        char data[256];
-        std::snprintf(data, sizeof(data), "%dx%d", p.w, p.h);
+        std::string ret = std::to_string(p.w) + "x" + std::to_string(p.h);
         if (full && p.expandfactor)
-            std::snprintf(data + std::strlen(data), sizeof(data) - std::strlen(data),
-                          "e%g", p.expandfactor);
+            ret += "e" + format_g(p.expandfactor);
         if (full && !p.unique)
-            std::strcat(data, "a");
-        return data;
+            ret.push_back('a');
+        return ret;
     }
 
     std::vector<ConfigField> configure(const GameParams &gp) const override {
         const auto &p = static_cast<const Params &>(gp);
-        char buf[80];
-        std::snprintf(buf, sizeof(buf), "%g", p.expandfactor);
         return {
             ConfigField::integer("Width", p.w),
             ConfigField::integer("Height", p.h),
-            ConfigField::text("Expansion factor", buf),
+            ConfigField::text("Expansion factor", format_g(p.expandfactor)),
             ConfigField::boolean("Ensure unique solution", p.unique),
         };
     }
@@ -1575,20 +1571,20 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
         int w = st.w, h = st.h;
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
         DrawState ds;
         ds.tilesize = tilesize;
 
-        print_line_width(dr.raw(), tilesize / 10);
+        dr.print_line_width( tilesize / 10);
         dr.rect_outline(ds.coord(0), ds.coord(0), w * tilesize, h * tilesize, ink);
 
-        print_line_width(dr.raw(), tilesize / 256);
+        dr.print_line_width( tilesize / 256);
         for (int x = 1; x < w; ++x)
             dr.line(ds.coord(x), ds.coord(0), ds.coord(x), ds.coord(h), ink);
         for (int y = 1; y < h; ++y)
             dr.line(ds.coord(0), ds.coord(y), ds.coord(w), ds.coord(y), ink);
 
-        print_line_width(dr.raw(), tilesize / 10);
+        dr.print_line_width( tilesize / 10);
         for (int y = 0; y <= h; ++y) {
             for (int x = 0; x <= w; ++x) {
                 if (st.in_hrange(x, y) && st.hedge(x, y))

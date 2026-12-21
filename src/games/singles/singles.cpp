@@ -5,7 +5,7 @@
 #include "puzzles/dsf.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
-#include "latin.h"
+#include "puzzles/latin.hpp"
 
 #include <algorithm>
 #include <array>
@@ -83,6 +83,8 @@ struct Params : Cloneable<Params, GameParams> {
     Params(int w_, int h_, int diff_) : w(w_), h(h_), diff(diff_) {}
 };
 
+struct SolverState;
+
 struct State : Cloneable<State, GameState> {
     int w = 0;
     int h = 0;
@@ -102,6 +104,31 @@ struct State : Cloneable<State, GameState> {
     bool in_grid(int x, int y) const noexcept {
         return x >= 0 && x < w && y >= 0 && y < h;
     }
+
+    std::string generate_desc(bool issolve) const;
+    std::string format_state_text() const;
+    void connect_if_same(DisjointSet &dsf, int i1, int i2) const;
+    void connect_dsf(DisjointSet &dsf) const;
+    int check_rowcol(int starti, int di, int sz, unsigned int cc_flags);
+    bool check_complete(unsigned int cc_flags);
+    std::string game_state_diff(const State &dst, bool issolve) const;
+    void solver_op_circle(SolverState &ss, int x, int y);
+    void solver_op_blacken(SolverState &ss, int x, int y, int num);
+    int solver_ops_do(SolverState &ss);
+    int solve_singlesep(SolverState &ss) const;
+    int solve_doubles(SolverState &ss) const;
+    int solve_allblackbutone(SolverState &ss);
+    void solve_corner(SolverState &ss, int x, int y, int dx, int dy) const;
+    int solve_corners(SolverState &ss) const;
+    void solve_offsetpair_pair(SolverState &ss, int x1, int y1, int x2, int y2) const;
+    int solve_offsetpair(SolverState &ss) const;
+    bool solve_hassinglewhiteregion(SolverState &ss);
+    void solve_removesplits_check(SolverState &ss, int x, int y);
+    int solve_removesplits(SolverState &ss);
+    int solve_sneaky(SolverState *ss);
+    int solve_specific(int diff, bool sneaky);
+    int best_black_col(Random rs, std::vector<int> &scratch, int idx,
+                       std::vector<int> &rownums, std::vector<int> &colnums) const;
 };
 
 struct UI : GameUI {
@@ -170,112 +197,114 @@ const char *unpick_desc(const Params &params, std::string_view desc,
     return nullptr;
 }
 
-std::string generate_desc(const State &state, bool issolve) {
+} // namespace
+
+std::string State::generate_desc(bool issolve) const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>(state.n + (issolve ? 1 : 0)));
+    ret.reserve(static_cast<std::size_t>(n + (issolve ? 1 : 0)));
     if (issolve) ret.push_back('S');
-    for (int i = 0; i < state.n; ++i)
-        ret.push_back(n2c(state.nums[i]));
+    for (int i = 0; i < n; ++i)
+        ret.push_back(n2c(nums[i]));
     return ret;
 }
 
-std::string format_state_text(const State &state) {
+std::string State::format_state_text() const {
     std::string ret;
-    ret.reserve(static_cast<std::size_t>(state.w * 2 * state.h * 2));
-    for (int y = 0; y < state.h; ++y) {
-        for (int x = 0; x < state.w; ++x) {
-            int i = y * state.w + x;
+    ret.reserve(static_cast<std::size_t>(w * 2 * h * 2));
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int i = y * w + x;
             if (x > 0) ret.push_back(' ');
-            ret.push_back((state.flags[i] & F_BLACK) ? '*' : n2c(state.nums[i]));
+            ret.push_back((flags[i] & F_BLACK) ? '*' : n2c(nums[i]));
         }
         ret.push_back('\n');
-        for (int x = 0; x < state.w; ++x) {
-            int i = y * state.w + x;
+        for (int x = 0; x < w; ++x) {
+            int i = y * w + x;
             if (x > 0) ret.push_back(' ');
-            ret.push_back((state.flags[i] & F_CIRCLE) ? '~' : ' ');
+            ret.push_back((flags[i] & F_CIRCLE) ? '~' : ' ');
         }
         ret.push_back('\n');
     }
     return ret;
 }
 
-void connect_if_same(const State &state, DisjointSet &dsf, int i1, int i2) {
-    if ((state.flags[i1] & F_BLACK) != (state.flags[i2] & F_BLACK))
+void State::connect_if_same(DisjointSet &dsf, int i1, int i2) const {
+    if ((flags[i1] & F_BLACK) != (flags[i2] & F_BLACK))
         return;
     dsf.merge(dsf.canonify(i1), dsf.canonify(i2));
 }
 
-void connect_dsf(const State &state, DisjointSet &dsf) {
+void State::connect_dsf(DisjointSet &dsf) const {
     dsf.reinit();
-    for (int x = 0; x < state.w; ++x) {
-        for (int y = 0; y < state.h; ++y) {
-            int i = y * state.w + x;
-            if (x < state.w - 1)
-                connect_if_same(state, dsf, i, i + 1);
-            if (y < state.h - 1)
-                connect_if_same(state, dsf, i, i + state.w);
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int i = y * w + x;
+            if (x < w - 1)
+                connect_if_same(dsf, i, i + 1);
+            if (y < h - 1)
+                connect_if_same(dsf, i, i + w);
         }
     }
 }
 
-int check_rowcol(State &state, int starti, int di, int sz, unsigned int flags) {
+int State::check_rowcol(int starti, int di, int sz, unsigned int cc_flags) {
     int nerr = 0;
-    for (int n = 0, i = starti; n < sz; ++n, i += di) {
-        if (state.flags[i] & F_BLACK) continue;
-        for (int m = n + 1, j = i + di; m < sz; ++m, j += di) {
-            if (state.flags[j] & F_BLACK) continue;
-            if (state.nums[i] != state.nums[j]) continue;
+    for (int k = 0, i = starti; k < sz; ++k, i += di) {
+        if (flags[i] & F_BLACK) continue;
+        for (int m = k + 1, j = i + di; m < sz; ++m, j += di) {
+            if (flags[j] & F_BLACK) continue;
+            if (nums[i] != nums[j]) continue;
 
             ++nerr;
-            if (!(flags & CC_MARK_ERRORS)) continue;
+            if (!(cc_flags & CC_MARK_ERRORS)) continue;
 
-            if ((state.flags[i] & F_CIRCLE) && (state.flags[j] & F_CIRCLE)) {
-                state.flags[i] |= F_ERROR;
-                state.flags[j] |= F_ERROR;
+            if ((flags[i] & F_CIRCLE) && (flags[j] & F_CIRCLE)) {
+                flags[i] |= F_ERROR;
+                flags[j] |= F_ERROR;
             }
         }
     }
     return nerr;
 }
 
-bool check_complete(State &state, unsigned int flags) {
-    DisjointSet dsf(state.n);
+bool State::check_complete(unsigned int cc_flags) {
+    DisjointSet dsf(n);
     int error = 0;
 
-    if (flags & CC_MARK_ERRORS) {
-        for (int i = 0; i < state.n; ++i)
-            state.flags[i] &= ~F_ERROR;
+    if (cc_flags & CC_MARK_ERRORS) {
+        for (int i = 0; i < n; ++i)
+            flags[i] &= ~F_ERROR;
     }
-    connect_dsf(state, dsf);
+    connect_dsf(dsf);
 
-    if (flags & CC_MUST_FILL) {
-        for (int i = 0; i < state.n; ++i) {
-            if (!(state.flags[i] & F_BLACK) && !(state.flags[i] & F_CIRCLE))
+    if (cc_flags & CC_MUST_FILL) {
+        for (int i = 0; i < n; ++i) {
+            if (!(flags[i] & F_BLACK) && !(flags[i] & F_CIRCLE))
                 ++error;
         }
     }
 
     int nwhite = 0;
-    for (int i = 0; i < state.n; ++i) {
-        if (state.flags[i] & F_BLACK) {
+    for (int i = 0; i < n; ++i) {
+        if (flags[i] & F_BLACK) {
             if (dsf.component_size(i) > 1) {
                 ++error;
-                if (flags & CC_MARK_ERRORS)
-                    state.flags[i] |= F_ERROR;
+                if (cc_flags & CC_MARK_ERRORS)
+                    flags[i] |= F_ERROR;
             }
         } else {
             ++nwhite;
         }
     }
 
-    for (int x = 0; x < state.w; ++x)
-        error += check_rowcol(state, x, state.w, state.h, flags);
-    for (int y = 0; y < state.h; ++y)
-        error += check_rowcol(state, y * state.w, 1, state.w, flags);
+    for (int x = 0; x < w; ++x)
+        error += check_rowcol(x, w, h, cc_flags);
+    for (int y = 0; y < h; ++y)
+        error += check_rowcol(y * w, 1, w, cc_flags);
 
     int largest = 0, canonical = -1;
-    for (int i = 0; i < state.n; ++i) {
-        if (!(state.flags[i] & F_BLACK)) {
+    for (int i = 0; i < n; ++i) {
+        if (!(flags[i] & F_BLACK)) {
             int sz = dsf.component_size(i);
             if (largest < sz) {
                 largest = sz;
@@ -285,11 +314,11 @@ bool check_complete(State &state, unsigned int flags) {
     }
 
     if (largest < nwhite) {
-        for (int i = 0; i < state.n; ++i) {
-            if (!(state.flags[i] & F_BLACK) && dsf.canonify(i) != canonical) {
+        for (int i = 0; i < n; ++i) {
+            if (!(flags[i] & F_BLACK) && dsf.canonify(i) != canonical) {
                 ++error;
-                if (flags & CC_MARK_ERRORS)
-                    state.flags[i] |= F_ERROR;
+                if (cc_flags & CC_MARK_ERRORS)
+                    flags[i] |= F_ERROR;
             }
         }
     }
@@ -297,8 +326,8 @@ bool check_complete(State &state, unsigned int flags) {
     return error == 0;
 }
 
-std::string game_state_diff(const State &src, const State &dst, bool issolve) {
-    assert(src.n == dst.n);
+std::string State::game_state_diff(const State &dst, bool issolve) const {
+    assert(n == dst.n);
     std::string ret;
     unsigned int fmask = F_BLACK | F_CIRCLE;
 
@@ -307,7 +336,7 @@ std::string game_state_diff(const State &src, const State &dst, bool issolve) {
     for (int x = 0; x < dst.w; ++x) {
         for (int y = 0; y < dst.h; ++y) {
             int i = y * dst.w + x;
-            if ((src.flags[i] & fmask) != (dst.flags[i] & fmask)) {
+            if ((flags[i] & fmask) != (dst.flags[i] & fmask)) {
                 assert((dst.flags[i] & fmask) != fmask);
                 char c = (dst.flags[i] & F_BLACK) ? 'B'
                        : (dst.flags[i] & F_CIRCLE) ? 'C' : 'E';
@@ -344,72 +373,72 @@ struct SolverState {
     }
 };
 
-void solver_op_circle(State &state, SolverState &ss, int x, int y) {
-    if (!state.in_grid(x, y)) return;
-    int i = y * state.w + x;
-    if (state.flags[i] & F_BLACK) {
-        state.impossible = true;
+void State::solver_op_circle(SolverState &ss, int x, int y) {
+    if (!in_grid(x, y)) return;
+    int i = y * w + x;
+    if (flags[i] & F_BLACK) {
+        impossible = true;
         return;
     }
-    if (!(state.flags[i] & F_CIRCLE))
+    if (!(flags[i] & F_CIRCLE))
         ss.add(x, y, OpKind::Circle, "SB - adjacent to black square");
 }
 
-void solver_op_blacken(State &state, SolverState &ss, int x, int y, int num) {
-    if (!state.in_grid(x, y)) return;
-    int i = y * state.w + x;
-    if (state.nums[i] != num) return;
-    if (state.flags[i] & F_CIRCLE) {
-        state.impossible = true;
+void State::solver_op_blacken(SolverState &ss, int x, int y, int num) {
+    if (!in_grid(x, y)) return;
+    int i = y * w + x;
+    if (nums[i] != num) return;
+    if (flags[i] & F_CIRCLE) {
+        impossible = true;
         return;
     }
-    if (!(state.flags[i] & F_BLACK))
+    if (!(flags[i] & F_BLACK))
         ss.add(x, y, OpKind::Black, "SC - number on same row/col as circled");
 }
 
-int solver_ops_do(State &state, SolverState &ss) {
+int State::solver_ops_do(SolverState &ss) {
     std::size_t next_op = 0;
     int n_ops = 0;
 
     while (next_op < ss.ops.size()) {
         SolverOp op = ss.ops[next_op++];
-        int i = op.y * state.w + op.x;
+        int i = op.y * w + op.x;
 
         if (op.op == OpKind::Black) {
-            if (state.flags[i] & F_CIRCLE) {
-                state.impossible = true;
+            if (flags[i] & F_CIRCLE) {
+                impossible = true;
                 return n_ops;
             }
-            if (!(state.flags[i] & F_BLACK)) {
+            if (!(flags[i] & F_BLACK)) {
 #ifdef STANDALONE_SOLVER
                 if (verbose)
                     std::printf("Adding black at (%d,%d): %s\n", op.x, op.y, op.desc);
 #endif
-                state.flags[i] |= F_BLACK;
+                flags[i] |= F_BLACK;
                 ++n_ops;
-                solver_op_circle(state, ss, op.x - 1, op.y);
-                solver_op_circle(state, ss, op.x + 1, op.y);
-                solver_op_circle(state, ss, op.x, op.y - 1);
-                solver_op_circle(state, ss, op.x, op.y + 1);
+                solver_op_circle(ss, op.x - 1, op.y);
+                solver_op_circle(ss, op.x + 1, op.y);
+                solver_op_circle(ss, op.x, op.y - 1);
+                solver_op_circle(ss, op.x, op.y + 1);
             }
         } else {
-            if (state.flags[i] & F_BLACK) {
-                state.impossible = true;
+            if (flags[i] & F_BLACK) {
+                impossible = true;
                 return n_ops;
             }
-            if (!(state.flags[i] & F_CIRCLE)) {
+            if (!(flags[i] & F_CIRCLE)) {
 #ifdef STANDALONE_SOLVER
                 if (verbose)
                     std::printf("Adding circle at (%d,%d): %s\n", op.x, op.y, op.desc);
 #endif
-                state.flags[i] |= F_CIRCLE;
+                flags[i] |= F_CIRCLE;
                 ++n_ops;
-                for (int x = 0; x < state.w; ++x)
+                for (int x = 0; x < w; ++x)
                     if (x != op.x)
-                        solver_op_blacken(state, ss, x, op.y, state.nums[i]);
-                for (int y = 0; y < state.h; ++y)
+                        solver_op_blacken(ss, x, op.y, nums[i]);
+                for (int y = 0; y < h; ++y)
                     if (y != op.y)
-                        solver_op_blacken(state, ss, op.x, y, state.nums[i]);
+                        solver_op_blacken(ss, op.x, y, nums[i]);
             }
         }
     }
@@ -417,21 +446,21 @@ int solver_ops_do(State &state, SolverState &ss) {
     return n_ops;
 }
 
-int solve_singlesep(const State &state, SolverState &ss) {
+int State::solve_singlesep(SolverState &ss) const {
     std::size_t start_ops = ss.ops.size();
-    for (int x = 0; x < state.w; ++x) {
-        for (int y = 0; y < state.h; ++y) {
-            int i = y * state.w + x;
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int i = y * w + x;
             int ir = i + 1, irr = ir + 1;
-            if (x < state.w - 2 &&
-                state.nums[i] == state.nums[irr] &&
-                !(state.flags[ir] & F_CIRCLE)) {
+            if (x < w - 2 &&
+                nums[i] == nums[irr] &&
+                !(flags[ir] & F_CIRCLE)) {
                 ss.add(x + 1, y, OpKind::Circle, "SP/ST - between identical nums");
             }
-            int id = i + state.w, idd = id + state.w;
-            if (y < state.h - 2 &&
-                state.nums[i] == state.nums[idd] &&
-                !(state.flags[id] & F_CIRCLE)) {
+            int id = i + w, idd = id + w;
+            if (y < h - 2 &&
+                nums[i] == nums[idd] &&
+                !(flags[id] & F_CIRCLE)) {
                 ss.add(x, y + 1, OpKind::Circle, "SP/ST - between identical nums");
             }
         }
@@ -439,33 +468,33 @@ int solve_singlesep(const State &state, SolverState &ss) {
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-int solve_doubles(const State &state, SolverState &ss) {
+int State::solve_doubles(SolverState &ss) const {
     std::size_t start_ops = ss.ops.size();
-    for (int y = 0, i = 0; y < state.h; ++y) {
-        for (int x = 0; x < state.w; ++x, ++i) {
-            assert(i == y * state.w + x);
-            if (state.flags[i] & F_BLACK) continue;
+    for (int y = 0, i = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x, ++i) {
+            assert(i == y * w + x);
+            if (flags[i] & F_BLACK) continue;
 
             int ii = i + 1;
-            if (x < state.w - 1 &&
-                !(state.flags[ii] & F_BLACK) &&
-                state.nums[i] == state.nums[ii]) {
-                for (int xy = 0; xy < state.w; ++xy) {
+            if (x < w - 1 &&
+                !(flags[ii] & F_BLACK) &&
+                nums[i] == nums[ii]) {
+                for (int xy = 0; xy < w; ++xy) {
                     if (xy == x || xy == x + 1) continue;
-                    if (state.nums[y * state.w + xy] == state.nums[i] &&
-                        !(state.flags[y * state.w + xy] & F_BLACK))
+                    if (nums[y * w + xy] == nums[i] &&
+                        !(flags[y * w + xy] & F_BLACK))
                         ss.add(xy, y, OpKind::Black, "PI - same row as pair");
                 }
             }
 
-            ii = i + state.w;
-            if (y < state.h - 1 &&
-                !(state.flags[ii] & F_BLACK) &&
-                state.nums[i] == state.nums[ii]) {
-                for (int xy = 0; xy < state.h; ++xy) {
+            ii = i + w;
+            if (y < h - 1 &&
+                !(flags[ii] & F_BLACK) &&
+                nums[i] == nums[ii]) {
+                for (int xy = 0; xy < h; ++xy) {
                     if (xy == y || xy == y + 1) continue;
-                    if (state.nums[xy * state.w + x] == state.nums[i] &&
-                        !(state.flags[xy * state.w + x] & F_BLACK))
+                    if (nums[xy * w + x] == nums[i] &&
+                        !(flags[xy * w + x] & F_BLACK))
                         ss.add(x, xy, OpKind::Black, "PI - same col as pair");
                 }
             }
@@ -474,26 +503,26 @@ int solve_doubles(const State &state, SolverState &ss) {
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-int solve_allblackbutone(State &state, SolverState &ss) {
+int State::solve_allblackbutone(SolverState &ss) {
     std::size_t start_ops = ss.ops.size();
-    std::array<int, 4> dis = {-state.w, 1, state.w, -1};
+    std::array<int, 4> dis = {-w, 1, w, -1};
 
-    for (int y = 0, i = 0; y < state.h; ++y) {
-        for (int x = 0; x < state.w; ++x, ++i) {
-            assert(i == y * state.w + x);
-            if (state.flags[i] & F_BLACK) continue;
+    for (int y = 0, i = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x, ++i) {
+            assert(i == y * w + x);
+            if (flags[i] & F_BLACK) continue;
 
             int ifree = -1;
             bool skip = false;
             for (int d = 0; d < 4; ++d) {
                 int xd = x + kDx[d], yd = y + kDy[d], id = i + dis[d];
-                if (!state.in_grid(xd, yd)) continue;
+                if (!in_grid(xd, yd)) continue;
 
-                if (state.flags[id] & F_CIRCLE) {
+                if (flags[id] & F_CIRCLE) {
                     skip = true;
                     break;
                 }
-                if (!(state.flags[id] & F_BLACK)) {
+                if (!(flags[id] & F_BLACK)) {
                     if (ifree != -1) {
                         skip = true;
                         break;
@@ -504,10 +533,10 @@ int solve_allblackbutone(State &state, SolverState &ss) {
             if (skip) continue;
 
             if (ifree != -1) {
-                ss.add(ifree % state.w, ifree / state.w, OpKind::Circle,
+                ss.add(ifree % w, ifree / w, OpKind::Circle,
                        "CC/CE/QM: white cell with single non-black around it");
             } else {
-                state.impossible = true;
+                impossible = true;
                 return 0;
             }
         }
@@ -515,14 +544,13 @@ int solve_allblackbutone(State &state, SolverState &ss) {
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-void solve_corner(const State &state, SolverState &ss, int x, int y, int dx, int dy) {
+void State::solve_corner(SolverState &ss, int x, int y, int dx, int dy) const {
     std::array<int, 4> is{}, ns{};
-    int w = state.w;
 
     for (int yy = 0; yy < 2; ++yy) {
         for (int xx = 0; xx < 2; ++xx) {
             is[yy * 2 + xx] = (y + dy * yy) * w + (x + dx * xx);
-            ns[yy * 2 + xx] = state.nums[is[yy * 2 + xx]];
+            ns[yy * 2 + xx] = nums[is[yy * 2 + xx]];
         }
     }
 
@@ -540,19 +568,17 @@ void solve_corner(const State &state, SolverState &ss, int x, int y, int dx, int
     }
 }
 
-int solve_corners(const State &state, SolverState &ss) {
+int State::solve_corners(SolverState &ss) const {
     std::size_t start_ops = ss.ops.size();
-    solve_corner(state, ss, 0,           0,           1,  1);
-    solve_corner(state, ss, state.w - 1, 0,          -1,  1);
-    solve_corner(state, ss, state.w - 1, state.h - 1, -1, -1);
-    solve_corner(state, ss, 0,           state.h - 1,  1, -1);
+    solve_corner(ss, 0,     0,      1,  1);
+    solve_corner(ss, w - 1, 0,     -1,  1);
+    solve_corner(ss, w - 1, h - 1, -1, -1);
+    solve_corner(ss, 0,     h - 1,  1, -1);
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-void solve_offsetpair_pair(const State &state, SolverState &ss,
-                           int x1, int y1, int x2, int y2) {
+void State::solve_offsetpair_pair(SolverState &ss, int x1, int y1, int x2, int y2) const {
     int ox = 0, oy = 0;
-    int w = state.w;
 
     if (x1 == x2) {
         ox = 1; oy = 0;
@@ -562,15 +588,15 @@ void solve_offsetpair_pair(const State &state, SolverState &ss,
     }
 
     int ax = x1 + ox, ay = y1 + oy;
-    assert(state.in_grid(ax, ay));
-    int an = state.nums[ay * w + ax];
+    assert(in_grid(ax, ay));
+    int an = nums[ay * w + ax];
 
     std::array<int, 2> dx = {x2 + ox + oy, x2 + ox - oy};
     std::array<int, 2> dy = {y2 + oy + ox, y2 + oy - ox};
 
     for (int d = 0; d < 2; ++d) {
-        if (state.in_grid(dx[d], dy[d]) && (dx[d] != ax || dy[d] != ay)) {
-            int dn = state.nums[dy[d] * w + dx[d]];
+        if (in_grid(dx[d], dy[d]) && (dx[d] != ax || dy[d] != ay)) {
+            int dn = nums[dy[d] * w + dx[d]];
             if (an == dn) {
                 int xd = dx[d] - x2, yd = dy[d] - y2;
                 ss.add(x2 + xd, y2, OpKind::Circle, "IP: next to offset-pair");
@@ -580,28 +606,28 @@ void solve_offsetpair_pair(const State &state, SolverState &ss,
     }
 }
 
-int solve_offsetpair(const State &state, SolverState &ss) {
+int State::solve_offsetpair(SolverState &ss) const {
     std::size_t start_ops = ss.ops.size();
-    for (int x = 0; x < state.w - 1; ++x) {
-        for (int y = 0; y < state.h; ++y) {
-            int n1 = state.nums[y * state.w + x];
-            for (int yy = y + 1; yy < state.h; ++yy) {
-                int n2 = state.nums[yy * state.w + x];
+    for (int x = 0; x < w - 1; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int n1 = nums[y * w + x];
+            for (int yy = y + 1; yy < h; ++yy) {
+                int n2 = nums[yy * w + x];
                 if (n1 == n2) {
-                    solve_offsetpair_pair(state, ss, x, y, x, yy);
-                    solve_offsetpair_pair(state, ss, x, yy, x, y);
+                    solve_offsetpair_pair(ss, x, y, x, yy);
+                    solve_offsetpair_pair(ss, x, yy, x, y);
                 }
             }
         }
     }
-    for (int y = 0; y < state.h - 1; ++y) {
-        for (int x = 0; x < state.w; ++x) {
-            int n1 = state.nums[y * state.w + x];
-            for (int xx = x + 1; xx < state.w; ++xx) {
-                int n2 = state.nums[y * state.w + xx];
+    for (int y = 0; y < h - 1; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int n1 = nums[y * w + x];
+            for (int xx = x + 1; xx < w; ++xx) {
+                int n2 = nums[y * w + xx];
                 if (n1 == n2) {
-                    solve_offsetpair_pair(state, ss, x, y, xx, y);
-                    solve_offsetpair_pair(state, ss, xx, y, x, y);
+                    solve_offsetpair_pair(ss, x, y, xx, y);
+                    solve_offsetpair_pair(ss, xx, y, x, y);
                 }
             }
         }
@@ -609,36 +635,36 @@ int solve_offsetpair(const State &state, SolverState &ss) {
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-bool solve_hassinglewhiteregion(State &state, SolverState &ss) {
+bool State::solve_hassinglewhiteregion(SolverState &ss) {
     int nwhite = 0, lwhite = -1;
-    for (int i = 0; i < state.n; ++i) {
-        if (!(state.flags[i] & F_BLACK)) {
+    for (int i = 0; i < n; ++i) {
+        if (!(flags[i] & F_BLACK)) {
             ++nwhite;
             lwhite = i;
         }
-        state.flags[i] &= ~F_SCRATCH;
+        flags[i] &= ~F_SCRATCH;
     }
     if (lwhite == -1) {
-        state.impossible = true;
+        impossible = true;
         return false;
     }
 
     std::fill(ss.scratch.begin(), ss.scratch.end(), -1);
     ss.scratch[0] = lwhite;
-    state.flags[lwhite] |= F_SCRATCH;
+    flags[lwhite] |= F_SCRATCH;
     int start = 0, end = 1, next = 1;
     while (start < end) {
         for (int a = start; a < end; ++a) {
             int i = ss.scratch[static_cast<std::size_t>(a)];
             assert(i != -1);
             for (int d = 0; d < 4; ++d) {
-                int x = (i % state.w) + kDx[d];
-                int y = (i / state.w) + kDy[d];
-                if (!state.in_grid(x, y)) continue;
-                int j = y * state.w + x;
-                if (state.flags[j] & (F_BLACK | F_SCRATCH)) continue;
+                int x = (i % w) + kDx[d];
+                int y = (i / w) + kDy[d];
+                if (!in_grid(x, y)) continue;
+                int j = y * w + x;
+                if (flags[j] & (F_BLACK | F_SCRATCH)) continue;
                 ss.scratch[static_cast<std::size_t>(next++)] = j;
-                state.flags[j] |= F_SCRATCH;
+                flags[j] |= F_SCRATCH;
             }
         }
         start = end;
@@ -647,129 +673,110 @@ bool solve_hassinglewhiteregion(State &state, SolverState &ss) {
     return next == nwhite;
 }
 
-void solve_removesplits_check(State &state, SolverState &ss, int x, int y) {
-    if (!state.in_grid(x, y)) return;
-    int i = y * state.w + x;
-    if ((state.flags[i] & F_CIRCLE) || (state.flags[i] & F_BLACK))
+void State::solve_removesplits_check(SolverState &ss, int x, int y) {
+    if (!in_grid(x, y)) return;
+    int i = y * w + x;
+    if ((flags[i] & F_CIRCLE) || (flags[i] & F_BLACK))
         return;
 
-    state.flags[i] |= F_BLACK;
-    bool issingle = solve_hassinglewhiteregion(state, ss);
-    state.flags[i] &= ~F_BLACK;
+    flags[i] |= F_BLACK;
+    bool issingle = solve_hassinglewhiteregion(ss);
+    flags[i] &= ~F_BLACK;
 
     if (!issingle)
         ss.add(x, y, OpKind::Circle, "MC: black square here would split white region");
 }
 
-int solve_removesplits(State &state, SolverState &ss) {
+int State::solve_removesplits(SolverState &ss) {
     std::size_t start_ops = ss.ops.size();
-    if (!solve_hassinglewhiteregion(state, ss)) {
-        state.impossible = true;
+    if (!solve_hassinglewhiteregion(ss)) {
+        impossible = true;
         return 0;
     }
 
-    for (int i = 0; i < state.n; ++i) {
-        if (!(state.flags[i] & F_BLACK)) continue;
-        int x = i % state.w, y = i / state.w;
-        solve_removesplits_check(state, ss, x - 1, y - 1);
-        solve_removesplits_check(state, ss, x + 1, y - 1);
-        solve_removesplits_check(state, ss, x + 1, y + 1);
-        solve_removesplits_check(state, ss, x - 1, y + 1);
+    for (int i = 0; i < n; ++i) {
+        if (!(flags[i] & F_BLACK)) continue;
+        int x = i % w, y = i / w;
+        solve_removesplits_check(ss, x - 1, y - 1);
+        solve_removesplits_check(ss, x + 1, y - 1);
+        solve_removesplits_check(ss, x + 1, y + 1);
+        solve_removesplits_check(ss, x - 1, y + 1);
     }
     return static_cast<int>(ss.ops.size() - start_ops);
 }
 
-int solve_sneaky(State &state, SolverState *ss) {
+int State::solve_sneaky(SolverState *ss) {
     int nunique = 0;
-    for (int i = 0; i < state.n; ++i)
-        state.flags[i] &= ~F_SCRATCH;
+    for (int i = 0; i < n; ++i)
+        flags[i] &= ~F_SCRATCH;
 
-    for (int x = 0; x < state.w; ++x) {
-        for (int y = 0; y < state.h; ++y) {
-            int i = y * state.w + x;
-            for (int xx = x; xx < state.w; ++xx) {
-                int ii = y * state.w + xx;
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            int i = y * w + x;
+            for (int xx = x; xx < w; ++xx) {
+                int ii = y * w + xx;
                 if (i == ii) continue;
-                if (state.nums[i] == state.nums[ii]) {
-                    state.flags[i] |= F_SCRATCH;
-                    state.flags[ii] |= F_SCRATCH;
+                if (nums[i] == nums[ii]) {
+                    flags[i] |= F_SCRATCH;
+                    flags[ii] |= F_SCRATCH;
                 }
             }
-            for (int yy = y; yy < state.h; ++yy) {
-                int ii = yy * state.w + x;
+            for (int yy = y; yy < h; ++yy) {
+                int ii = yy * w + x;
                 if (i == ii) continue;
-                if (state.nums[i] == state.nums[ii]) {
-                    state.flags[i] |= F_SCRATCH;
-                    state.flags[ii] |= F_SCRATCH;
+                if (nums[i] == nums[ii]) {
+                    flags[i] |= F_SCRATCH;
+                    flags[ii] |= F_SCRATCH;
                 }
             }
         }
     }
 
-    for (int i = 0; i < state.n; ++i) {
-        if (!(state.flags[i] & F_SCRATCH)) {
+    for (int i = 0; i < n; ++i) {
+        if (!(flags[i] & F_SCRATCH)) {
             if (ss)
-                ss->add(i % state.w, i / state.w, OpKind::Circle,
+                ss->add(i % w, i / w, OpKind::Circle,
                         "SNEAKY: only one of its number in row and col");
             ++nunique;
         } else {
-            state.flags[i] &= ~F_SCRATCH;
+            flags[i] &= ~F_SCRATCH;
         }
     }
     return nunique;
 }
 
-int solve_specific(State &state, int diff, bool sneaky) {
-    SolverState ss(state.n);
+int State::solve_specific(int diff, bool sneaky) {
+    SolverState ss(n);
 
-    if (sneaky) solve_sneaky(state, &ss);
+    if (sneaky) solve_sneaky(&ss);
 
-    solve_singlesep(state, ss);
-    solve_doubles(state, ss);
-    solve_corners(state, ss);
+    solve_singlesep(ss);
+    solve_doubles(ss);
+    solve_corners(ss);
 
     if (diff >= DIFF_TRICKY)
-        solve_offsetpair(state, ss);
+        solve_offsetpair(ss);
 
     while (true) {
-        if (!ss.ops.empty()) solver_ops_do(state, ss);
-        if (state.impossible) break;
+        if (!ss.ops.empty()) solver_ops_do(ss);
+        if (impossible) break;
 
-        if (solve_allblackbutone(state, ss) > 0) continue;
-        if (state.impossible) break;
+        if (solve_allblackbutone(ss) > 0) continue;
+        if (impossible) break;
 
         if (diff >= DIFF_TRICKY) {
-            if (solve_removesplits(state, ss) > 0) continue;
-            if (state.impossible) break;
+            if (solve_removesplits(ss) > 0) continue;
+            if (impossible) break;
         }
         break;
     }
 
-    return state.impossible ? -1 : (check_complete(state, CC_MUST_FILL) ? 1 : 0);
+    return impossible ? -1 : (check_complete(CC_MUST_FILL) ? 1 : 0);
 }
 
-bool new_game_is_good(const Params &params, const State &state, State &tosolve) {
-    tosolve.nums = state.nums;
-    tosolve.flags.fill(0u);
-    tosolve.completed = false;
-    tosolve.impossible = false;
-
-    assert(params.diff < DIFF_MAX);
-    int sret = solve_specific(tosolve, params.diff, false);
-    int sret_easy = 0;
-    if (params.diff > DIFF_EASY) {
-        tosolve.flags.fill(0u);
-        tosolve.completed = false;
-        tosolve.impossible = false;
-        sret_easy = solve_specific(tosolve, params.diff - 1, true);
-    }
-
-    return !(sret <= 0 || sret_easy > 0);
-}
-
-int best_black_col(const State &state, Random rs, std::vector<int> &scratch,
-                   int idx, std::vector<int> &rownums, std::vector<int> &colnums) {
-    int w = state.w, x = idx % w, y = idx / w, o = state.o;
+int State::best_black_col(Random rs, std::vector<int> &scratch, int idx,
+                          std::vector<int> &rownums, std::vector<int> &colnums) const {
+    int x = idx % w, y = idx / w;
 
     for (int i = 0; i < o; ++i)
         scratch[static_cast<std::size_t>(i)] = i;
@@ -800,6 +807,27 @@ int best_black_col(const State &state, Random rs, std::vector<int> &scratch,
     rownums[static_cast<std::size_t>(y * o + chosen - 1)] += 1;
     colnums[static_cast<std::size_t>(x * o + chosen - 1)] += 1;
     return chosen;
+}
+
+namespace {
+
+bool new_game_is_good(const Params &params, const State &state, State &tosolve) {
+    tosolve.nums = state.nums;
+    tosolve.flags.fill(0u);
+    tosolve.completed = false;
+    tosolve.impossible = false;
+
+    assert(params.diff < DIFF_MAX);
+    int sret = tosolve.solve_specific(params.diff, false);
+    int sret_easy = 0;
+    if (params.diff > DIFF_EASY) {
+        tosolve.flags.fill(0u);
+        tosolve.completed = false;
+        tosolve.impossible = false;
+        sret_easy = tosolve.solve_specific(params.diff - 1, true);
+    }
+
+    return !(sret <= 0 || sret_easy > 0);
 }
 
 void tile_redraw(Drawing dr, const DrawState &ds, int x, int y,
@@ -967,10 +995,9 @@ public:
             state.impossible = false;
 
             {
-                std::unique_ptr<digit, decltype(&::sfree)> latin(
-                    latin_generate_rect(w, h, rs.raw()), &::sfree);
+                auto latin = latin_generate_rect_vec(w, h, rs.raw());
                 for (int i = 0; i < state.n; ++i)
-                    state.nums[i] = static_cast<int>(latin.get()[i]);
+                    state.nums[i] = static_cast<int>(latin[i]);
             }
 
             for (int i = 0; i < state.n; ++i)
@@ -984,13 +1011,13 @@ public:
                     continue;
 
                 ss.add(i % w, i / w, OpKind::Black, "Generator: adding random black cell");
-                solver_ops_do(state, ss);
+                state.solver_ops_do(ss);
 
-                solve_allblackbutone(state, ss);
-                solver_ops_do(state, ss);
+                state.solve_allblackbutone(ss);
+                state.solver_ops_do(ss);
 
-                solve_removesplits(state, ss);
-                solver_ops_do(state, ss);
+                state.solve_removesplits(ss);
+                state.solver_ops_do(ss);
 
                 if (state.impossible) {
                     restart = true;
@@ -1013,7 +1040,7 @@ public:
             for (int ntries = 0; ntries <= kMaxTries; ++ntries) {
                 for (int i = 0; i < state.n; ++i) {
                     if (!(state.flags[i] & F_BLACK)) continue;
-                    state.nums[i] = best_black_col(state, rs, scratch, i, rownums, colnums);
+                    state.nums[i] = state.best_black_col(rs, scratch, i, rownums, colnums);
                 }
 
                 if (params.diff == DIFF_ANY || new_game_is_good(params, state, tosolve)) {
@@ -1024,7 +1051,7 @@ public:
             if (good) break;
         }
 
-        return generate_desc(state, false);
+        return state.generate_desc(false);
     }
 
     const char *validate_desc(const GameParams &gp, std::string_view desc) const override {
@@ -1046,19 +1073,19 @@ public:
         const auto &curr = static_cast<const State &>(curr_gs);
 
         State solved = curr;
-        if (solve_specific(solved, DIFF_ANY, false) > 0)
-            return game_state_diff(curr, solved, true);
+        if (solved.solve_specific(DIFF_ANY, false) > 0)
+            return curr.game_state_diff(solved, true);
 
         solved = orig;
-        if (solve_specific(solved, DIFF_ANY, false) > 0)
-            return game_state_diff(curr, solved, true);
+        if (solved.solve_specific(DIFF_ANY, false) > 0)
+            return curr.game_state_diff(solved, true);
 
         *error = "Unable to solve puzzle.";
         return std::nullopt;
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -1196,7 +1223,7 @@ public:
                 return nullptr;
         }
 
-        if (check_complete(*ret, CC_MARK_ERRORS))
+        if (ret->check_complete(CC_MARK_ERRORS))
             ret->completed = true;
         return ret;
     }
@@ -1314,12 +1341,12 @@ public:
 
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_mono_colour(dr.raw(), 1);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_mono_colour( 1);
 
         DrawState ds;
         ds.tilesize = tilesize;
-        print_line_width(dr.raw(), 2 * ds.tilesize / 40);
+        dr.print_line_width( 2 * ds.tilesize / 40);
 
         for (int x = 0; x < state.w; ++x) {
             for (int y = 0; y < state.h; ++y) {
@@ -1368,13 +1395,13 @@ static void start_soak(puzzles::singles_game::SinglesGame &game,
         std::string desc = game.new_desc(p, rs, aux, false);
         auto gs = game.new_game(nullptr, p, desc);
         auto &s = *static_cast<State *>(gs.get());
-        nsneaky += solve_sneaky(s, nullptr);
+        nsneaky += s.solve_sneaky(nullptr);
 
         for (int diff = 0; diff < DIFF_MAX; ++diff) {
             s.flags.fill(0u);
             s.completed = false;
             s.impossible = false;
-            int sret = solve_specific(s, diff, false);
+            int sret = s.solve_specific(diff, false);
             if (sret > 0) {
                 ++ndiff[diff];
                 break;
@@ -1416,11 +1443,11 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *arg = *++argv;
-        if (std::strcmp(arg, "-v") == 0) {
+        if (std::string_view(arg) == "-v") {
             verbose = true;
-        } else if (std::strcmp(arg, "--soak") == 0) {
+        } else if (std::string_view(arg) == "--soak") {
             soak = true;
-        } else if (std::strcmp(arg, "--seed") == 0) {
+        } else if (std::string_view(arg) == "--seed") {
             if (argc == 0) {
                 std::fprintf(stderr, "%s: --seed needs an argument", progname);
                 return 1;
@@ -1435,9 +1462,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    std::unique_ptr<random_state, decltype(&random_free)> rs(
-        random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t)),
-        &random_free);
+    puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
 
     if (!id) {
         std::fprintf(stderr, "usage: %s [-v] [--soak] <params> | <game_id>\n", progname);
@@ -1460,11 +1485,11 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "%s: --soak only needs params, not game desc.\n", progname);
             return 1;
         }
-        start_soak(game, p, puzzles::Random(rs.get()));
+        start_soak(game, p, puzzles::Random(rs));
     } else {
         std::optional<std::string> aux;
         std::string desc = desc_c ? std::string(desc_c)
-                                  : game.new_desc(p, puzzles::Random(rs.get()), aux, false);
+                                  : game.new_desc(p, puzzles::Random(rs), aux, false);
         if (const char *err = game.validate_desc(p, desc)) {
             std::fprintf(stderr, "%s: %s\n", progname, err);
             return 1;
@@ -1475,7 +1500,7 @@ int main(int argc, char **argv) {
         if (verbose)
             std::fputs(game.text_format(s).c_str(), stdout);
 
-        int soln = solve_specific(s, DIFF_ANY, false);
+        int soln = s.solve_specific(DIFF_ANY, false);
         std::fputs(game.text_format(s).c_str(), stdout);
         std::printf("Game was %s.\n\n",
                     soln < 0 ? "impossible" : soln > 0 ? "solved" : "not solved");

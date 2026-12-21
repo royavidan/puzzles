@@ -98,6 +98,8 @@ struct Params : Cloneable<Params, GameParams> {
         : w2(w2_), h2(h2_), unique(unique_), diff(diff_) {}
 };
 
+struct Scratch;
+
 struct State : Cloneable<State, GameState> {
     int w2 = 0;
     int h2 = 0;
@@ -113,6 +115,34 @@ struct State : Cloneable<State, GameState> {
           grid(w2_, h2_, EMPTY),
           immutable(std::make_shared<std::vector<std::uint8_t>>(
               static_cast<std::size_t>(w2_ * h2_), 0)) {}
+
+    std::string format_state_text() const;
+    int solver_check_threes(std::vector<int> &rowcount, std::vector<int> &colcount,
+                            bool horizontal, char check, char block);
+    int solver_check_all_threes(Scratch &scratch);
+    int solver_check_uniques(const std::vector<int> &rowcount, bool horizontal,
+                             char check, char block, Scratch &scratch);
+    int solver_check_all_uniques(Scratch &scratch);
+    int solver_fill_row(int i, bool horizontal, std::vector<int> &rowcount,
+                        std::vector<int> &colcount, char fill);
+    int solver_check_single_gap(const std::vector<int> &complete, bool horizontal,
+                                std::vector<int> &rowcount, std::vector<int> &colcount,
+                                char fill);
+    int solver_check_all_single_gap(Scratch &scratch);
+    int solver_check_complete_nums(const std::vector<int> &complete, bool horizontal,
+                                   std::vector<int> &rowcount, std::vector<int> &colcount,
+                                   char fill);
+    int solver_check_all_complete_nums(Scratch &scratch);
+    int solver_check_near_complete(const std::vector<int> &complete, bool horizontal,
+                                   std::vector<int> &rowcount, std::vector<int> &colcount,
+                                   char fill);
+    int solver_check_all_near_complete(Scratch &scratch);
+    int validate_rows(bool horizontal, char check, int *errors) const;
+    int validate_unique(bool horizontal, int *errors) const;
+    int validate_all_rows(int *errors) const;
+    int validate_counts(const Scratch *scratch, std::uint8_t *errors) const;
+    int solve_game_internal(Scratch &scratch, int diff);
+    bool fill_game(Scratch &scratch, Random rs);
 };
 
 struct UI : GameUI {
@@ -178,13 +208,14 @@ MoveResult move_result_from_c(char *r) {
     return MoveResult::none();
 }
 
-std::string format_state_text(const State &state) {
-    int w2 = state.w2, h2 = state.h2;
+} // namespace
+
+std::string State::format_state_text() const {
     std::string ret;
     ret.reserve(static_cast<std::size_t>((w2 * 2 + 1) * h2));
     for (int y = 0; y < h2; ++y) {
         for (int x = 0; x < w2; ++x) {
-            char c = state.grid[y * w2 + x];
+            char c = grid[y * w2 + x];
             ret.push_back(c == N_ONE ? '1' : c == N_ZERO ? '0' : '.');
             ret.push_back(' ');
         }
@@ -195,10 +226,9 @@ std::string format_state_text(const State &state) {
 
 /* --- Solver --- */
 
-int solver_check_threes(State &state, std::vector<int> &rowcount,
-                        std::vector<int> &colcount, bool horizontal,
-                        char check, char block) {
-    int w2 = state.w2, h2 = state.h2;
+int State::solver_check_threes(std::vector<int> &rowcount,
+                               std::vector<int> &colcount, bool horizontal,
+                               char check, char block) {
     int dx = horizontal ? 1 : 0, dy = 1 - dx;
     int sx = dx, sy = dy;
     int ex = w2 - dx, ey = h2 - dy;
@@ -222,35 +252,34 @@ int solver_check_threes(State &state, std::vector<int> &rowcount,
                 (void)a;
                 (void)b;
 #endif
-                state.grid[dst] = block;
+                grid[dst] = block;
                 ++rowcount[static_cast<std::size_t>(dst / w2)];
                 ++colcount[static_cast<std::size_t>(dst % w2)];
             };
 
-            if (state.grid[i1] == check && state.grid[i2] == check && state.grid[i3] == EMPTY)
+            if (grid[i1] == check && grid[i2] == check && grid[i3] == EMPTY)
                 place(i3, i1, i2);
-            if (state.grid[i1] == check && state.grid[i2] == EMPTY && state.grid[i3] == check)
+            if (grid[i1] == check && grid[i2] == EMPTY && grid[i3] == check)
                 place(i2, i1, i3);
-            if (state.grid[i1] == EMPTY && state.grid[i2] == check && state.grid[i3] == check)
+            if (grid[i1] == EMPTY && grid[i2] == check && grid[i3] == check)
                 place(i1, i2, i3);
         }
     }
     return ret;
 }
 
-int solver_check_all_threes(State &state, Scratch &scratch) {
+int State::solver_check_all_threes(Scratch &scratch) {
     int ret = 0;
-    ret += solver_check_threes(state, scratch.zeros_rows, scratch.zeros_cols, true,  N_ONE,  N_ZERO);
-    ret += solver_check_threes(state, scratch.ones_rows,  scratch.ones_cols,  true,  N_ZERO, N_ONE);
-    ret += solver_check_threes(state, scratch.zeros_rows, scratch.zeros_cols, false, N_ONE,  N_ZERO);
-    ret += solver_check_threes(state, scratch.ones_rows,  scratch.ones_cols,  false, N_ZERO, N_ONE);
+    ret += solver_check_threes(scratch.zeros_rows, scratch.zeros_cols, true,  N_ONE,  N_ZERO);
+    ret += solver_check_threes(scratch.ones_rows,  scratch.ones_cols,  true,  N_ZERO, N_ONE);
+    ret += solver_check_threes(scratch.zeros_rows, scratch.zeros_cols, false, N_ONE,  N_ZERO);
+    ret += solver_check_threes(scratch.ones_rows,  scratch.ones_cols,  false, N_ZERO, N_ONE);
     return ret;
 }
 
-int solver_check_uniques(State &state, const std::vector<int> &rowcount,
-                         bool horizontal, char check, char block,
-                         Scratch &scratch) {
-    int w2 = state.w2, h2 = state.h2;
+int State::solver_check_uniques(const std::vector<int> &rowcount,
+                                bool horizontal, char check, char block,
+                                Scratch &scratch) {
     int rmult = horizontal ? w2 : 1;
     int cmult = horizontal ? 1 : w2;
     int nr = horizontal ? h2 : w2;
@@ -264,8 +293,8 @@ int solver_check_uniques(State &state, const std::vector<int> &rowcount,
             if (rowcount[static_cast<std::size_t>(r2)] != maxv - 1) continue;
             int nmatch = 0, nonmatch = -1;
             for (int c = 0; c < nc; ++c) {
-                if (state.grid[r * rmult + c * cmult] == check) {
-                    if (state.grid[r2 * rmult + c * cmult] == check)
+                if (grid[r * rmult + c * cmult] == check) {
+                    if (grid[r2 * rmult + c * cmult] == check)
                         ++nmatch;
                     else
                         nonmatch = c;
@@ -274,8 +303,8 @@ int solver_check_uniques(State &state, const std::vector<int> &rowcount,
             if (nmatch == maxv - 1) {
                 int i1 = r2 * rmult + nonmatch * cmult;
                 assert(nonmatch != -1);
-                if (state.grid[i1] == block) continue;
-                assert(state.grid[i1] == EMPTY);
+                if (grid[i1] == block) continue;
+                assert(grid[i1] == EMPTY);
 #ifdef STANDALONE_SOLVER
                 if (solver_verbose) {
                     std::printf("Solver: matching %s %i, %i gives %c at %i,%i\n",
@@ -283,7 +312,7 @@ int solver_check_uniques(State &state, const std::vector<int> &rowcount,
                                 r, r2, (block == N_ONE ? '1' : '0'), i1 % w2, i1 / w2);
                 }
 #endif
-                state.grid[i1] = block;
+                grid[i1] = block;
                 if (block == N_ONE) {
                     ++scratch.ones_rows[static_cast<std::size_t>(i1 / w2)];
                     ++scratch.ones_cols[static_cast<std::size_t>(i1 % w2)];
@@ -298,20 +327,19 @@ int solver_check_uniques(State &state, const std::vector<int> &rowcount,
     return ret;
 }
 
-int solver_check_all_uniques(State &state, Scratch &scratch) {
+int State::solver_check_all_uniques(Scratch &scratch) {
     int ret = 0;
-    ret += solver_check_uniques(state, scratch.ones_rows,  true,  N_ONE,  N_ZERO, scratch);
-    ret += solver_check_uniques(state, scratch.zeros_rows, true,  N_ZERO, N_ONE,  scratch);
-    ret += solver_check_uniques(state, scratch.ones_cols,  false, N_ONE,  N_ZERO, scratch);
-    ret += solver_check_uniques(state, scratch.zeros_cols, false, N_ZERO, N_ONE,  scratch);
+    ret += solver_check_uniques(scratch.ones_rows,  true,  N_ONE,  N_ZERO, scratch);
+    ret += solver_check_uniques(scratch.zeros_rows, true,  N_ZERO, N_ONE,  scratch);
+    ret += solver_check_uniques(scratch.ones_cols,  false, N_ONE,  N_ZERO, scratch);
+    ret += solver_check_uniques(scratch.zeros_cols, false, N_ZERO, N_ONE,  scratch);
     return ret;
 }
 
-int solver_fill_row(State &state, int i, bool horizontal,
-                    std::vector<int> &rowcount, std::vector<int> &colcount,
-                    char fill) {
+int State::solver_fill_row(int i, bool horizontal,
+                           std::vector<int> &rowcount, std::vector<int> &colcount,
+                           char fill) {
     int ret = 0;
-    int w2 = state.w2, h2 = state.h2;
 
 #ifdef STANDALONE_SOLVER
     if (solver_verbose) {
@@ -321,13 +349,13 @@ int solver_fill_row(State &state, int i, bool horizontal,
 #endif
     for (int j = 0; j < (horizontal ? w2 : h2); ++j) {
         int p = horizontal ? i * w2 + j : j * w2 + i;
-        if (state.grid[p] == EMPTY) {
+        if (grid[p] == EMPTY) {
 #ifdef STANDALONE_SOLVER
             if (solver_verbose)
                 std::printf(" (%i,%i)", horizontal ? j : i, horizontal ? i : j);
 #endif
             ++ret;
-            state.grid[p] = fill;
+            grid[p] = fill;
             ++rowcount[static_cast<std::size_t>(horizontal ? i : j)];
             ++colcount[static_cast<std::size_t>(horizontal ? j : i)];
         }
@@ -338,10 +366,9 @@ int solver_fill_row(State &state, int i, bool horizontal,
     return ret;
 }
 
-int solver_check_single_gap(State &state, const std::vector<int> &complete,
-                            bool horizontal, std::vector<int> &rowcount,
-                            std::vector<int> &colcount, char fill) {
-    int w2 = state.w2, h2 = state.h2;
+int State::solver_check_single_gap(const std::vector<int> &complete,
+                                   bool horizontal, std::vector<int> &rowcount,
+                                   std::vector<int> &colcount, char fill) {
     int count = horizontal ? h2 : w2;
     int target = (horizontal ? w2 : h2) / 2;
     const auto &other = horizontal ? rowcount : colcount;
@@ -356,25 +383,24 @@ int solver_check_single_gap(State &state, const std::vector<int> &complete,
                             i, fill == N_ZERO ? '0' : '1');
             }
 #endif
-            ret += solver_fill_row(state, i, horizontal, rowcount, colcount, fill);
+            ret += solver_fill_row(i, horizontal, rowcount, colcount, fill);
         }
     }
     return ret;
 }
 
-int solver_check_all_single_gap(State &state, Scratch &scratch) {
+int State::solver_check_all_single_gap(Scratch &scratch) {
     int ret = 0;
-    ret += solver_check_single_gap(state, scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_single_gap(state, scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_single_gap(state, scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
-    ret += solver_check_single_gap(state, scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_single_gap(scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_single_gap(scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_single_gap(scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_single_gap(scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
     return ret;
 }
 
-int solver_check_complete_nums(State &state, const std::vector<int> &complete,
-                               bool horizontal, std::vector<int> &rowcount,
-                               std::vector<int> &colcount, char fill) {
-    int w2 = state.w2, h2 = state.h2;
+int State::solver_check_complete_nums(const std::vector<int> &complete,
+                                      bool horizontal, std::vector<int> &rowcount,
+                                      std::vector<int> &colcount, char fill) {
     int count = horizontal ? h2 : w2;
     int target = (horizontal ? w2 : h2) / 2;
     const auto &other = horizontal ? rowcount : colcount;
@@ -389,25 +415,24 @@ int solver_check_complete_nums(State &state, const std::vector<int> &complete,
                             fill != N_ZERO ? '0' : '1');
             }
 #endif
-            ret += solver_fill_row(state, i, horizontal, rowcount, colcount, fill);
+            ret += solver_fill_row(i, horizontal, rowcount, colcount, fill);
         }
     }
     return ret;
 }
 
-int solver_check_all_complete_nums(State &state, Scratch &scratch) {
+int State::solver_check_all_complete_nums(Scratch &scratch) {
     int ret = 0;
-    ret += solver_check_complete_nums(state, scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_complete_nums(state, scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_complete_nums(state, scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
-    ret += solver_check_complete_nums(state, scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_complete_nums(scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_complete_nums(scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_complete_nums(scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_complete_nums(scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
     return ret;
 }
 
-int solver_check_near_complete(State &state, const std::vector<int> &complete,
-                               bool horizontal, std::vector<int> &rowcount,
-                               std::vector<int> &colcount, char fill) {
-    int w2 = state.w2, h2 = state.h2;
+int State::solver_check_near_complete(const std::vector<int> &complete,
+                                      bool horizontal, std::vector<int> &rowcount,
+                                      std::vector<int> &colcount, char fill) {
     int w = w2 / 2, h = h2 / 2;
     int dx = horizontal ? 1 : 0, dy = 1 - dx;
     int sx = dx, sy = dy;
@@ -415,15 +440,15 @@ int solver_check_near_complete(State &state, const std::vector<int> &complete,
     int ret = 0;
 
     auto try_fill = [&](int idx, std::initializer_list<int> bogus_cells) {
-        for (int c : bogus_cells) state.grid[c] = BOGUS;
+        for (int c : bogus_cells) grid[c] = BOGUS;
 #ifdef STANDALONE_SOLVER
         if (solver_verbose) {
             std::printf("Solver: Row %i nearly satisfied for %c\n", idx,
                         fill != N_ZERO ? '0' : '1');
         }
 #endif
-        ret += solver_fill_row(state, idx, horizontal, rowcount, colcount, fill);
-        for (int c : bogus_cells) state.grid[c] = EMPTY;
+        ret += solver_fill_row(idx, horizontal, rowcount, colcount, fill);
+        for (int c : bogus_cells) grid[c] = EMPTY;
     };
 
     for (int y = sy; y < ey; ++y) {
@@ -441,30 +466,29 @@ int solver_check_near_complete(State &state, const std::vector<int> &complete,
             int i2 = y * w2 + x;
             int i3 = (y + dy) * w2 + (x + dx);
 
-            if (state.grid[i1] == fill && state.grid[i2] == EMPTY && state.grid[i3] == EMPTY)
+            if (grid[i1] == fill && grid[i2] == EMPTY && grid[i3] == EMPTY)
                 try_fill(i, {i2, i3});
-            else if (state.grid[i1] == EMPTY && state.grid[i2] == fill && state.grid[i3] == EMPTY)
+            else if (grid[i1] == EMPTY && grid[i2] == fill && grid[i3] == EMPTY)
                 try_fill(i, {i1, i3});
-            else if (state.grid[i1] == EMPTY && state.grid[i2] == EMPTY && state.grid[i3] == fill)
+            else if (grid[i1] == EMPTY && grid[i2] == EMPTY && grid[i3] == fill)
                 try_fill(i, {i1, i2});
-            else if (state.grid[i1] == EMPTY && state.grid[i2] == EMPTY && state.grid[i3] == EMPTY)
+            else if (grid[i1] == EMPTY && grid[i2] == EMPTY && grid[i3] == EMPTY)
                 try_fill(i, {i1, i2, i3});
         }
     }
     return ret;
 }
 
-int solver_check_all_near_complete(State &state, Scratch &scratch) {
+int State::solver_check_all_near_complete(Scratch &scratch) {
     int ret = 0;
-    ret += solver_check_near_complete(state, scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_near_complete(state, scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
-    ret += solver_check_near_complete(state, scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
-    ret += solver_check_near_complete(state, scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_near_complete(scratch.ones_rows,  true,  scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_near_complete(scratch.ones_cols,  false, scratch.zeros_rows, scratch.zeros_cols, N_ZERO);
+    ret += solver_check_near_complete(scratch.zeros_rows, true,  scratch.ones_rows,  scratch.ones_cols,  N_ONE);
+    ret += solver_check_near_complete(scratch.zeros_cols, false, scratch.ones_rows,  scratch.ones_cols,  N_ONE);
     return ret;
 }
 
-int validate_rows(const State &state, bool horizontal, char check, int *errors) {
-    int w2 = state.w2, h2 = state.h2;
+int State::validate_rows(bool horizontal, char check, int *errors) const {
     int dx = horizontal ? 1 : 0, dy = 1 - dx;
     int sx = dx, sy = dy;
     int ex = w2 - dx, ey = h2 - dy;
@@ -480,7 +504,7 @@ int validate_rows(const State &state, bool horizontal, char check, int *errors) 
             int i2 = y * w2 + x;
             int i3 = (y + dy) * w2 + (x + dx);
 
-            if (state.grid[i1] == check && state.grid[i2] == check && state.grid[i3] == check) {
+            if (grid[i1] == check && grid[i2] == check && grid[i3] == check) {
                 ++ret;
                 if (errors) {
                     errors[i1] |= err1;
@@ -493,8 +517,7 @@ int validate_rows(const State &state, bool horizontal, char check, int *errors) 
     return ret;
 }
 
-int validate_unique(const State &state, bool horizontal, int *errors) {
-    int w2 = state.w2, h2 = state.h2;
+int State::validate_unique(bool horizontal, int *errors) const {
     int rmult = horizontal ? w2 : 1;
     int cmult = horizontal ? 1 : w2;
     int nr = horizontal ? h2 : w2;
@@ -505,14 +528,14 @@ int validate_unique(const State &state, bool horizontal, int *errors) {
     for (int r = 0; r < nr; ++r) {
         int nfull = 0;
         for (int c = 0; c < nc; ++c)
-            if (state.grid[r * rmult + c * cmult] != EMPTY)
+            if (grid[r * rmult + c * cmult] != EMPTY)
                 ++nfull;
         if (nfull != nc) continue;
 
         for (int r2 = r + 1; r2 < nr; ++r2) {
             bool match = true;
             for (int c = 0; c < nc; ++c) {
-                if (state.grid[r * rmult + c * cmult] != state.grid[r2 * rmult + c * cmult])
+                if (grid[r * rmult + c * cmult] != grid[r2 * rmult + c * cmult])
                     match = false;
             }
             if (match) {
@@ -529,28 +552,27 @@ int validate_unique(const State &state, bool horizontal, int *errors) {
     return ret;
 }
 
-int validate_all_rows(const State &state, int *errors) {
+int State::validate_all_rows(int *errors) const {
     int errcount = 0;
-    errcount += validate_rows(state, true,  N_ONE,  errors);
-    errcount += validate_rows(state, false, N_ONE,  errors);
-    errcount += validate_rows(state, true,  N_ZERO, errors);
-    errcount += validate_rows(state, false, N_ZERO, errors);
+    errcount += validate_rows(true,  N_ONE,  errors);
+    errcount += validate_rows(false, N_ONE,  errors);
+    errcount += validate_rows(true,  N_ZERO, errors);
+    errcount += validate_rows(false, N_ZERO, errors);
 
-    if (state.unique) {
-        errcount += validate_unique(state, true,  errors);
-        errcount += validate_unique(state, false, errors);
+    if (unique) {
+        errcount += validate_unique(true,  errors);
+        errcount += validate_unique(false, errors);
     }
     return errcount ? -1 : 0;
 }
 
-int validate_counts(const State &state, const Scratch *scratch, std::uint8_t *errors) {
+int State::validate_counts(const Scratch *scratch, std::uint8_t *errors) const {
     std::optional<Scratch> local;
     if (!scratch) {
-        local.emplace(state);
+        local.emplace(*this);
         scratch = &*local;
     }
 
-    int w2 = state.w2, h2 = state.h2;
     int w = w2 / 2, h = h2 / 2;
     bool below = false, above = false;
 
@@ -597,31 +619,31 @@ int validate_counts(const State &state, const Scratch *scratch, std::uint8_t *er
     return above ? -1 : below ? 1 : 0;
 }
 
-int solve_game_internal(State &state, Scratch &scratch, int diff) {
+int State::solve_game_internal(Scratch &scratch, int diff) {
     int maxdiff = -1;
 
     while (true) {
-        if (solver_check_all_threes(state, scratch)) {
+        if (solver_check_all_threes(scratch)) {
             if (maxdiff < DIFF_TRIVIAL) maxdiff = DIFF_TRIVIAL;
             continue;
         }
-        if (solver_check_all_single_gap(state, scratch)) {
+        if (solver_check_all_single_gap(scratch)) {
             if (maxdiff < DIFF_TRIVIAL) maxdiff = DIFF_TRIVIAL;
             continue;
         }
         if (diff < DIFF_EASY) break;
 
-        if (solver_check_all_complete_nums(state, scratch)) {
+        if (solver_check_all_complete_nums(scratch)) {
             if (maxdiff < DIFF_EASY) maxdiff = DIFF_EASY;
             continue;
         }
-        if (state.unique && solver_check_all_uniques(state, scratch)) {
+        if (unique && solver_check_all_uniques(scratch)) {
             if (maxdiff < DIFF_EASY) maxdiff = DIFF_EASY;
             continue;
         }
         if (diff < DIFF_NORMAL) break;
 
-        if (solver_check_all_near_complete(state, scratch)) {
+        if (solver_check_all_near_complete(scratch)) {
             if (maxdiff < DIFF_NORMAL) maxdiff = DIFF_NORMAL;
             continue;
         }
@@ -630,8 +652,7 @@ int solve_game_internal(State &state, Scratch &scratch, int diff) {
     return maxdiff;
 }
 
-bool fill_game(State &state, Scratch &scratch, Random rs) {
-    int w2 = state.w2, h2 = state.h2;
+bool State::fill_game(Scratch &scratch, Random rs) {
     int s = w2 * h2;
 
 #ifdef STANDALONE_SOLVER
@@ -645,24 +666,26 @@ bool fill_game(State &state, Scratch &scratch, Random rs) {
     rs.shuffle(std::span<int>(spaces));
 
     for (int i : spaces) {
-        if (state.grid[i] != EMPTY) continue;
+        if (grid[i] != EMPTY) continue;
 
         if (rs.upto(2)) {
-            state.grid[i] = N_ONE;
+            grid[i] = N_ONE;
             ++scratch.ones_rows[static_cast<std::size_t>(i / w2)];
             ++scratch.ones_cols[static_cast<std::size_t>(i % w2)];
         } else {
-            state.grid[i] = N_ZERO;
+            grid[i] = N_ZERO;
             ++scratch.zeros_rows[static_cast<std::size_t>(i / w2)];
             ++scratch.zeros_cols[static_cast<std::size_t>(i % w2)];
         }
 
-        solve_game_internal(state, scratch, DIFFCOUNT);
+        solve_game_internal(scratch, DIFFCOUNT);
     }
 
-    return validate_all_rows(state, nullptr) == 0 &&
-           validate_counts(state, &scratch, nullptr) == 0;
+    return validate_all_rows(nullptr) == 0 &&
+           validate_counts(&scratch, nullptr) == 0;
 }
+
+namespace {
 
 void draw_err_rectangle(Drawing dr, int x, int y, int w, int h, int tilesize) {
     int thick = tilesize / 10;
@@ -930,14 +953,14 @@ public:
                 ++attempts;
                 state = State(w2, h2, params.unique);
                 Scratch scratch(state);
-                if (fill_game(state, scratch, rs))
+                if (state.fill_game(scratch, rs))
                     break;
             }
 
 #ifdef STANDALONE_SOLVER
             if (solver_verbose) {
                 std::printf("Puzzle generated in %i attempts\n", attempts);
-                std::fputs(format_state_text(state).c_str(), stdout);
+                std::fputs(state.format_state_text().c_str(), stdout);
                 temp_verbose = solver_verbose;
                 solver_verbose = false;
             }
@@ -956,9 +979,9 @@ public:
 
                 State solver = state;
                 Scratch scratch(state);
-                solve_game_internal(solver, scratch, params.diff);
+                solver.solve_game_internal(scratch, params.diff);
 
-                if (validate_counts(solver, &scratch, nullptr) != 0)
+                if (solver.validate_counts(&scratch, nullptr) != 0)
                     state.grid[i] = c;
             }
 
@@ -966,15 +989,15 @@ public:
             if (temp_verbose) {
                 solver_verbose = true;
                 std::printf("Final puzzle:\n");
-                std::fputs(format_state_text(state).c_str(), stdout);
+                std::fputs(state.format_state_text().c_str(), stdout);
             }
 #endif
 
             if (params.diff > 0) {
                 State solver = state;
                 Scratch scratch(state);
-                solve_game_internal(solver, scratch, params.diff - 1);
-                if (validate_counts(solver, &scratch, nullptr) > 0)
+                solver.solve_game_internal(scratch, params.diff - 1);
+                if (solver.validate_counts(&scratch, nullptr) > 0)
                     break;
             } else {
                 break;
@@ -1010,10 +1033,10 @@ public:
         State solved = static_cast<const State &>(orig_gs);
         Scratch scratch(solved);
 
-        solve_game_internal(solved, scratch, DIFFCOUNT);
+        solved.solve_game_internal(scratch, DIFFCOUNT);
 
-        int result = validate_counts(solved, &scratch, nullptr);
-        if (validate_all_rows(solved, nullptr) == -1)
+        int result = solved.validate_counts(&scratch, nullptr);
+        if (solved.validate_all_rows(nullptr) == -1)
             result = -1;
 
         if (result == 0) {
@@ -1030,7 +1053,7 @@ public:
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -1155,8 +1178,8 @@ public:
             auto ret = std::make_unique<State>(state);
             ret->grid[i] = (c == '1' ? N_ONE : c == '0' ? N_ZERO : EMPTY);
             if (!ret->completed &&
-                validate_counts(*ret, nullptr, nullptr) == 0 &&
-                validate_all_rows(*ret, nullptr) == 0) {
+                ret->validate_counts(nullptr, nullptr) == 0 &&
+                ret->validate_all_rows(nullptr) == 0) {
                 ret->completed = true;
             }
             return ret;
@@ -1243,9 +1266,9 @@ public:
             flash = (static_cast<int>(flashtime / kFlashFrame) == 1) ? FF_FLASH2 : FF_FLASH1;
 
         std::fill(ds.gridfs.begin(), ds.gridfs.end(), 0);
-        validate_all_rows(state, ds.gridfs.data());
+        state.validate_all_rows(ds.gridfs.data());
         std::fill(ds.rowfs.begin(), ds.rowfs.end(), 0);
-        validate_counts(state, nullptr, ds.rowfs.data());
+        state.validate_counts(nullptr, ds.rowfs.data());
 
         for (int y = 0; y < h2; ++y) {
             for (int x = 0; x < w2; ++x) {
@@ -1312,7 +1335,7 @@ public:
 
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
-        int ink = print_mono_colour(dr.raw(), 0);
+        int ink = dr.print_mono_colour( 0);
 
         for (int y = 0; y < state.h2; ++y) {
             for (int x = 0; x < state.w2; ++x) {
@@ -1364,11 +1387,11 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0) usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1391,14 +1414,12 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        std::unique_ptr<random_state, decltype(&random_free)> rs(
-            random_new(reinterpret_cast<const char *>(&seed), sizeof(std::time_t)),
-            &random_free);
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed), sizeof(std::time_t));
         if (!params) params = game.default_params();
         std::printf("Generating puzzle with parameters %s\n",
                     game.encode_params(*params, true).c_str());
         std::optional<std::string> aux;
-        std::string desc_gen = game.new_desc(*params, puzzles::Random(rs.get()), aux, false);
+        std::string desc_gen = game.new_desc(*params, puzzles::Random(rs), aux, false);
 
         if (!solver_verbose) {
             auto st = game.new_game(nullptr, *params, desc_gen);
@@ -1416,9 +1437,9 @@ int main(int argc, char *argv[]) {
         auto &input = *static_cast<State *>(gs.get());
         Scratch scratch(input);
 
-        int maxdiff = solve_game_internal(input, scratch, DIFFCOUNT);
-        int errcode = validate_counts(input, &scratch, nullptr);
-        if (validate_all_rows(input, nullptr) == -1)
+        int maxdiff = input.solve_game_internal(scratch, DIFFCOUNT);
+        int errcode = input.validate_counts(&scratch, nullptr);
+        if (input.validate_all_rows(nullptr) == -1)
             errcode = -1;
 
         if (errcode != -1) {

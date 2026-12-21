@@ -16,6 +16,7 @@
  */
 
 #include "puzzles/dsf.hpp"
+#include "puzzles/findloop.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
 
@@ -162,6 +163,9 @@ struct Numbers {
     int col_s = -1;
 };
 
+struct UI;
+struct SolverScratch;
+
 struct State : Cloneable<State, GameState> {
     Params p;
     Grid2D<unsigned int> sflags;
@@ -215,6 +219,49 @@ struct State : Cloneable<State, GameState> {
         if (edge_adj(sx, sy, d, ax, ay, ad))
             sflags(ax, ay) &= ~(ad << shift);
     }
+
+    void clear_game();
+    std::string format_state_text() const;
+    void debug_state(const char *what) const;
+    int solve_set_sflag(int x, int y, unsigned f, const char *why);
+    int solve_set_eflag(int x, int y, unsigned d, unsigned f, const char *why);
+    int solve_update_flags();
+    int solve_count_col(int col, unsigned f) const noexcept;
+    int solve_count_row(int row, unsigned f) const noexcept;
+    int solve_count_clues_sub(int si, int id, int n, int target, const char *what);
+    int solve_count_clues();
+    int solve_check_single_sub(int si, int id, int n, int target, unsigned perpf, const char *what);
+    int solve_check_single();
+    int solve_check_loose_sub(int si, int id, int n, int target, unsigned perpf, const char *what);
+    int solve_check_loose_ends();
+    void solve_check_neighbours_count(int start, int step, int n, int clueindex,
+                                      bool &onefill, bool &oneempty) const noexcept;
+    int solve_check_neighbours_try(int x, int y, int X, int Y,
+                                   bool onefill, bool oneempty, unsigned dir, const char *what);
+    int solve_check_neighbours(bool both_ways);
+    int solve_check_loop_sub(int x, int y, unsigned dir, DisjointSet &dsf, int startc, int endc);
+    int solve_check_loop();
+    void solve_discount_edge(int x, int y, unsigned d);
+    int solve_bridge_sub(int x, int y, unsigned d, SolverScratch &sc);
+    int solve_check_bridge_parity(SolverScratch &sc);
+    int tracks_solve(int diff, int *max_diff_out);
+    void dsf_update_completion(int ax, int ay, unsigned dir, DisjointSet &dsf) const;
+    void set_flash_data();
+    bool check_completion(bool mark);
+    unsigned find_direction(Random rs, int x, int y) const;
+    void lay_path(Random rs);
+    void copy_and_strip(State &ret, int flipcluei) const;
+    int solve_progress() const noexcept;
+    bool check_phantom_moves() const noexcept;
+    int add_clues(Random rs, int diff);
+    std::string move_string_diff(const State &after, bool issolve) const;
+    void update_ui_drag(UI &ui, int gx, int gy) const noexcept;
+    bool ui_can_flip_edge(int x, int y, unsigned dir, bool notrack) const noexcept;
+    bool ui_can_flip_square(int x, int y, bool notrack) const noexcept;
+    std::string edge_flip_str(int x, int y, unsigned dir, bool notrack) const;
+    std::string square_flip_str(int x, int y, bool notrack) const;
+    State copy_and_apply_drag(const UI &ui) const;
+    unsigned s2d_flags(int x, int y, const UI &ui) const noexcept;
 };
 
 struct UI : GameUI {
@@ -278,15 +325,15 @@ static void solver_diagnostic(const char *fmt, ...) {
 #define solverdebug(printf_params) ((void)0)
 #endif
 
-namespace {
-
-void clear_game(State &state) {
-    state.sflags.fill(0);
-    std::fill(state.numbers->numbers.begin(), state.numbers->numbers.end(), 0);
-    state.numbers->col_s = state.numbers->row_s = -1;
-    std::fill(state.num_errors.begin(), state.num_errors.end(), 0);
-    state.completed = state.used_solve = state.impossible = false;
+void State::clear_game() {
+    sflags.fill(0);
+    std::fill(numbers->numbers.begin(), numbers->numbers.end(), 0);
+    numbers->col_s = numbers->row_s = -1;
+    std::fill(num_errors.begin(), num_errors.end(), 0);
+    completed = used_solve = impossible = false;
 }
+
+namespace {
 
 std::unique_ptr<State> blank_game(const Params &params) {
     auto state = std::make_unique<State>();
@@ -295,19 +342,21 @@ std::unique_ptr<State> blank_game(const Params &params) {
     state->numbers = std::make_shared<Numbers>();
     state->numbers->numbers.assign(static_cast<std::size_t>(params.w + params.h), 0);
     state->num_errors.assign(static_cast<std::size_t>(params.w + params.h), 0);
-    clear_game(*state);
+    state->clear_game();
     return state;
 }
 
-std::string format_state_text(const State &state) {
-    const int w = state.p.w, h = state.p.h;
+} // namespace
+
+std::string State::format_state_text() const {
+    const int w = p.w, h = p.h;
     std::string ret;
     ret.reserve(static_cast<std::size_t>(((w * 2) + 4) * ((h * 2) + 4) + 2));
 
     // top line: column clues
     ret += "  ";
     for (int x = 0; x < w; ++x) {
-        int n = state.numbers->numbers[x];
+        int n = numbers->numbers[x];
         ret.push_back(static_cast<char>(n < 10 ? '0' + n : 'A' + n - 10));
         ret.push_back(' ');
     }
@@ -320,17 +369,17 @@ std::string format_state_text(const State &state) {
 
     // grid rows: one line of squares, one line of edges
     for (int y = 0; y < h; ++y) {
-        ret.push_back(y == state.numbers->row_s ? 'A' : ' ');
-        ret.push_back(y == state.numbers->row_s ? '-' : '|');
+        ret.push_back(y == numbers->row_s ? 'A' : ' ');
+        ret.push_back(y == numbers->row_s ? '-' : '|');
 
         for (int x = 0; x < w; ++x) {
-            unsigned f = state.edge_dirs(x, y, E_TRACK);
-            if (state.sflags(x, y) & S_CLUE) ret.push_back('C');
+            unsigned f = edge_dirs(x, y, E_TRACK);
+            if (sflags(x, y) & S_CLUE) ret.push_back('C');
             else if (f == LU || f == RD) ret.push_back('/');
             else if (f == LD || f == RU) ret.push_back('\\');
             else if (f == UD) ret.push_back('|');
             else if (f == RL) ret.push_back('-');
-            else if (state.sflags(x, y) & S_NOTRACK) ret.push_back('x');
+            else if (sflags(x, y) & S_NOTRACK) ret.push_back('x');
             else ret.push_back(' ');
 
             if (x < w - 1)
@@ -338,7 +387,7 @@ std::string format_state_text(const State &state) {
             else
                 ret.push_back('|');
         }
-        int rn = state.numbers->numbers[w + y];
+        int rn = numbers->numbers[w + y];
         ret.push_back(static_cast<char>(rn < 10 ? '0' + rn : 'A' + rn - 10));
         ret.push_back('\n');
 
@@ -346,7 +395,7 @@ std::string format_state_text(const State &state) {
 
         ret += " |";
         for (int x = 0; x < w; ++x) {
-            unsigned f = state.edge_dirs(x, y, E_TRACK);
+            unsigned f = edge_dirs(x, y, E_TRACK);
             ret.push_back((f & D) ? '|' : ' ');
             ret.push_back(x < w - 1 ? ' ' : '|');
         }
@@ -356,23 +405,22 @@ std::string format_state_text(const State &state) {
     // bottom edge
     ret += " +";
     for (int x = 0; x < w * 2 - 1; ++x)
-        ret.push_back(x == state.numbers->col_s * 2 ? '|' : '-');
+        ret.push_back(x == numbers->col_s * 2 ? '|' : '-');
     ret += "+\n";
 
     // bottom clue
     ret += "  ";
     for (int x = 0; x < w * 2 - 1; ++x)
-        ret.push_back(x == state.numbers->col_s * 2 ? 'B' : ' ');
+        ret.push_back(x == numbers->col_s * 2 ? 'B' : ' ');
     ret.push_back('\n');
     return ret;
 }
 
-void debug_state(const State &state, const char *what) {
+void State::debug_state(const char *what) const {
 #ifdef DEBUGGING
-    std::string sstring = format_state_text(state);
+    std::string sstring = format_state_text();
     debug(("%s: %s", what, sstring.c_str()));
 #else
-    (void)state;
     (void)what;
 #endif
 }
@@ -381,67 +429,65 @@ struct SolverScratch {
     std::unique_ptr<DisjointSet> dsf;
 };
 
-bool check_completion(State &state, bool mark);
-
-int solve_set_sflag(State &state, int x, int y, unsigned f, const char *why) {
-    if (state.sflags(x, y) & f) return 0;
+int State::solve_set_sflag(int x, int y, unsigned f, const char *why) {
+    if (sflags(x, y) & f) return 0;
     solverdebug(("square (%d,%d) -> %s: %s",
                  x, y, (f == S_TRACK ? "TRACK" : "NOTRACK"), why));
-    if (state.sflags(x, y) & (f == S_TRACK ? S_NOTRACK : S_TRACK)) {
+    if (sflags(x, y) & (f == S_TRACK ? S_NOTRACK : S_TRACK)) {
         solverdebug(("opposite flag already set there, marking IMPOSSIBLE"));
-        state.impossible = true;
+        impossible = true;
     } else {
-        state.sflags(x, y) |= f;
+        sflags(x, y) |= f;
     }
     return 1;
 }
 
-int solve_set_eflag(State &state, int x, int y, unsigned d, unsigned f, const char *why) {
-    unsigned sf = state.edge_flags(x, y, d);
+int State::solve_set_eflag(int x, int y, unsigned d, unsigned f, const char *why) {
+    unsigned sf = edge_flags(x, y, d);
     if (sf & f) return 0;
     solverdebug(("edge (%d,%d)/%c -> %s: %s", x, y,
                  (d == U) ? 'U' : (d == D) ? 'D' : (d == L) ? 'L' : 'R',
                  (f == E_TRACK ? "TRACK" : "NOTRACK"), why));
     if (sf & (f == E_TRACK ? E_NOTRACK : E_TRACK)) {
         solverdebug(("opposite flag already set there, marking IMPOSSIBLE"));
-        state.impossible = true;
+        impossible = true;
     } else {
-        state.set_edge(x, y, d, f);
+        set_edge(x, y, d, f);
     }
     return 1;
 }
 
-int solve_update_flags(State &state) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_update_flags() {
+    const int w = p.w, h = p.h;
     int did = 0;
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (state.sflags(x, y) & S_NOTRACK) {
+            if (sflags(x, y) & S_NOTRACK) {
                 for (int i = 0; i < 4; ++i)
-                    did += solve_set_eflag(state, x, y, 1u << i, E_NOTRACK, "edges around NOTRACK");
+                    did += solve_set_eflag(x, y, 1u << i, E_NOTRACK, "edges around NOTRACK");
             }
-            if (state.edge_count(x, y, E_NOTRACK) >= 3)
-                did += solve_set_sflag(state, x, y, S_NOTRACK, "square has >2 NOTRACK edges");
-            if (state.edge_count(x, y, E_TRACK) > 0)
-                did += solve_set_sflag(state, x, y, S_TRACK, "square has TRACK edge");
+            if (edge_count(x, y, E_NOTRACK) >= 3)
+                did += solve_set_sflag(x, y, S_NOTRACK, "square has >2 NOTRACK edges");
+            if (edge_count(x, y, E_TRACK) > 0)
+                did += solve_set_sflag(x, y, S_TRACK, "square has TRACK edge");
 
-            if ((state.sflags(x, y) & S_TRACK) &&
-                state.edge_count(x, y, E_NOTRACK) == 2 &&
-                state.edge_count(x, y, E_TRACK) < 2) {
+            if ((sflags(x, y) & S_TRACK) &&
+                edge_count(x, y, E_NOTRACK) == 2 &&
+                edge_count(x, y, E_TRACK) < 2) {
                 for (int i = 0; i < 4; ++i) {
                     unsigned d = 1u << i;
-                    if (!(state.edge_flags(x, y, d) & (E_TRACK | E_NOTRACK)))
-                        did += solve_set_eflag(state, x, y, d, E_TRACK, "TRACK square/2 NOTRACK edges");
+                    if (!(edge_flags(x, y, d) & (E_TRACK | E_NOTRACK)))
+                        did += solve_set_eflag(x, y, d, E_TRACK, "TRACK square/2 NOTRACK edges");
                 }
             }
-            if ((state.sflags(x, y) & S_TRACK) &&
-                state.edge_count(x, y, E_TRACK) == 2 &&
-                state.edge_count(x, y, E_NOTRACK) < 2) {
+            if ((sflags(x, y) & S_TRACK) &&
+                edge_count(x, y, E_TRACK) == 2 &&
+                edge_count(x, y, E_NOTRACK) < 2) {
                 for (int i = 0; i < 4; ++i) {
                     unsigned d = 1u << i;
-                    if (!(state.edge_flags(x, y, d) & (E_TRACK | E_NOTRACK)))
-                        did += solve_set_eflag(state, x, y, d, E_NOTRACK, "TRACK square/2 TRACK edges");
+                    if (!(edge_flags(x, y, d) & (E_TRACK | E_NOTRACK)))
+                        did += solve_set_eflag(x, y, d, E_NOTRACK, "TRACK square/2 TRACK edges");
                 }
             }
         }
@@ -449,61 +495,61 @@ int solve_update_flags(State &state) {
     return did;
 }
 
-int solve_count_col(const State &state, int col, unsigned f) noexcept {
+int State::solve_count_col(int col, unsigned f) const noexcept {
     int c = 0;
-    for (int y = 0; y < state.p.h; ++y)
-        if (state.sflags(col, y) & f) ++c;
+    for (int y = 0; y < p.h; ++y)
+        if (sflags(col, y) & f) ++c;
     return c;
 }
 
-int solve_count_row(const State &state, int row, unsigned f) noexcept {
+int State::solve_count_row(int row, unsigned f) const noexcept {
     int c = 0;
-    for (int x = 0; x < state.p.w; ++x)
-        if (state.sflags(x, row) & f) ++c;
+    for (int x = 0; x < p.w; ++x)
+        if (sflags(x, row) & f) ++c;
     return c;
 }
 
-int solve_count_clues_sub(State &state, int si, int id, int n, int target, const char *what) {
+int State::solve_count_clues_sub(int si, int id, int n, int target, const char *what) {
     int ctrack = 0, cnotrack = 0, did = 0;
-    const int w = state.p.w;
+    const int w = p.w;
 
     for (int j = 0, i = si; j < n; ++j, i += id) {
-        if (state.sflags[i] & S_TRACK) ++ctrack;
-        if (state.sflags[i] & S_NOTRACK) ++cnotrack;
+        if (sflags[i] & S_TRACK) ++ctrack;
+        if (sflags[i] & S_NOTRACK) ++cnotrack;
     }
     if (ctrack == target) {
         for (int j = 0, i = si; j < n; ++j, i += id)
-            if (!(state.sflags[i] & S_TRACK))
-                did += solve_set_sflag(state, i % w, i / w, S_NOTRACK, what);
+            if (!(sflags[i] & S_TRACK))
+                did += solve_set_sflag(i % w, i / w, S_NOTRACK, what);
     }
     if (cnotrack == n - target) {
         for (int j = 0, i = si; j < n; ++j, i += id)
-            if (!(state.sflags[i] & S_NOTRACK))
-                did += solve_set_sflag(state, i % w, i / w, S_TRACK, what);
+            if (!(sflags[i] & S_NOTRACK))
+                did += solve_set_sflag(i % w, i / w, S_TRACK, what);
     }
     return did;
 }
 
-int solve_count_clues(State &state) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_count_clues() {
+    const int w = p.w, h = p.h;
     int did = 0;
     for (int x = 0; x < w; ++x)
-        did += solve_count_clues_sub(state, x, w, h, state.numbers->numbers[x], "col count");
+        did += solve_count_clues_sub(x, w, h, numbers->numbers[x], "col count");
     for (int y = 0; y < h; ++y)
-        did += solve_count_clues_sub(state, y * w, 1, w, state.numbers->numbers[w + y], "row count");
+        did += solve_count_clues_sub(y * w, 1, w, numbers->numbers[w + y], "row count");
     return did;
 }
 
-int solve_check_single_sub(State &state, int si, int id, int n, int target,
-                           unsigned perpf, const char *what) {
+int State::solve_check_single_sub(int si, int id, int n, int target,
+                                  unsigned perpf, const char *what) {
     int ctrack = 0, nperp = 0, did = 0, n1edge = 0, i1edge = 0;
-    const int w = state.p.w;
+    const int w = p.w;
 
     for (int j = 0, i = si; j < n; ++j, i += id) {
-        if (state.sflags[i] & S_TRACK) ++ctrack;
-        unsigned impossible = state.edge_dirs(i % w, i / w, E_NOTRACK);
-        if ((perpf & impossible) == 0) ++nperp;
-        if (state.edge_count(i % w, i / w, E_TRACK) <= 1) {
+        if (sflags[i] & S_TRACK) ++ctrack;
+        unsigned imp = edge_dirs(i % w, i / w, E_NOTRACK);
+        if ((perpf & imp) == 0) ++nperp;
+        if (edge_count(i % w, i / w, E_TRACK) <= 1) {
             ++n1edge;
             i1edge = i;
         }
@@ -518,58 +564,58 @@ int solve_check_single_sub(State &state, int si, int id, int n, int target,
     for (int j = 0, i = si; j < n; ++j, i += id) {
         int x = i % w, y = i / w;
         if (std::abs(ox - x) > 1 || std::abs(oy - y) > 1) {
-            if (!(state.sflags[i] & S_TRACK))
-                did += solve_set_sflag(state, x, y, S_NOTRACK, what);
+            if (!(sflags[i] & S_TRACK))
+                did += solve_set_sflag(x, y, S_NOTRACK, what);
         }
     }
     return did;
 }
 
-int solve_check_single(State &state) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_check_single() {
+    const int w = p.w, h = p.h;
     int did = 0;
     for (int x = 0; x < w; ++x)
-        did += solve_check_single_sub(state, x, w, h, state.numbers->numbers[x], R | L, "single on col");
+        did += solve_check_single_sub(x, w, h, numbers->numbers[x], R | L, "single on col");
     for (int y = 0; y < h; ++y)
-        did += solve_check_single_sub(state, y * w, 1, w, state.numbers->numbers[w + y], U | D, "single on row");
+        did += solve_check_single_sub(y * w, 1, w, numbers->numbers[w + y], U | D, "single on row");
     return did;
 }
 
-int solve_check_loose_sub(State &state, int si, int id, int n, int target,
-                          unsigned perpf, const char *what) {
+int State::solve_check_loose_sub(int si, int id, int n, int target,
+                                 unsigned perpf, const char *what) {
     int nperp = 0, nloose = 0, e2count = 0, did = 0;
-    const int w = state.p.w;
+    const int w = p.w;
     const unsigned parf = ALLDIR & (~perpf);
 
     for (int j = 0, i = si; j < n; ++j, i += id) {
-        int fcount = state.edge_count(i % w, i / w, E_TRACK);
+        int fcount = edge_count(i % w, i / w, E_TRACK);
         if (fcount == 2) ++e2count;
-        state.sflags[i] &= ~S_MARK;
-        if (fcount == 1 && (parf & state.edge_dirs(i % w, i / w, E_TRACK))) {
+        sflags[i] &= ~S_MARK;
+        if (fcount == 1 && (parf & edge_dirs(i % w, i / w, E_TRACK))) {
             ++nloose;
-            state.sflags[i] |= S_MARK;
+            sflags[i] |= S_MARK;
         }
-        if (fcount != 2 && !(perpf & state.edge_dirs(i % w, i / w, E_NOTRACK)))
+        if (fcount != 2 && !(perpf & edge_dirs(i % w, i / w, E_NOTRACK)))
             ++nperp;
     }
 
     if (nloose > target - e2count) {
         solverdebug(("check %s from (%d,%d): more loose (%d) than empty (%d), IMPOSSIBLE",
                      what, si % w, si / w, nloose, target - e2count));
-        state.impossible = true;
+        impossible = true;
     }
     if (nloose > 0 && nloose == target - e2count) {
         solverdebug(("check %s from (%d,%d): nloose = empty (%d), forcing loners out.",
                      what, si % w, si / w, nloose));
         for (int j = 0, i = si; j < n; ++j, i += id) {
-            if (!(state.sflags[i] & S_MARK)) continue;
-            if (j > 0 && (state.sflags[i - id] & S_MARK)) continue;
-            if (j < n - 1 && (state.sflags[i + id] & S_MARK)) continue;
+            if (!(sflags[i] & S_MARK)) continue;
+            if (j > 0 && (sflags[i - id] & S_MARK)) continue;
+            if (j < n - 1 && (sflags[i + id] & S_MARK)) continue;
 
             for (int k = 0; k < 4; ++k) {
                 unsigned d = 1u << k;
-                if ((parf & d) && !(state.edge_dirs(i % w, i / w, E_TRACK) & d))
-                    did += solve_set_eflag(state, i % w, i / w, d, E_NOTRACK, what);
+                if ((parf & d) && !(edge_dirs(i % w, i / w, E_TRACK) & d))
+                    did += solve_set_eflag(i % w, i / w, d, E_NOTRACK, what);
             }
         }
     }
@@ -577,57 +623,57 @@ int solve_check_loose_sub(State &state, int si, int id, int n, int target,
         solverdebug(("check %s from (%d,%d): 1 loose end, 2 empty squares, forcing parallel",
                      what, si % w, si / w));
         for (int j = 0, i = si; j < n; ++j, i += id) {
-            if (!(state.sflags[i] & S_MARK)) continue;
+            if (!(sflags[i] & S_MARK)) continue;
             for (int k = 0; k < 4; ++k) {
                 unsigned d = 1u << k;
                 if (parf & d)
-                    did += solve_set_eflag(state, i % w, i / w, d, E_TRACK, what);
+                    did += solve_set_eflag(i % w, i / w, d, E_TRACK, what);
             }
         }
     }
     return did;
 }
 
-int solve_check_loose_ends(State &state) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_check_loose_ends() {
+    const int w = p.w, h = p.h;
     int did = 0;
     for (int x = 0; x < w; ++x)
-        did += solve_check_loose_sub(state, x, w, h, state.numbers->numbers[x], R | L, "loose on col");
+        did += solve_check_loose_sub(x, w, h, numbers->numbers[x], R | L, "loose on col");
     for (int y = 0; y < h; ++y)
-        did += solve_check_loose_sub(state, y * w, 1, w, state.numbers->numbers[w + y], U | D, "loose on row");
+        did += solve_check_loose_sub(y * w, 1, w, numbers->numbers[w + y], U | D, "loose on row");
     return did;
 }
 
-void solve_check_neighbours_count(const State &state, int start, int step, int n,
-                                  int clueindex, bool &onefill, bool &oneempty) noexcept {
-    int to_fill = state.numbers->numbers[clueindex];
+void State::solve_check_neighbours_count(int start, int step, int n,
+                                         int clueindex, bool &onefill, bool &oneempty) const noexcept {
+    int to_fill = numbers->numbers[clueindex];
     int to_empty = n - to_fill;
     for (int i = 0; i < n; ++i) {
-        int p = start + i * step;
-        if (state.sflags[p] & S_TRACK) --to_fill;
-        if (state.sflags[p] & S_NOTRACK) --to_empty;
+        int idx = start + i * step;
+        if (sflags[idx] & S_TRACK) --to_fill;
+        if (sflags[idx] & S_NOTRACK) --to_empty;
     }
     onefill = (to_fill == 1);
     oneempty = (to_empty == 1);
 }
 
-int solve_check_neighbours_try(State &state, int x, int y, int X, int Y,
-                               bool onefill, bool oneempty, unsigned dir, const char *what) {
-    if ((state.sflags(x, y) | state.sflags(X, Y)) & (S_TRACK | S_NOTRACK))
+int State::solve_check_neighbours_try(int x, int y, int X, int Y,
+                                      bool onefill, bool oneempty, unsigned dir, const char *what) {
+    if ((sflags(x, y) | sflags(X, Y)) & (S_TRACK | S_NOTRACK))
         return 0;
 
-    int possible_exits_except_dir = kNBits[ALLDIR & ~dir & ~state.edge_dirs(x, y, E_NOTRACK)];
+    int possible_exits_except_dir = kNBits[ALLDIR & ~dir & ~edge_dirs(x, y, E_NOTRACK)];
     if (possible_exits_except_dir >= 2) return 0;
 
     int did = 0;
     if (onefill) {
-        state.sflags(x, y) |= S_NOTRACK;
+        sflags(x, y) |= S_NOTRACK;
         solverdebug(("square (%d,%d) -> NOTRACK: otherwise, that and (%d,%d) "
                      "would make too many TRACK in %s", x, y, X, Y, what));
         ++did;
     }
     if (oneempty) {
-        state.sflags(X, Y) |= S_TRACK;
+        sflags(X, Y) |= S_TRACK;
         solverdebug(("square (%d,%d) -> TRACK: otherwise, that and (%d,%d) "
                      "would make too many NOTRACK in %s", X, Y, x, y, what));
         ++did;
@@ -635,111 +681,111 @@ int solve_check_neighbours_try(State &state, int x, int y, int X, int Y,
     return did;
 }
 
-int solve_check_neighbours(State &state, bool both_ways) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_check_neighbours(bool both_ways) {
+    const int w = p.w, h = p.h;
     int did = 0;
 
     for (int x = 0; x < w; ++x) {
         bool onefill = false, oneempty = false;
-        solve_check_neighbours_count(state, x, w, h, x, onefill, oneempty);
+        solve_check_neighbours_count(x, w, h, x, onefill, oneempty);
         if (!both_ways) oneempty = false;
         if (!onefill && !oneempty) continue;
         for (int y = 0; y + 1 < h; ++y) {
-            did += solve_check_neighbours_try(state, x, y, x, y + 1, onefill, oneempty, D, "column");
-            did += solve_check_neighbours_try(state, x, y + 1, x, y, onefill, oneempty, U, "column");
+            did += solve_check_neighbours_try(x, y, x, y + 1, onefill, oneempty, D, "column");
+            did += solve_check_neighbours_try(x, y + 1, x, y, onefill, oneempty, U, "column");
         }
     }
     for (int y = 0; y < h; ++y) {
         bool onefill = false, oneempty = false;
-        solve_check_neighbours_count(state, y * w, 1, w, w + y, onefill, oneempty);
+        solve_check_neighbours_count(y * w, 1, w, w + y, onefill, oneempty);
         if (!both_ways) oneempty = false;
         if (!onefill && !oneempty) continue;
         for (int x = 0; x + 1 < w; ++x) {
-            did += solve_check_neighbours_try(state, x, y, x + 1, y, onefill, oneempty, R, "row");
-            did += solve_check_neighbours_try(state, x + 1, y, x, y, onefill, oneempty, L, "row");
+            did += solve_check_neighbours_try(x, y, x + 1, y, onefill, oneempty, R, "row");
+            did += solve_check_neighbours_try(x + 1, y, x, y, onefill, oneempty, L, "row");
         }
     }
     return did;
 }
 
-int solve_check_loop_sub(State &state, int x, int y, unsigned dir,
-                         DisjointSet &dsf, int startc, int endc) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_check_loop_sub(int x, int y, unsigned dir,
+                                DisjointSet &dsf, int startc, int endc) {
+    const int w = p.w, h = p.h;
     int i = y * w + x;
     int j = (y + dir_dy(dir)) * w + (x + dir_dx(dir));
 
     assert(i < w * h && j < w * h);
 
-    if ((state.sflags[i] & S_TRACK) &&
-        (state.sflags[j] & S_TRACK) &&
-        !(state.edge_dirs(x, y, E_TRACK) & dir) &&
-        !(state.edge_dirs(x, y, E_NOTRACK) & dir)) {
+    if ((sflags[i] & S_TRACK) &&
+        (sflags[j] & S_TRACK) &&
+        !(edge_dirs(x, y, E_TRACK) & dir) &&
+        !(edge_dirs(x, y, E_NOTRACK) & dir)) {
         int ic = dsf.canonify(i), jc = dsf.canonify(j);
         if (ic == jc)
-            return solve_set_eflag(state, x, y, dir, E_NOTRACK, "would close loop");
+            return solve_set_eflag(x, y, dir, E_NOTRACK, "would close loop");
 
         if ((ic == startc && jc == endc) || (ic == endc && jc == startc)) {
             solverdebug(("Adding link at (%d,%d) would join start to end", x, y));
             for (int k = 0; k < w * h; ++k) {
-                if ((state.sflags[k] & S_TRACK) &&
+                if ((sflags[k] & S_TRACK) &&
                     dsf.canonify(k) != startc && dsf.canonify(k) != endc)
-                    return solve_set_eflag(state, x, y, dir, E_NOTRACK,
+                    return solve_set_eflag(x, y, dir, E_NOTRACK,
                                            "joins start to end but misses tracks");
             }
             bool satisfied = true;
             for (int k = 0; k < w; ++k)
-                if (solve_count_col(state, k, S_TRACK) < state.numbers->numbers[k])
+                if (solve_count_col(k, S_TRACK) < numbers->numbers[k])
                     satisfied = false;
             for (int k = 0; k < h; ++k)
-                if (solve_count_row(state, k, S_TRACK) < state.numbers->numbers[w + k])
+                if (solve_count_row(k, S_TRACK) < numbers->numbers[w + k])
                     satisfied = false;
             if (!satisfied)
-                return solve_set_eflag(state, x, y, dir, E_NOTRACK,
+                return solve_set_eflag(x, y, dir, E_NOTRACK,
                                        "joins start to end with incomplete clues");
         }
     }
     return 0;
 }
 
-int solve_check_loop(State &state) {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_check_loop() {
+    const int w = p.w, h = p.h;
     DisjointSet dsf(w * h);
 
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
             int i = y * w + x;
-            if (x < w - 1 && (state.edge_dirs(x, y, E_TRACK) & R))
+            if (x < w - 1 && (edge_dirs(x, y, E_TRACK) & R))
                 dsf.merge(i, y * w + (x + 1));
-            if (y < h - 1 && (state.edge_dirs(x, y, E_TRACK) & D))
+            if (y < h - 1 && (edge_dirs(x, y, E_TRACK) & D))
                 dsf.merge(i, (y + 1) * w + x);
         }
     }
 
-    int startc = dsf.canonify(state.numbers->row_s * w);
-    int endc = dsf.canonify((h - 1) * w + state.numbers->col_s);
+    int startc = dsf.canonify(numbers->row_s * w);
+    int endc = dsf.canonify((h - 1) * w + numbers->col_s);
 
     int did = 0;
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
             if (x < w - 1)
-                did += solve_check_loop_sub(state, x, y, R, dsf, startc, endc);
+                did += solve_check_loop_sub(x, y, R, dsf, startc, endc);
             if (y < h - 1)
-                did += solve_check_loop_sub(state, x, y, D, dsf, startc, endc);
+                did += solve_check_loop_sub(x, y, D, dsf, startc, endc);
         }
     }
     return did;
 }
 
-void solve_discount_edge(State &state, int x, int y, unsigned d) {
-    if (state.edge_dirs(x, y, E_TRACK) & d) {
-        assert(state.sflags(x, y) & S_CLUE);
+void State::solve_discount_edge(int x, int y, unsigned d) {
+    if (edge_dirs(x, y, E_TRACK) & d) {
+        assert(sflags(x, y) & S_CLUE);
         return;
     }
-    solve_set_eflag(state, x, y, d, E_NOTRACK, "outer edge");
+    solve_set_eflag(x, y, d, E_NOTRACK, "outer edge");
 }
 
-int solve_bridge_sub(State &state, int x, int y, unsigned d, SolverScratch &sc) {
-    const int w = state.p.w, h = state.p.h, wh = w * h;
+int State::solve_bridge_sub(int x, int y, unsigned d, SolverScratch &sc) {
+    const int w = p.w, h = p.h, wh = w * h;
     const int X = x + dir_dx(d), Y = y + dir_dy(d);
 
     assert(d == D || d == R);
@@ -750,11 +796,11 @@ int solve_bridge_sub(State &state, int x, int y, unsigned d, SolverScratch &sc) 
 
     for (int xi = 0; xi < w; ++xi) {
         for (int yi = 0; yi < h; ++yi) {
-            if (yi + 1 < h && !state.edge_flags(xi, yi, D) &&
+            if (yi + 1 < h && !edge_flags(xi, yi, D) &&
                 !(xi == x && yi == y && xi == X && yi + 1 == Y))
                 sc.dsf->merge(yi * w + xi, (yi + 1) * w + xi);
 
-            if (xi + 1 < w && !state.edge_flags(xi, yi, R) &&
+            if (xi + 1 < w && !edge_flags(xi, yi, R) &&
                 !(xi == x && yi == y && xi + 1 == X && yi == Y))
                 sc.dsf->merge(yi * w + xi, yi * w + (xi + 1));
         }
@@ -769,15 +815,17 @@ int solve_bridge_sub(State &state, int x, int y, unsigned d, SolverScratch &sc) 
                 int Xi = xi + dir_dx(di), Yi = yi + dir_dy(di);
                 if ((Xi < 0 || Xi >= w || Yi < 0 || Yi >= h ||
                      sc.dsf->canonify(Yi * w + Xi) != component) &&
-                    (state.edge_dirs(xi, yi, E_TRACK) & di))
+                    (edge_dirs(xi, yi, E_TRACK) & di))
                     parity ^= 1;
             }
         }
     }
 
-    solve_set_eflag(state, x, y, d, parity ? E_TRACK : E_NOTRACK, "parity");
+    solve_set_eflag(x, y, d, parity ? E_TRACK : E_NOTRACK, "parity");
     return 1;
 }
+
+namespace {
 
 struct BridgeNeighbourCtx {
     const State *state = nullptr;
@@ -805,45 +853,46 @@ int solve_bridge_neighbour(int vertex, void *vctx) {
     return yr * w + xr;
 }
 
-int solve_check_bridge_parity(State &state, SolverScratch &sc) {
-    const int w = state.p.w, h = state.p.h, wh = w * h;
-    BridgeNeighbourCtx ctx;
-    ctx.state = &state;
+} // namespace
 
-    std::unique_ptr<findloopstate, decltype(&findloop_free_state)> fls(
-        findloop_new_state(wh), &findloop_free_state);
-    findloop_run(fls.get(), wh, solve_bridge_neighbour, &ctx);
+int State::solve_check_bridge_parity(SolverScratch &sc) {
+    const int w = p.w, h = p.h, wh = w * h;
+    BridgeNeighbourCtx ctx;
+    ctx.state = this;
+
+    LoopFinder fls(wh);
+    fls.run(wh, [&](int v) { return solve_bridge_neighbour(v, &ctx); });
 
     int did = 0;
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            if (y + 1 < h && !findloop_is_loop_edge(fls.get(), y * w + x, (y + 1) * w + x))
-                did += solve_bridge_sub(state, x, y, D, sc);
-            if (x + 1 < w && !findloop_is_loop_edge(fls.get(), y * w + x, y * w + (x + 1)))
-                did += solve_bridge_sub(state, x, y, R, sc);
+            if (y + 1 < h && !fls.is_loop_edge(y * w + x, (y + 1) * w + x))
+                did += solve_bridge_sub(x, y, D, sc);
+            if (x + 1 < w && !fls.is_loop_edge(y * w + x, y * w + (x + 1)))
+                did += solve_bridge_sub(x, y, R, sc);
         }
     }
     return did;
 }
 
-int tracks_solve(State &state, int diff, int *max_diff_out) {
-    const int w = state.p.w, h = state.p.h;
+int State::tracks_solve(int diff, int *max_diff_out) {
+    const int w = p.w, h = p.h;
     SolverScratch sc;
     int max_diff = DIFF_EASY;
 
     debug(("solve..."));
-    state.impossible = false;
+    impossible = false;
 
     for (int x = 0; x < w; ++x) {
-        solve_discount_edge(state, x, 0, U);
-        solve_discount_edge(state, x, h - 1, D);
+        solve_discount_edge(x, 0, U);
+        solve_discount_edge(x, h - 1, D);
     }
     for (int y = 0; y < h; ++y) {
-        solve_discount_edge(state, 0, y, L);
-        solve_discount_edge(state, w - 1, y, R);
+        solve_discount_edge(0, y, L);
+        solve_discount_edge(w - 1, y, R);
     }
 
-    while (!state.impossible) {
+    while (!impossible) {
         auto try_step = [&](int curr_diff, auto &&fn) -> bool {
             if (diff >= curr_diff && fn()) {
                 if (max_diff < curr_diff) max_diff = curr_diff;
@@ -852,31 +901,33 @@ int tracks_solve(State &state, int diff, int *max_diff_out) {
             return false;
         };
 
-        if (try_step(DIFF_EASY,   [&] { return solve_update_flags(state); })) continue;
-        if (try_step(DIFF_EASY,   [&] { return solve_count_clues(state); })) continue;
-        if (try_step(DIFF_EASY,   [&] { return solve_check_loop(state); })) continue;
+        if (try_step(DIFF_EASY,   [&] { return solve_update_flags(); })) continue;
+        if (try_step(DIFF_EASY,   [&] { return solve_count_clues(); })) continue;
+        if (try_step(DIFF_EASY,   [&] { return solve_check_loop(); })) continue;
 
-        if (try_step(DIFF_TRICKY, [&] { return solve_check_single(state); })) continue;
-        if (try_step(DIFF_TRICKY, [&] { return solve_check_loose_ends(state); })) continue;
-        if (try_step(DIFF_TRICKY, [&] { return solve_check_neighbours(state, false); })) continue;
+        if (try_step(DIFF_TRICKY, [&] { return solve_check_single(); })) continue;
+        if (try_step(DIFF_TRICKY, [&] { return solve_check_loose_ends(); })) continue;
+        if (try_step(DIFF_TRICKY, [&] { return solve_check_neighbours(false); })) continue;
 
-        if (try_step(DIFF_HARD,   [&] { return solve_check_neighbours(state, true); })) continue;
-        if (try_step(DIFF_HARD,   [&] { return solve_check_bridge_parity(state, sc); })) continue;
+        if (try_step(DIFF_HARD,   [&] { return solve_check_neighbours(true); })) continue;
+        if (try_step(DIFF_HARD,   [&] { return solve_check_bridge_parity(sc); })) continue;
 
         break;
     }
 
     if (max_diff_out) *max_diff_out = max_diff;
-    return state.impossible ? -1 : check_completion(state, false) ? 1 : 0;
+    return impossible ? -1 : check_completion(false) ? 1 : 0;
 }
 
-void dsf_update_completion(const State &state, int ax, int ay, unsigned dir, DisjointSet &dsf) {
-    const int w = state.p.w;
-    if (!(state.edge_dirs(ax, ay, E_TRACK) & dir)) return;
+void State::dsf_update_completion(int ax, int ay, unsigned dir, DisjointSet &dsf) const {
+    const int w = p.w;
+    if (!(edge_dirs(ax, ay, E_TRACK) & dir)) return;
     int bx = ax + dir_dx(dir), by = ay + dir_dy(dir);
-    if (!state.in_grid(bx, by)) return;
+    if (!in_grid(bx, by)) return;
     dsf.merge(ay * w + ax, by * w + bx);
 }
+
+namespace {
 
 struct TracksNeighbourCtx {
     const State *state = nullptr;
@@ -903,36 +954,38 @@ int tracks_neighbour(int vertex, void *vctx) {
     return (ctx->i < ctx->n) ? ctx->neighbours[ctx->i++] : -1;
 }
 
-void set_flash_data(State &state) {
-    const int w = state.p.w;
+} // namespace
+
+void State::set_flash_data() {
+    const int w = p.w;
     int ntrack = 0;
     for (int x = 0; x < w; ++x)
-        ntrack += state.numbers->numbers[x];
+        ntrack += numbers->numbers[x];
 
-    int n = 0, x = 0, y = state.numbers->row_s;
+    int n = 0, x = 0, y = numbers->row_s;
     unsigned d = R;
     do {
-        state.sflags(x, y) &= ~(S_FLASH_MASK << S_FLASH_SHIFT);
-        state.sflags(x, y) |= static_cast<unsigned>(n++ * (static_cast<int>(S_FLASH_MASK) / (ntrack - 1)))
-                              << S_FLASH_SHIFT;
+        sflags(x, y) &= ~(S_FLASH_MASK << S_FLASH_SHIFT);
+        sflags(x, y) |= static_cast<unsigned>(n++ * (static_cast<int>(S_FLASH_MASK) / (ntrack - 1)))
+                        << S_FLASH_SHIFT;
         d = dir_flip(d);
-        d = state.edge_dirs(x, y, E_TRACK) & ~d;
+        d = edge_dirs(x, y, E_TRACK) & ~d;
         x += dir_dx(d);
         y += dir_dy(d);
-    } while (state.in_grid(x, y));
+    } while (in_grid(x, y));
 }
 
-bool check_completion(State &state, bool mark) {
-    const int w = state.p.w, h = state.p.h;
+bool State::check_completion(bool mark) {
+    const int w = p.w, h = p.h;
     bool ret = true;
 
     if (mark) {
-        std::fill(state.num_errors.begin(), state.num_errors.end(), 0);
+        std::fill(num_errors.begin(), num_errors.end(), 0);
         for (int i = 0; i < w * h; ++i) {
-            state.sflags[i] &= ~S_ERROR;
-            if (state.edge_count(i % w, i / w, E_TRACK) > 2) {
+            sflags[i] &= ~S_ERROR;
+            if (edge_count(i % w, i / w, E_TRACK) > 2) {
                 ret = false;
-                state.sflags[i] |= S_ERROR;
+                sflags[i] |= S_ERROR;
             }
         }
     }
@@ -940,17 +993,16 @@ bool check_completion(State &state, bool mark) {
     DisjointSet dsf(w * h);
     for (int x = 0; x < w; ++x) {
         for (int y = 0; y < h; ++y) {
-            dsf_update_completion(state, x, y, R, dsf);
-            dsf_update_completion(state, x, y, D, dsf);
+            dsf_update_completion(x, y, R, dsf);
+            dsf_update_completion(x, y, D, dsf);
         }
     }
 
     {
-        std::unique_ptr<findloopstate, decltype(&findloop_free_state)> fls(
-            findloop_new_state(w * h), &findloop_free_state);
+        LoopFinder fls(w * h);
         TracksNeighbourCtx ctx;
-        ctx.state = &state;
-        if (findloop_run(fls.get(), w * h, tracks_neighbour, &ctx)) {
+        ctx.state = this;
+        if (fls.run(w * h, [&](int v) { return tracks_neighbour(v, &ctx); })) {
             debug(("loop detected, not complete"));
             ret = false;
             if (mark) {
@@ -959,8 +1011,8 @@ bool check_completion(State &state, bool mark) {
                         int u = y * w + x;
                         for (int v = tracks_neighbour(u, &ctx); v >= 0;
                              v = tracks_neighbour(-1, &ctx)) {
-                            if (findloop_is_loop_edge(fls.get(), u, v))
-                                state.sflags(x, y) |= S_ERROR;
+                            if (fls.is_loop_edge(u, v))
+                                sflags(x, y) |= S_ERROR;
                         }
                     }
                 }
@@ -969,13 +1021,13 @@ bool check_completion(State &state, bool mark) {
     }
 
     if (mark) {
-        int pathclass = dsf.canonify(state.numbers->row_s * w);
-        if (pathclass == dsf.canonify((h - 1) * w + state.numbers->col_s)) {
+        int pathclass = dsf.canonify(numbers->row_s * w);
+        if (pathclass == dsf.canonify((h - 1) * w + numbers->col_s)) {
             for (int i = 0; i < w * h; ++i) {
                 if (dsf.canonify(i) != pathclass &&
-                    ((state.sflags[i] & S_TRACK) || state.edge_count(i % w, i / w, E_TRACK) > 0)) {
+                    ((sflags[i] & S_TRACK) || edge_count(i % w, i / w, E_TRACK) > 0)) {
                     ret = false;
-                    state.sflags[i] |= S_ERROR;
+                    sflags[i] |= S_ERROR;
                 }
             }
         } else {
@@ -985,52 +1037,52 @@ bool check_completion(State &state, bool mark) {
 
     bool pathret = ret;
     for (int x = 0; x < w; ++x) {
-        int target = state.numbers->numbers[x];
+        int target = numbers->numbers[x];
         int ntrack = 0, nnotrack = 0, ntrackcomplete = 0;
         for (int y = 0; y < h; ++y) {
-            if (state.edge_count(x, y, E_TRACK) > 0 || (state.sflags(x, y) & S_TRACK))
+            if (edge_count(x, y, E_TRACK) > 0 || (sflags(x, y) & S_TRACK))
                 ++ntrack;
-            if (state.edge_count(x, y, E_TRACK) == 2)
+            if (edge_count(x, y, E_TRACK) == 2)
                 ++ntrackcomplete;
-            if (state.sflags(x, y) & S_NOTRACK)
+            if (sflags(x, y) & S_NOTRACK)
                 ++nnotrack;
         }
         if (mark && (ntrack > target || nnotrack > h - target ||
                      (pathret && ntrackcomplete != target))) {
-            state.num_errors[x] = 1;
+            num_errors[x] = 1;
             ret = false;
         }
         if (ntrackcomplete != target) ret = false;
     }
 
     for (int y = 0; y < h; ++y) {
-        int target = state.numbers->numbers[w + y];
+        int target = numbers->numbers[w + y];
         int ntrack = 0, nnotrack = 0, ntrackcomplete = 0;
         for (int x = 0; x < w; ++x) {
-            if (state.edge_count(x, y, E_TRACK) > 0 || (state.sflags(x, y) & S_TRACK))
+            if (edge_count(x, y, E_TRACK) > 0 || (sflags(x, y) & S_TRACK))
                 ++ntrack;
-            if (state.edge_count(x, y, E_TRACK) == 2)
+            if (edge_count(x, y, E_TRACK) == 2)
                 ++ntrackcomplete;
-            if (state.sflags(x, y) & S_NOTRACK)
+            if (sflags(x, y) & S_NOTRACK)
                 ++nnotrack;
         }
         if (mark && (ntrack > target || nnotrack > w - target ||
                      (pathret && ntrackcomplete != target))) {
-            state.num_errors[w + y] = 1;
+            num_errors[w + y] = 1;
             ret = false;
         }
         if (ntrackcomplete != target) ret = false;
     }
 
     if (mark) {
-        state.completed = ret;
-        if (ret) set_flash_data(state);
+        completed = ret;
+        if (ret) set_flash_data();
     }
     return ret;
 }
 
-unsigned find_direction(const State &state, Random rs, int x, int y) {
-    const int w = state.p.w, h = state.p.h;
+unsigned State::find_direction(Random rs, int x, int y) const {
+    const int w = p.w, h = p.h;
     auto dirs = kDirsConst;
     rs.shuffle(std::span<unsigned>(dirs));
     for (unsigned d : dirs) {
@@ -1038,46 +1090,46 @@ unsigned find_direction(const State &state, Random rs, int x, int y) {
         int ny = y + dir_dy(d);
         if (nx >= 0 && nx < w && ny == h)
             return d;
-        if (!state.in_grid(nx, ny))
+        if (!in_grid(nx, ny))
             continue;
-        if (state.edge_count(nx, ny, E_TRACK) > 0)
+        if (edge_count(nx, ny, E_TRACK) > 0)
             continue;
         return d;
     }
     return 0;
 }
 
-void lay_path(State &state, Random rs) {
-    const int w = state.p.w, h = state.p.h;
+void State::lay_path(Random rs) {
+    const int w = p.w, h = p.h;
     while (true) {
-        clear_game(state);
+        clear_game();
         int py = static_cast<int>(rs.upto(static_cast<unsigned long>(h)));
-        state.numbers->row_s = py;
+        numbers->row_s = py;
         int px = 0;
-        state.set_edge(px, py, L, E_TRACK);
+        set_edge(px, py, L, E_TRACK);
 
         bool stuck = false;
-        while (state.in_grid(px, py)) {
-            unsigned d = find_direction(state, rs, px, py);
+        while (in_grid(px, py)) {
+            unsigned d = find_direction(rs, px, py);
             if (d == 0) {
                 stuck = true;
                 break;
             }
-            state.set_edge(px, py, d, E_TRACK);
+            set_edge(px, py, d, E_TRACK);
             px += dir_dx(d);
             py += dir_dy(d);
         }
         if (!stuck) {
             assert(px >= 0 && px < w && py == h);
-            state.numbers->col_s = px;
+            numbers->col_s = px;
             return;
         }
     }
 }
 
-void copy_and_strip(const State &state, State &ret, int flipcluei) {
-    const int w = state.p.w, h = state.p.h;
-    ret.sflags = state.sflags;
+void State::copy_and_strip(State &ret, int flipcluei) const {
+    const int w = p.w, h = p.h;
+    ret.sflags = sflags;
 
     if (flipcluei != -1)
         ret.sflags[flipcluei] ^= S_CLUE;
@@ -1088,7 +1140,7 @@ void copy_and_strip(const State &state, State &ret, int flipcluei) {
             for (int j = 0; j < 4; ++j) {
                 unsigned f = 1u << j;
                 int xx = i % w + dir_dx(f), yy = i / w + dir_dy(f);
-                if (!state.in_grid(xx, yy) || !(ret.sflags(xx, yy) & S_CLUE)) {
+                if (!in_grid(xx, yy) || !(ret.sflags(xx, yy) & S_CLUE)) {
                     ret.clear_edge(i % w, i / w, f, E_TRACK);
                     ret.clear_edge(i % w, i / w, f, E_NOTRACK);
                 }
@@ -1097,46 +1149,46 @@ void copy_and_strip(const State &state, State &ret, int flipcluei) {
     }
 }
 
-int solve_progress(const State &state) noexcept {
-    const int w = state.p.w, h = state.p.h;
+int State::solve_progress() const noexcept {
+    const int w = p.w, h = p.h;
     int progress = 0;
     for (int i = 0; i < w * h; ++i) {
-        if (state.sflags[i] & S_TRACK) ++progress;
-        if (state.sflags[i] & S_NOTRACK) ++progress;
-        progress += state.edge_count(i % w, i / w, E_TRACK);
-        progress += state.edge_count(i % w, i / w, E_NOTRACK);
+        if (sflags[i] & S_TRACK) ++progress;
+        if (sflags[i] & S_NOTRACK) ++progress;
+        progress += edge_count(i % w, i / w, E_TRACK);
+        progress += edge_count(i % w, i / w, E_NOTRACK);
     }
     return progress;
 }
 
-bool check_phantom_moves(const State &state) noexcept {
-    for (int x = 0; x < state.p.w; ++x) {
-        for (int y = 0; y < state.p.h; ++y) {
-            if (state.sflags(x, y) & S_CLUE) continue;
-            if (state.edge_count(x, y, E_TRACK) > 1) return true;
+bool State::check_phantom_moves() const noexcept {
+    for (int x = 0; x < p.w; ++x) {
+        for (int y = 0; y < p.h; ++y) {
+            if (sflags(x, y) & S_CLUE) continue;
+            if (edge_count(x, y, E_TRACK) > 1) return true;
         }
     }
     return false;
 }
 
-int add_clues(State &state, Random rs, int diff) {
-    const int w = state.p.w, h = state.p.h;
+int State::add_clues(Random rs, int diff) {
+    const int w = p.w, h = p.h;
     std::vector<int> positions;
     positions.reserve(static_cast<std::size_t>(w * h));
     std::vector<int> nedges_previous_solve(static_cast<std::size_t>(w * h), 0);
-    State scratch = state;
+    State scratch = *this;
 
-    debug_state(state, "gen: Initial board");
+    debug_state("gen: Initial board");
     debug(("gen: Adding clues..."));
 
     for (int i = 0; i < w * h; ++i) {
-        if (state.edge_dirs(i % w, i / w, E_TRACK) != 0)
+        if (edge_dirs(i % w, i / w, E_TRACK) != 0)
             positions.push_back(i);
     }
 
-    copy_and_strip(state, scratch, -1);
+    copy_and_strip(scratch, -1);
     int diff_used = 0;
-    int sr = tracks_solve(scratch, diff, &diff_used);
+    int sr = scratch.tracks_solve(diff, &diff_used);
     if (diff_used < diff) {
         debug(("gen:  ...already too easy, need new board."));
         return -1;
@@ -1147,31 +1199,31 @@ int add_clues(State &state, Random rs, int diff) {
         return 1;
     }
 
-    debug_state(scratch, "gen: Initial part-solved state: ");
-    int progress = solve_progress(scratch);
+    scratch.debug_state("gen: Initial part-solved state: ");
+    int progress = scratch.solve_progress();
     debug(("gen: Initial solve progress is %d", progress));
 
     // Lay clues until soluble
     bool became_soluble = false;
     rs.shuffle(std::span<int>(positions));
     for (int i : positions) {
-        if (state.sflags[i] & S_CLUE) continue;
+        if (sflags[i] & S_CLUE) continue;
         if (nedges_previous_solve[i] == 2) continue;
 
-        copy_and_strip(state, scratch, i);
-        if (check_phantom_moves(scratch)) continue;
+        copy_and_strip(scratch, i);
+        if (scratch.check_phantom_moves()) continue;
 
-        if (tracks_solve(scratch, diff, &diff_used) > 0) {
+        if (scratch.tracks_solve(diff, &diff_used) > 0) {
             if (diff_used < diff) continue;
             debug(("gen:  ...adding clue at (%d,%d), now soluble", i % w, i / w));
-            state.sflags[i] |= S_CLUE;
+            sflags[i] |= S_CLUE;
             became_soluble = true;
             break;
         }
-        if (solve_progress(scratch) > progress) {
-            progress = solve_progress(scratch);
+        if (scratch.solve_progress() > progress) {
+            progress = scratch.solve_progress();
             debug(("gen:  ... adding clue at (%d,%d), new progress %d", i % w, i / w, progress));
-            state.sflags[i] |= S_CLUE;
+            sflags[i] |= S_CLUE;
             for (int j = 0; j < w * h; ++j)
                 nedges_previous_solve[j] = scratch.edge_count(j % w, j / w, E_TRACK);
         }
@@ -1186,24 +1238,24 @@ int add_clues(State &state, Random rs, int diff) {
     debug(("gen: Stripping clues."));
     rs.shuffle(std::span<int>(positions));
     for (int i : positions) {
-        if (!(state.sflags[i] & S_CLUE)) continue;
-        if ((i % w == 0 && i / w == state.numbers->row_s) ||
-            (i / w == h - 1 && i % w == state.numbers->col_s))
+        if (!(sflags[i] & S_CLUE)) continue;
+        if ((i % w == 0 && i / w == numbers->row_s) ||
+            (i / w == h - 1 && i % w == numbers->col_s))
             continue;
 
-        copy_and_strip(state, scratch, i);
-        if (check_phantom_moves(scratch)) continue;
+        copy_and_strip(scratch, i);
+        if (scratch.check_phantom_moves()) continue;
 
-        if (tracks_solve(scratch, diff, nullptr) > 0) {
+        if (scratch.tracks_solve(diff, nullptr) > 0) {
             debug(("gen:  ... removing clue at (%d,%d), still soluble without it", i % w, i / w));
-            state.sflags[i] &= ~S_CLUE;
+            sflags[i] &= ~S_CLUE;
         }
     }
     debug(("gen: Finished stripping clues."));
     return 1;
 }
 
-std::string move_string_diff(const State &before, const State &after, bool issolve) {
+std::string State::move_string_diff(const State &after, bool issolve) const {
     const int w = after.p.w, h = after.p.h;
     std::string move;
     const char *sep = "";
@@ -1214,9 +1266,9 @@ std::string move_string_diff(const State &before, const State &after, bool issol
     }
     for (int i = 0; i < w * h; ++i) {
         int x = i % w, y = i / w;
-        unsigned otf = before.edge_dirs(x, y, E_TRACK);
+        unsigned otf = edge_dirs(x, y, E_TRACK);
         unsigned ntf = after.edge_dirs(x, y, E_TRACK);
-        unsigned onf = before.edge_dirs(x, y, E_NOTRACK);
+        unsigned onf = edge_dirs(x, y, E_NOTRACK);
         unsigned nnf = after.edge_dirs(x, y, E_NOTRACK);
 
         for (int j = 0; j < 4; ++j) {
@@ -1237,13 +1289,13 @@ std::string move_string_diff(const State &before, const State &after, bool issol
             }
         }
 
-        if ((before.sflags[i] & S_NOTRACK) != (after.sflags[i] & S_NOTRACK)) {
+        if ((sflags[i] & S_NOTRACK) != (after.sflags[i] & S_NOTRACK)) {
             move += sep;
             move.push_back((after.sflags[i] & S_NOTRACK) ? 'N' : 'n');
             move += "S" + std::to_string(x) + "," + std::to_string(y);
             sep = ";";
         }
-        if ((before.sflags[i] & S_TRACK) != (after.sflags[i] & S_TRACK)) {
+        if ((sflags[i] & S_TRACK) != (after.sflags[i] & S_TRACK)) {
             move += sep;
             move.push_back((after.sflags[i] & S_TRACK) ? 'T' : 't');
             move += "S" + std::to_string(x) + "," + std::to_string(y);
@@ -1253,8 +1305,8 @@ std::string move_string_diff(const State &before, const State &after, bool issol
     return move;
 }
 
-void update_ui_drag(const State &state, UI &ui, int gx, int gy) noexcept {
-    int w = state.p.w, h = state.p.h;
+void State::update_ui_drag(UI &ui, int gx, int gy) const noexcept {
+    int w = p.w, h = p.h;
     int dx = std::abs(ui.drag_sx - gx), dy = std::abs(ui.drag_sy - gy);
 
     if (dy == 0) {
@@ -1272,32 +1324,32 @@ void update_ui_drag(const State &state, UI &ui, int gx, int gy) noexcept {
     }
 }
 
-bool ui_can_flip_edge(const State &state, int x, int y, unsigned dir, bool notrack) noexcept {
+bool State::ui_can_flip_edge(int x, int y, unsigned dir, bool notrack) const noexcept {
     int x2 = x + dir_dx(dir), y2 = y + dir_dy(dir);
-    if (!state.in_grid(x, y) || !state.in_grid(x2, y2)) return false;
+    if (!in_grid(x, y) || !in_grid(x2, y2)) return false;
 
-    unsigned sf1 = state.sflags(x, y), sf2 = state.sflags(x2, y2);
+    unsigned sf1 = sflags(x, y), sf2 = sflags(x2, y2);
     if (!notrack && ((sf1 & S_CLUE) || (sf2 & S_CLUE))) return false;
 
-    unsigned ef = state.edge_flags(x, y, dir);
+    unsigned ef = edge_flags(x, y, dir);
     if (notrack) {
         if (!(ef & E_NOTRACK) && (ef & E_TRACK)) return false;
     } else {
         if (!(ef & E_TRACK)) {
             if ((sf1 & S_NOTRACK) || (sf2 & S_NOTRACK) || (ef & E_NOTRACK))
                 return false;
-            if (state.edge_count(x, y, E_TRACK) >= 2 ||
-                state.edge_count(x2, y2, E_TRACK) >= 2)
+            if (edge_count(x, y, E_TRACK) >= 2 ||
+                edge_count(x2, y2, E_TRACK) >= 2)
                 return false;
         }
     }
     return true;
 }
 
-bool ui_can_flip_square(const State &state, int x, int y, bool notrack) noexcept {
-    if (!state.in_grid(x, y)) return false;
-    unsigned sf = state.sflags(x, y);
-    int trackc = state.edge_count(x, y, E_TRACK);
+bool State::ui_can_flip_square(int x, int y, bool notrack) const noexcept {
+    if (!in_grid(x, y)) return false;
+    unsigned sf = sflags(x, y);
+    int trackc = edge_count(x, y, E_TRACK);
     if (sf & S_CLUE) return false;
 
     if (notrack) {
@@ -1308,8 +1360,8 @@ bool ui_can_flip_square(const State &state, int x, int y, bool notrack) noexcept
     return true;
 }
 
-std::string edge_flip_str(const State &state, int x, int y, unsigned dir, bool notrack) {
-    unsigned ef = state.edge_flags(x, y, dir);
+std::string State::edge_flip_str(int x, int y, unsigned dir, bool notrack) const {
+    unsigned ef = edge_flags(x, y, dir);
     char c = notrack ? ((ef & E_NOTRACK) ? 'n' : 'N') : ((ef & E_TRACK) ? 't' : 'T');
     std::string out;
     out.push_back(c);
@@ -1318,8 +1370,8 @@ std::string edge_flip_str(const State &state, int x, int y, unsigned dir, bool n
     return out;
 }
 
-std::string square_flip_str(const State &state, int x, int y, bool notrack) {
-    unsigned f = state.sflags(x, y);
+std::string State::square_flip_str(int x, int y, bool notrack) const {
+    unsigned f = sflags(x, y);
     char c = notrack ? ((f & S_NOTRACK) ? 'n' : 'N') : ((f & S_TRACK) ? 't' : 'T');
     std::string out;
     out.push_back(c);
@@ -1327,8 +1379,8 @@ std::string square_flip_str(const State &state, int x, int y, bool notrack) {
     return out;
 }
 
-State copy_and_apply_drag(const State &state, const UI &ui) {
-    State after = state;
+State State::copy_and_apply_drag(const UI &ui) const {
+    State after = *this;
     unsigned f = ui.notrack ? S_NOTRACK : S_TRACK;
 
     int x1 = std::min(ui.drag_sx, ui.drag_ex), x2 = std::max(ui.drag_sx, ui.drag_ex);
@@ -1336,15 +1388,17 @@ State copy_and_apply_drag(const State &state, const UI &ui) {
 
     for (int x = x1; x <= x2; ++x) {
         for (int y = y1; y <= y2; ++y) {
-            unsigned ff = state.sflags(x, y);
+            unsigned ff = sflags(x, y);
             if (ui.clearing && !(ff & f)) continue;
             if (!ui.clearing && (ff & f)) continue;
-            if (ui_can_flip_square(state, x, y, ui.notrack))
+            if (ui_can_flip_square(x, y, ui.notrack))
                 after.sflags(x, y) ^= f;
         }
     }
     return after;
 }
+
+namespace {
 
 void draw_circle_sleepers(Drawing dr, const DrawState &ds,
                           float cx, float cy, float r2, float thickness, int c) {
@@ -1525,14 +1579,16 @@ void draw_loop_ends(Drawing dr, const DrawState &ds, const State &state, int c) 
             FONT_VARIABLE, tsz, ALIGN_VCENTRE | ALIGN_HCENTRE, c, "B");
 }
 
-unsigned s2d_flags(const State &state, int x, int y, const UI &ui) noexcept {
-    unsigned f = state.edge_dirs(x, y, E_TRACK);
-    f |= (state.edge_dirs(x, y, E_NOTRACK) << DS_NSHIFT);
+} // namespace
 
-    if (state.sflags(x, y) & S_ERROR) f |= DS_ERROR;
-    if (state.sflags(x, y) & S_CLUE) f |= DS_CLUE;
-    if (state.sflags(x, y) & S_NOTRACK) f |= DS_NOTRACK;
-    if ((state.sflags(x, y) & S_TRACK) || state.edge_count(x, y, E_TRACK) > 0) f |= DS_TRACK;
+unsigned State::s2d_flags(int x, int y, const UI &ui) const noexcept {
+    unsigned f = edge_dirs(x, y, E_TRACK);
+    f |= (edge_dirs(x, y, E_NOTRACK) << DS_NSHIFT);
+
+    if (sflags(x, y) & S_ERROR) f |= DS_ERROR;
+    if (sflags(x, y) & S_CLUE) f |= DS_CLUE;
+    if (sflags(x, y) & S_NOTRACK) f |= DS_NOTRACK;
+    if ((sflags(x, y) & S_TRACK) || edge_count(x, y, E_TRACK) > 0) f |= DS_TRACK;
 
     if (ui.cursor_active) {
         if (ui.curx >= x * 2 && ui.curx <= (x + 1) * 2 &&
@@ -1546,8 +1602,6 @@ unsigned s2d_flags(const State &state, int x, int y, const UI &ui) noexcept {
     }
     return f;
 }
-
-} // namespace
 
 class TracksGame final : public Game {
 public:
@@ -1651,7 +1705,7 @@ public:
         auto state = blank_game(params);
 
         while (true) {
-            lay_path(*state, rs);
+            state->lay_path(rs);
             for (int x = 0; x < w; ++x) {
                 for (int y = 0; y < h; ++y) {
                     if (state->edge_count(x, y, E_TRACK) > 0)
@@ -1693,7 +1747,7 @@ public:
                 if (bad || state->numbers->numbers[w + h - 1] == 1) continue;
             }
 
-            if (add_clues(*state, rs, params.diff) == 1) break;
+            if (state->add_clues(rs, params.diff) == 1) break;
         }
 
         std::string desc;
@@ -1720,7 +1774,7 @@ public:
             desc += std::to_string(state->numbers->numbers[y + w]);
         }
 
-        int ret = tracks_solve(*state, DIFFCOUNT, nullptr);
+        int ret = state->tracks_solve(DIFFCOUNT, nullptr);
         assert(ret >= 0);
         (void)ret;
 
@@ -1825,20 +1879,20 @@ public:
         const auto &curr = static_cast<const State &>(curr_gs);
 
         State solved = curr;
-        int ret = tracks_solve(solved, DIFFCOUNT, nullptr);
+        int ret = solved.tracks_solve(DIFFCOUNT, nullptr);
         if (ret < 1) {
             solved = orig;
-            ret = tracks_solve(solved, DIFFCOUNT, nullptr);
+            ret = solved.tracks_solve(DIFFCOUNT, nullptr);
         }
         if (ret < 1) {
             *error = "Unable to find solution";
             return std::nullopt;
         }
-        return move_string_diff(curr, solved, true);
+        return curr.move_string_diff(solved, true);
     }
 
     std::string text_format(const GameState &gs) const override {
-        return format_state_text(static_cast<const State &>(gs));
+        return static_cast<const State &>(gs).format_state_text();
     }
 
     std::unique_ptr<GameUI> new_ui(const GameState &) const override {
@@ -1853,12 +1907,12 @@ public:
         if (IS_CURSOR_SELECT(button) && ui.cursor_active) {
             int gx = ui.curx / 2, gy = ui.cury / 2;
             unsigned direction = ((ui.curx % 2) == 0) ? L : ((ui.cury % 2) == 0) ? U : 0u;
-            if (direction && ui_can_flip_edge(state, gx, gy, direction, button == CURSOR_SELECT2)) {
+            if (direction && state.ui_can_flip_edge(gx, gy, direction, button == CURSOR_SELECT2)) {
                 unsigned ef = state.edge_flags(gx, gy, direction);
                 if (button == CURSOR_SELECT)  return (ef & E_TRACK)   ? "Clear" : "Track";
                 if (button == CURSOR_SELECT2) return (ef & E_NOTRACK) ? "Clear" : "X";
             }
-            if (!direction && ui_can_flip_square(state, gx, gy, button == CURSOR_SELECT2)) {
+            if (!direction && state.ui_can_flip_square(gx, gy, button == CURSOR_SELECT2)) {
                 unsigned sf = state.sflags(gx, gy);
                 if (button == CURSOR_SELECT)  return (sf & S_TRACK)   ? "Clear" : "Track";
                 if (button == CURSOR_SELECT2) return (sf & S_NOTRACK) ? "Clear" : "X";
@@ -1902,15 +1956,15 @@ public:
 
         if (IS_MOUSE_DRAG(button)) {
             ui.cursor_active = false;
-            update_ui_drag(state, ui, gx, gy);
+            state.update_ui_drag(ui, gx, gy);
             return MoveResult::ui_update();
         }
 
         if (IS_MOUSE_RELEASE(button)) {
             ui.cursor_active = false;
             if (ui.dragging && (ui.drag_sx != ui.drag_ex || ui.drag_sy != ui.drag_ey)) {
-                State dragged = copy_and_apply_drag(state, ui);
-                std::string ret = move_string_diff(state, dragged, false);
+                State dragged = state.copy_and_apply_drag(ui);
+                std::string ret = state.move_string_diff(dragged, false);
                 ui.dragging = false;
                 return MoveResult::move(std::move(ret));
             } else {
@@ -1923,15 +1977,15 @@ public:
                     return MoveResult::ui_update();
 
                 if (std::max(std::abs(x - cx), std::abs(y - cy)) < ds.tile_size() / 4) {
-                    if (ui_can_flip_square(state, gx, gy, button == RIGHT_RELEASE))
-                        return MoveResult::move(square_flip_str(state, gx, gy, button == RIGHT_RELEASE));
+                    if (state.ui_can_flip_square(gx, gy, button == RIGHT_RELEASE))
+                        return MoveResult::move(state.square_flip_str(gx, gy, button == RIGHT_RELEASE));
                     return MoveResult::ui_update();
                 } else {
                     unsigned direction = (std::abs(x - cx) < std::abs(y - cy))
                                          ? (y < cy ? U : D)
                                          : (x < cx ? L : R);
-                    if (ui_can_flip_edge(state, gx, gy, direction, button == RIGHT_RELEASE))
-                        return MoveResult::move(edge_flip_str(state, gx, gy, direction, button == RIGHT_RELEASE));
+                    if (state.ui_can_flip_edge(gx, gy, direction, button == RIGHT_RELEASE))
+                        return MoveResult::move(state.edge_flip_str(gx, gy, direction, button == RIGHT_RELEASE));
                     return MoveResult::ui_update();
                 }
             }
@@ -1969,10 +2023,10 @@ public:
             gy = ui.cury / 2;
             unsigned direction = ((ui.curx % 2) == 0) ? L : ((ui.cury % 2) == 0) ? U : 0u;
 
-            if (direction && ui_can_flip_edge(state, gx, gy, direction, button == CURSOR_SELECT2))
-                return MoveResult::move(edge_flip_str(state, gx, gy, direction, button == CURSOR_SELECT2));
-            if (!direction && ui_can_flip_square(state, gx, gy, button == CURSOR_SELECT2))
-                return MoveResult::move(square_flip_str(state, gx, gy, button == CURSOR_SELECT2));
+            if (direction && state.ui_can_flip_edge(gx, gy, direction, button == CURSOR_SELECT2))
+                return MoveResult::move(state.edge_flip_str(gx, gy, direction, button == CURSOR_SELECT2));
+            if (!direction && state.ui_can_flip_square(gx, gy, button == CURSOR_SELECT2))
+                return MoveResult::move(state.square_flip_str(gx, gy, button == CURSOR_SELECT2));
             return MoveResult::ui_update();
         }
 
@@ -2003,7 +2057,7 @@ public:
 
                 unsigned f = (c == 'T' || c == 't') ? S_TRACK : S_NOTRACK;
                 if (d == 'S') {
-                    if (!ui_can_flip_square(*ret, x, y, f == S_NOTRACK) && !move_is_solve)
+                    if (!ret->ui_can_flip_square(x, y, f == S_NOTRACK) && !move_is_solve)
                         return nullptr;
                     if (c == 'T' || c == 'N') ret->sflags(x, y) |= f;
                     else ret->sflags(x, y) &= ~f;
@@ -2011,7 +2065,7 @@ public:
                     for (int i = 0; i < 4; ++i) {
                         unsigned df = 1u << i;
                         if (move_char(df) == d) {
-                            if (!ui_can_flip_edge(*ret, x, y, df, f == S_NOTRACK) && !move_is_solve)
+                            if (!ret->ui_can_flip_edge(x, y, df, f == S_NOTRACK) && !move_is_solve)
                                 return nullptr;
                             if (c == 'T' || c == 'N') ret->set_edge(x, y, df, f);
                             else ret->clear_edge(x, y, df, f);
@@ -2022,7 +2076,7 @@ public:
                 }
                 move += n;
             } else if (c == 'H') {
-                tracks_solve(*ret, DIFFCOUNT, nullptr);
+                ret->tracks_solve(DIFFCOUNT, nullptr);
                 ++move;
             } else {
                 return nullptr;
@@ -2032,7 +2086,7 @@ public:
             else if (*move) return nullptr;
         }
 
-        check_completion(*ret, true);
+        ret->check_completion(true);
         return ret;
     }
 
@@ -2113,7 +2167,7 @@ public:
         }
 
         std::optional<State> drag_state;
-        if (ui.dragging) drag_state = copy_and_apply_drag(state, ui);
+        if (ui.dragging) drag_state = state.copy_and_apply_drag(ui);
 
         for (int x = 0; x < w; ++x) {
             for (int y = 0; y < h; ++y) {
@@ -2126,8 +2180,8 @@ public:
                         flashing = DS_FLASH;
                 }
 
-                unsigned f = s2d_flags(state, x, y, ui) | flashing;
-                unsigned f_d = drag_state ? s2d_flags(*drag_state, x, y, ui) : f;
+                unsigned f = state.s2d_flags(x, y, ui) | flashing;
+                unsigned f_d = drag_state ? drag_state->s2d_flags(x, y, ui) : f;
 
                 if (f != ds.flags(x, y) || f_d != ds.flags_drag(x, y) || force) {
                     ds.flags(x, y) = f;
@@ -2178,23 +2232,23 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &state = static_cast<const State &>(gs);
         const int w = state.p.w, h = state.p.h;
-        int black = print_mono_colour(dr.raw(), 0);
-        int grey = print_grey_colour(dr.raw(), 0.5f);
+        int black = dr.print_mono_colour( 0);
+        int grey = dr.print_grey_colour( 0.5f);
 
         DrawState ds;
         ds.configure_size(tilesize);
         const int ts = ds.tile_size();
 
-        print_line_width(dr.raw(), ts / 24);
+        dr.print_line_width( ts / 24);
         for (int x = 1; x < w; ++x)
             dr.line(ds.coord(x), ds.coord(0), ds.coord(x), ds.coord(h), grey);
         for (int y = 1; y < h; ++y)
             dr.line(ds.coord(0), ds.coord(y), ds.coord(w), ds.coord(y), grey);
 
-        print_line_width(dr.raw(), ts / 16);
+        dr.print_line_width( ts / 16);
         dr.rect_outline(ds.coord(0), ds.coord(0), w * ts, h * ts, black);
 
-        print_line_width(dr.raw(), ts / 24);
+        dr.print_line_width( ts / 24);
         for (int i = 0; i < w + h; ++i)
             draw_clue(dr, ds, w, state.numbers->numbers[i], i, black, -1);
         draw_loop_ends(dr, ds, state, black);
@@ -2224,11 +2278,11 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             diagnostics = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
-        } else if (std::strncmp(p, "-d", 2) == 0 && p[2] && !p[3]) {
+        } else if (std::string_view(p).starts_with("-d") && p[2] && !p[3]) {
             bool bad = true;
             for (int i = 0; i < DIFFCOUNT; ++i) {
                 if (kDiffChars[i] == p[2]) {
@@ -2272,7 +2326,7 @@ int main(int argc, char **argv) {
 
     solver_diagnostics_fp = diagnostics ? stdout : nullptr;
     int diff_used = 0;
-    int retd = tracks_solve(*st, maxdiff, &diff_used);
+    int retd = st->tracks_solve(maxdiff, &diff_used);
     if (retd < 0) {
         std::printf("Puzzle is inconsistent\n");
     } else if (grade) {

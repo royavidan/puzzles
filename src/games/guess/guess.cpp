@@ -127,7 +127,7 @@ struct DrawState : GameDrawState {
 
     ~DrawState() override {
         if (blit_peg && dr)
-            blitter_free(dr, blit_peg);
+            dr->blitter_free( blit_peg);
     }
 
     int pegoff() const noexcept { return pegsz + gapsz; }
@@ -181,13 +181,6 @@ std::vector<unsigned char> hex_decode(std::string_view hex, int len) {
             static_cast<unsigned char>((ret[static_cast<std::size_t>(i / 2)] << 4) | v);
     }
     return ret;
-}
-
-MoveResult from_c_move(char *r) {
-    if (r == MOVE_UI_UPDATE) return MoveResult::ui_update();
-    if (r == MOVE_NO_EFFECT) return MoveResult::no_effect();
-    if (r == MOVE_UNUSED) return MoveResult::unused();
-    return MoveResult::none();
 }
 
 bool is_markable(const Params &params, const PegRow &pegs) {
@@ -810,7 +803,7 @@ public:
         /* keyboard input */
         if (IS_CURSOR_MOVE(button)) {
             int maxcur = from.params.npegs + (ui.markable ? 1 : 0);
-            ret = from_c_move(move_cursor(button, &ui.peg_cur, &ui.colour_cur,
+            ret = MoveResult::from_legacy(move_cursor(button, &ui.peg_cur, &ui.colour_cur,
                                           maxcur, from.params.ncolours,
                                           false, &ui.display_cur));
         } else if (button == 'h' || button == 'H' || button == '?') {
@@ -954,7 +947,7 @@ public:
 
         assert(ds.pegsz > 0);
         assert(!ds.blit_peg); /* set_size is never called twice */
-        ds.blit_peg = blitter_new(dr.raw(), ds.pegsz + 2, ds.pegsz + 2);
+        ds.blit_peg = dr.blitter_new( ds.pegsz + 2, ds.pegsz + 2);
     }
 
     std::vector<RGB> colours(frontend *fe) const override {
@@ -1022,7 +1015,7 @@ public:
         }
 
         if (ds.drag_col != 0) {
-            blitter_load(dr.raw(), ds.blit_peg, ds.blit_ox, ds.blit_oy);
+            dr.blitter_load( ds.blit_peg, ds.blit_ox, ds.blit_oy);
             dr.update(ds.blit_ox, ds.blit_oy, ds.pegsz, ds.pegsz);
         }
 
@@ -1086,7 +1079,7 @@ public:
             int oy = ui.drag_y - (ds.pegsz / 2);
             ds.blit_ox = ox - 1;
             ds.blit_oy = oy - 1;
-            blitter_save(dr.raw(), ds.blit_peg, ds.blit_ox, ds.blit_oy);
+            dr.blitter_save( ds.blit_peg, ds.blit_ox, ds.blit_oy);
             draw_peg(dr, ds, ox, oy, true, ui.show_labels, ui.drag_col);
         }
         ds.drag_col = ui.drag_col;

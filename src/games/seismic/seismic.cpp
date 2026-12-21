@@ -125,6 +125,21 @@ struct State : Cloneable<State, GameState> {
         : w(w_), h(h_), mode(mode_),
           grid(w_, h_, 0), flags(w_, h_, 0), marks(w_, h_, 0),
           dsf(w_ * h_) {}
+
+    int seismic_unset(int x, int y, char n);
+    int seismic_place_number(int x, int y, char n);
+    void seismic_solver_init();
+    int seismic_solver_marks();
+    int seismic_solver_areas();
+    int seismic_solver_attempt();
+    int seismic_validate_game();
+    int seismic_solve_game(int maxdiff);
+    bool seismic_gen_numbers(Random rs);
+    bool tectonic_gen_numbers(Random rs);
+    bool seismic_gen_areas(Random rs);
+    bool seismic_gen_clues(Random rs, int diff);
+    bool seismic_gen_diff(int diff) const;
+    bool seismic_gen_puzzle(Random rs, int diff);
 };
 
 struct UI : GameUI {
@@ -144,159 +159,154 @@ namespace {
 enum ValidationStatus { STATUS_COMPLETE, STATUS_UNFINISHED, STATUS_INVALID };
 enum DescStatus { DESC_VALID, DESC_INVALID_WALLS, DESC_INVALID_REGION, DESC_INVALID_CLUESIZE };
 
-int seismic_unset(State &state, int x, int y, char n) {
-    if (x < 0 || y < 0 || x >= state.w || y >= state.h)
+} // namespace
+
+int State::seismic_unset(int x, int y, char n) {
+    if (x < 0 || y < 0 || x >= w || y >= h)
         return 0;
 
-    int idx = y * state.w + x;
-    if (state.marks[idx] & num_bit(n)) {
-        state.marks[idx] &= ~num_bit(n);
+    int idx = y * w + x;
+    if (marks[idx] & num_bit(n)) {
+        marks[idx] &= ~num_bit(n);
         return 1;
     }
     return 0;
 }
 
-int seismic_place_number(State &state, int x, int y, char n) {
+int State::seismic_place_number(int x, int y, char n) {
     int ret = 0;
-    int w = state.w;
-    int h = state.h;
     int i = y * w + x;
 
     if (x < 0 || y < 0 || x >= w || y >= h)
         return 0;
 
-    if (state.grid[i] != n) {
-        state.grid[i] = n;
+    if (grid[i] != n) {
+        grid[i] = n;
         ret += 1;
     }
-    if (state.marks[i] != num_bit(n)) {
-        state.marks[i] = num_bit(n);
+    if (marks[i] != num_bit(n)) {
+        marks[i] = num_bit(n);
         ret += 1;
     }
 
-    if (state.mode == MODE_SEISMIC) {
+    if (mode == MODE_SEISMIC) {
         for (int j = 1; j <= n; ++j) {
-            ret += seismic_unset(state, x + j, y, n);
-            ret += seismic_unset(state, x - j, y, n);
-            ret += seismic_unset(state, x, y + j, n);
-            ret += seismic_unset(state, x, y - j, n);
+            ret += seismic_unset(x + j, y, n);
+            ret += seismic_unset(x - j, y, n);
+            ret += seismic_unset(x, y + j, n);
+            ret += seismic_unset(x, y - j, n);
         }
     } else {
         for (int dx = -1; dx <= 1; ++dx) {
             for (int dy = -1; dy <= 1; ++dy) {
                 if (!dx && !dy) continue;
-                ret += seismic_unset(state, x + dx, y + dy, n);
+                ret += seismic_unset(x + dx, y + dy, n);
             }
         }
     }
 
-    int c1 = state.dsf.canonify(i);
+    int c1 = dsf.canonify(i);
     for (int j = 0; j < w * h; ++j) {
         if (j == i) continue;
-        if (c1 == state.dsf.canonify(j))
-            ret += seismic_unset(state, j % w, j / w, n);
+        if (c1 == dsf.canonify(j))
+            ret += seismic_unset(j % w, j / w, n);
     }
 
     return ret;
 }
 
-void seismic_solver_init(State &state) {
-    int w = state.w;
-    int s = w * state.h;
+void State::seismic_solver_init() {
+    int s = w * h;
 
     for (int i = 0; i < s; ++i)
-        state.marks[i] = area_bits(state.dsf.component_size(i));
+        marks[i] = area_bits(dsf.component_size(i));
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != 0)
-            seismic_place_number(state, i % w, i / w, state.grid[i]);
+        if (grid[i] != 0)
+            seismic_place_number(i % w, i / w, grid[i]);
     }
 }
 
-int seismic_solver_marks(State &state) {
-    int w = state.w;
-    int s = w * state.h;
+int State::seismic_solver_marks() {
+    int s = w * h;
     int ret = 0;
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != 0) continue;
+        if (grid[i] != 0) continue;
         for (int j = 1; j <= 9; ++j) {
-            if (state.marks[i] == num_bit(j))
-                ret += seismic_place_number(state, i % w, i / w, static_cast<char>(j));
+            if (marks[i] == num_bit(j))
+                ret += seismic_place_number(i % w, i / w, static_cast<char>(j));
         }
     }
     return ret;
 }
 
-int seismic_solver_areas(State &state) {
-    int s = state.w * state.h;
+int State::seismic_solver_areas() {
+    int s = w * h;
     int ret = 0;
     std::vector<int> singles(static_cast<std::size_t>(s), 0);
     std::vector<int> doubles(static_cast<std::size_t>(s), 0);
 
     for (int i = 0; i < s; ++i) {
-        int c = state.dsf.canonify(i);
-        doubles[c] |= state.marks[i] & singles[c];
-        singles[c] |= state.marks[i];
+        int c = dsf.canonify(i);
+        doubles[c] |= marks[i] & singles[c];
+        singles[c] |= marks[i];
     }
 
     for (int i = 0; i < s; ++i) {
-        int c = state.dsf.canonify(i);
-        int prev = state.marks[i];
+        int c = dsf.canonify(i);
+        int prev = marks[i];
         int unique = singles[c] ^ doubles[c];
-        if (state.marks[i] & unique)
-            state.marks[i] &= unique;
-        if (prev != state.marks[i])
+        if (marks[i] & unique)
+            marks[i] &= unique;
+        if (prev != marks[i])
             ++ret;
     }
 
     return ret;
 }
 
-int seismic_solver_attempt(State &state) {
+int State::seismic_solver_attempt() {
     int ret = 0;
-    int w = state.w;
-    int s = w * state.h;
-    Grid2D<char> saved_grid = state.grid;
-    Grid2D<int> saved_marks = state.marks;
+    int s = w * h;
+    Grid2D<char> saved_grid = grid;
+    Grid2D<int> saved_marks = marks;
     std::vector<int> areas(static_cast<std::size_t>(s), 0);
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] != 0) continue;
+        if (grid[i] != 0) continue;
 
         for (int n = 1; n <= 9; ++n) {
-            if (!(state.marks[i] & num_bit(n))) continue;
+            if (!(marks[i] & num_bit(n))) continue;
 
-            saved_grid = state.grid;
-            saved_marks = state.marks;
+            saved_grid = grid;
+            saved_marks = marks;
             std::fill(areas.begin(), areas.end(), 0);
 
             bool valid = true;
-            seismic_place_number(state, i % w, i / w, static_cast<char>(n));
+            seismic_place_number(i % w, i / w, static_cast<char>(n));
 
             for (int j = 0; j < s; ++j)
-                areas[state.dsf.canonify(j)] |= state.marks[j];
+                areas[dsf.canonify(j)] |= marks[j];
 
             for (int j = 0; j < s && valid; ++j) {
-                if (j != state.dsf.canonify(j)) continue;
-                if (areas[j] != area_bits(state.dsf.component_size(j)))
+                if (j != dsf.canonify(j)) continue;
+                if (areas[j] != area_bits(dsf.component_size(j)))
                     valid = false;
             }
 
-            state.grid = saved_grid;
-            state.marks = saved_marks;
+            grid = saved_grid;
+            marks = saved_marks;
 
             if (!valid)
-                ret += seismic_unset(state, i % w, i / w, static_cast<char>(n));
+                ret += seismic_unset(i % w, i / w, static_cast<char>(n));
         }
     }
 
     return ret;
 }
 
-int seismic_validate_game(State &state) {
-    int w = state.w;
-    int h = state.h;
+int State::seismic_validate_game() {
     int s = w * h;
     int ret = STATUS_COMPLETE;
 
@@ -306,15 +316,15 @@ int seismic_validate_game(State &state) {
 
     for (int i = 0; i < s; ++i) {
         int x = i % w, y = i / w;
-        if (state.grid[i] == 0) continue;
+        if (grid[i] == 0) continue;
 
-        int n = num_bit(state.grid[i]);
-        int c = state.dsf.canonify(i);
+        int n = num_bit(grid[i]);
+        int c = dsf.canonify(i);
         doubles[c] |= n & singles[c];
         singles[c] |= n;
 
-        if (state.mode == MODE_SEISMIC) {
-            for (int j = 1; j <= state.grid[i]; ++j) {
+        if (mode == MODE_SEISMIC) {
+            for (int j = 1; j <= grid[i]; ++j) {
                 if (x + j < w) ranges[i + j] |= n;
                 if (x - j >= 0) ranges[i - j] |= n;
                 if (y - j >= 0) ranges[i - j * w] |= n;
@@ -332,27 +342,27 @@ int seismic_validate_game(State &state) {
     }
 
     for (int i = 0; i < s; ++i) {
-        if (state.grid[i] == 0) continue;
+        if (grid[i] == 0) continue;
 
-        int c = state.dsf.canonify(i);
-        if (doubles[c] & num_bit(state.grid[i])) {
+        int c = dsf.canonify(i);
+        if (doubles[c] & num_bit(grid[i])) {
             ret = STATUS_INVALID;
-            state.flags[i] |= FM_ERRORDUP;
+            flags[i] |= FM_ERRORDUP;
         } else {
-            state.flags[i] &= static_cast<char>(~FM_ERRORDUP);
+            flags[i] &= static_cast<char>(~FM_ERRORDUP);
         }
 
-        if (ranges[i] & num_bit(state.grid[i])) {
+        if (ranges[i] & num_bit(grid[i])) {
             ret = STATUS_INVALID;
-            state.flags[i] |= FM_ERRORDIST;
+            flags[i] |= FM_ERRORDIST;
         } else {
-            state.flags[i] &= static_cast<char>(~FM_ERRORDIST);
+            flags[i] &= static_cast<char>(~FM_ERRORDIST);
         }
     }
 
     if (ret != STATUS_INVALID) {
         for (int i = 0; i < s && ret != STATUS_UNFINISHED; ++i) {
-            if (state.grid[i] == 0)
+            if (grid[i] == 0)
                 ret = STATUS_UNFINISHED;
         }
     }
@@ -360,44 +370,43 @@ int seismic_validate_game(State &state) {
     return ret;
 }
 
-int seismic_solve_game(State &state, int maxdiff) {
+int State::seismic_solve_game(int maxdiff) {
     int diff = DIFF_EASY;
 
-    seismic_solver_init(state);
+    seismic_solver_init();
 
     while (true) {
-        if (seismic_validate_game(state) != STATUS_UNFINISHED)
+        if (seismic_validate_game() != STATUS_UNFINISHED)
             break;
 
-        if (seismic_solver_marks(state))
+        if (seismic_solver_marks())
             continue;
 
-        if (seismic_solver_areas(state))
+        if (seismic_solver_areas())
             continue;
 
         if (maxdiff < DIFF_HARD)
             break;
         diff = std::max<int>(diff, DIFF_HARD);
 
-        if (seismic_solver_attempt(state))
+        if (seismic_solver_attempt())
             continue;
 
         break;
     }
 
-    if (seismic_validate_game(state) != STATUS_COMPLETE)
+    if (seismic_validate_game() != STATUS_COMPLETE)
         return -1;
 
     return diff;
 }
 
-bool seismic_gen_numbers(State &state, Random rs) {
-    int w = state.w;
-    int s = w * state.h;
+bool State::seismic_gen_numbers(Random rs) {
+    int s = w * h;
     std::vector<int> spaces(static_cast<std::size_t>(s));
 
     for (int i = 0; i < s; ++i) {
-        state.marks[i] = kAllMarks;
+        marks[i] = kAllMarks;
         spaces[i] = i;
     }
 
@@ -407,8 +416,8 @@ bool seismic_gen_numbers(State &state, Random rs) {
         int i = spaces[j];
         int k = 1;
         for (; k <= 9; ++k) {
-            if (state.marks[i] & num_bit(k)) {
-                seismic_place_number(state, i % w, i / w, static_cast<char>(k));
+            if (marks[i] & num_bit(k)) {
+                seismic_place_number(i % w, i / w, static_cast<char>(k));
                 break;
             }
         }
@@ -419,21 +428,20 @@ bool seismic_gen_numbers(State &state, Random rs) {
     return true;
 }
 
-bool tectonic_gen_numbers(State &state, Random rs) {
-    int w = state.w;
-    int s = w * state.h;
+bool State::tectonic_gen_numbers(Random rs) {
+    int s = w * h;
     std::array<int, 5> spaces = {1, 2, 3, 4, 5};
     std::array<int, 5> counts = {0, 0, 0, 0, 0};
 
     for (int i = 0; i < s; ++i)
-        state.marks[i] = area_bits(5);
+        marks[i] = area_bits(5);
 
     for (int i = 0; i < s; ++i) {
         rs.shuffle(std::span<int>(spaces));
         for (int j = 0; j < 5; ++j) {
             int k = spaces[j];
-            if (state.marks[i] & num_bit(k)) {
-                seismic_place_number(state, i % w, i / w, static_cast<char>(k));
+            if (marks[i] & num_bit(k)) {
+                seismic_place_number(i % w, i / w, static_cast<char>(k));
                 counts[k - 1]++;
                 break;
             }
@@ -454,14 +462,12 @@ bool tectonic_gen_numbers(State &state, Random rs) {
     }
 
     for (int i = 0; i < s; ++i)
-        state.grid[i] = static_cast<char>(spaces[state.grid[i] - 1]);
+        grid[i] = static_cast<char>(spaces[grid[i] - 1]);
 
     return true;
 }
 
-bool seismic_gen_areas(State &state, Random rs) {
-    int w = state.w;
-    int h = state.h;
+bool State::seismic_gen_areas(Random rs) {
     int hs = (w - 1) * h;
     int ws = hs + w * (h - 1);
 
@@ -478,8 +484,8 @@ bool seismic_gen_areas(State &state, Random rs) {
             spaces.push_back(w * h + y * w + x);
 
     for (int i = 0; i < w * h; ++i) {
-        assert(i == state.dsf.canonify(i));
-        cells[i] = num_bit(state.grid[i]);
+        assert(i == dsf.canonify(i));
+        cells[i] = num_bit(grid[i]);
     }
 
     rs.shuffle(std::span<int>(spaces));
@@ -488,41 +494,41 @@ bool seismic_gen_areas(State &state, Random rs) {
         int i1 = sp % (w * h);
         int i2 = (sp >= w * h) ? (i1 + w) : (i1 + 1);
 
-        int c1 = cells[state.dsf.canonify(i1)];
-        int c2 = cells[state.dsf.canonify(i2)];
+        int c1 = cells[dsf.canonify(i1)];
+        int c2 = cells[dsf.canonify(i2)];
 
         if (c1 & c2)
             continue;
 
         int c = c1 | c2;
-        state.dsf.merge(i1, i2);
-        cells[state.dsf.canonify(i1)] |= c;
+        dsf.merge(i1, i2);
+        cells[dsf.canonify(i1)] |= c;
     }
 
     for (int i = 0; i < w * h; ++i) {
-        if (cells[state.dsf.canonify(i)] != area_bits(state.dsf.component_size(i)))
+        if (cells[dsf.canonify(i)] != area_bits(dsf.component_size(i)))
             return false;
     }
 
     return true;
 }
 
-bool seismic_gen_clues(State &state, Random rs, int diff) {
-    int s = state.w * state.h;
+bool State::seismic_gen_clues(Random rs, int diff) {
+    int s = w * h;
     std::vector<int> spaces(static_cast<std::size_t>(s));
     for (int i = 0; i < s; ++i)
         spaces[i] = i;
 
     rs.shuffle(std::span<int>(spaces));
-    Grid2D<char> saved_grid = state.grid;
+    Grid2D<char> saved_grid = grid;
 
     for (int i : spaces) {
-        state.grid[i] = 0;
-        int status = seismic_solve_game(state, diff);
-        state.grid = saved_grid;
+        grid[i] = 0;
+        int status = seismic_solve_game(diff);
+        grid = saved_grid;
 
         if (status != -1) {
-            state.grid[i] = 0;
+            grid[i] = 0;
             saved_grid[i] = 0;
         }
     }
@@ -530,34 +536,36 @@ bool seismic_gen_clues(State &state, Random rs, int diff) {
     return true;
 }
 
-bool seismic_gen_diff(const State &state, int diff) {
-    State solved = state;
-    if (seismic_solve_game(solved, diff) == -1)
+bool State::seismic_gen_diff(int diff) const {
+    State solved = *this;
+    if (solved.seismic_solve_game(diff) == -1)
         return false;
 
     if (diff <= 0)
         return true;
 
-    State easier = state;
-    if (seismic_solve_game(easier, diff - 1) != -1)
+    State easier = *this;
+    if (easier.seismic_solve_game(diff - 1) != -1)
         return false;
 
     return true;
 }
 
-bool seismic_gen_puzzle(State &state, Random rs, int diff) {
-    if (state.mode == MODE_TECTONIC && !tectonic_gen_numbers(state, rs))
+bool State::seismic_gen_puzzle(Random rs, int diff) {
+    if (mode == MODE_TECTONIC && !tectonic_gen_numbers(rs))
         return false;
-    if (state.mode == MODE_SEISMIC && !seismic_gen_numbers(state, rs))
+    if (mode == MODE_SEISMIC && !seismic_gen_numbers(rs))
         return false;
-    if (!seismic_gen_areas(state, rs))
+    if (!seismic_gen_areas(rs))
         return false;
-    if (!seismic_gen_clues(state, rs, diff))
+    if (!seismic_gen_clues(rs, diff))
         return false;
-    if (!seismic_gen_diff(state, diff))
+    if (!seismic_gen_diff(diff))
         return false;
     return true;
 }
+
+namespace {
 
 int seismic_read_desc(const Params &params, std::string_view desc,
                       std::unique_ptr<State> &retstate) {
@@ -768,7 +776,7 @@ public:
         do {
             state.grid.fill(0);
             state.dsf.reinit();
-        } while (!seismic_gen_puzzle(state, rs, diff));
+        } while (!state.seismic_gen_puzzle(rs, diff));
 
         std::vector<bool> walls;
         walls.reserve(static_cast<std::size_t>(ws));
@@ -885,7 +893,7 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int s = state.w * state.h;
         State solved = state;
-        seismic_solve_game(solved, DIFFCOUNT);
+        solved.seismic_solve_game(DIFFCOUNT);
 
         std::string ret;
         ret.reserve(static_cast<std::size_t>(s + 1));
@@ -1082,7 +1090,7 @@ public:
                     state->marks(x, y) ^= num_bit(c - '0');
             }
 
-            if (seismic_validate_game(*state) == STATUS_COMPLETE)
+            if (state->seismic_validate_game() == STATUS_COMPLETE)
                 state->completed = true;
             return state;
         }
@@ -1099,7 +1107,7 @@ public:
                 ++p;
                 ++i;
             }
-            state->completed = (seismic_validate_game(*state) == STATUS_COMPLETE);
+            state->completed = (state->seismic_validate_game() == STATUS_COMPLETE);
             state->cheated = state->completed;
             return state;
         }
@@ -1312,8 +1320,8 @@ public:
         const auto &state = static_cast<const State &>(gs);
         int w = state.w;
         int h = state.h;
-        int ink = print_mono_colour(dr.raw(), 0);
-        int line = print_grey_colour(dr.raw(), 0.90f);
+        int ink = dr.print_mono_colour( 0);
+        int line = dr.print_grey_colour( 0.90f);
         char buf[2] = {0, '\0'};
 
         for (int x = 1; x < w; ++x)
@@ -1330,7 +1338,7 @@ public:
                         static_cast<int>((x + 1.5) * tilesize),
                         static_cast<int>((y + 0.5) * tilesize), line);
 
-        print_line_width(dr.raw(), tilesize / 30);
+        dr.print_line_width( tilesize / 30);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 int i1 = y * w + x;
@@ -1405,12 +1413,12 @@ int main(int argc, char *argv[]) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "--seed") == 0) {
+        if (std::string_view(p) == "--seed") {
             if (argc == 0)
                 usage_exit("--seed needs an argument");
             seed = static_cast<std::time_t>(std::atoi(*++argv));
             --argc;
-        } else if (std::strcmp(p, "-v") == 0) {
+        } else if (std::string_view(p) == "-v") {
             solver_verbose = true;
         } else if (*p == '-') {
             usage_exit("unrecognised option");
@@ -1434,8 +1442,8 @@ int main(int argc, char *argv[]) {
     }
 
     if (!desc) {
-        random_state *rs = random_new(reinterpret_cast<const char *>(&seed),
-                                      static_cast<int>(sizeof(std::time_t)));
+        puzzles::RandomState rs(reinterpret_cast<const char *>(&seed),
+                                static_cast<int>(sizeof(std::time_t)));
         if (!params)
             params = game.default_params();
         std::string enc = game.encode_params(*params, true);
@@ -1443,7 +1451,6 @@ int main(int argc, char *argv[]) {
 
         std::optional<std::string> aux;
         std::string desc_gen = game.new_desc(*params, Random(rs), aux, false);
-        random_free(rs);
 
         if (!solver_verbose) {
             auto st = game.new_game(nullptr, *params, desc_gen);
@@ -1461,7 +1468,7 @@ int main(int argc, char *argv[]) {
 
         auto gs = game.new_game(nullptr, *params, desc);
         auto &input = static_cast<State &>(*gs);
-        int maxdiff = seismic_solve_game(input, DIFFCOUNT);
+        int maxdiff = input.seismic_solve_game(DIFFCOUNT);
 
         std::string fmt = game.text_format(input);
         std::fputs(fmt.c_str(), stdout);

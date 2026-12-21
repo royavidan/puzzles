@@ -18,6 +18,7 @@
  */
 
 #include "puzzles/dsf.hpp"
+#include "puzzles/findloop.hpp"
 #include "puzzles/game.hpp"
 #include "puzzles/grid2d.hpp"
 
@@ -299,7 +300,7 @@ int slant_solve(int w, int h, const signed char *clues,
     int W = w + 1, H = h + 1;
     bool done_something;
 
-    std::memset(soln, 0, static_cast<std::size_t>(w * h));
+    std::fill_n(soln, w * h, static_cast<signed char>(0));
     sc.clues = clues;
     sc.connected.reinit();
     sc.equiv.reinit();
@@ -642,7 +643,7 @@ int slant_solve(int w, int h, const signed char *clues,
 
 void slant_generate(int w, int h, signed char *soln, Random rs) {
     int W = w + 1, H = h + 1;
-    std::memset(soln, 0, static_cast<std::size_t>(w * h));
+    std::fill_n(soln, w * h, static_cast<signed char>(0));
 
     DisjointSet connected(W * H);
     std::vector<int> indices(static_cast<std::size_t>(w * h));
@@ -770,12 +771,11 @@ bool check_completion(State &state) {
 
     // Detect and error-highlight loops in the grid
     {
-        std::unique_ptr<findloopstate, decltype(&findloop_free_state)> fls(
-            findloop_new_state(W * H), &findloop_free_state);
+        LoopFinder fls(W * H);
         NeighbourCtx ctx;
         ctx.state = &state;
 
-        if (findloop_run(fls.get(), W * H, slant_neighbour, &ctx))
+        if (fls.run(W * H, [&](int v) { return slant_neighbour(v, &ctx); }))
             err = true;
 
         for (int y = 0; y < h; ++y) {
@@ -790,7 +790,7 @@ bool check_completion(State &state) {
                     u = (y + 1) * W + (x + 1);
                     v = y * W + x;
                 }
-                if (findloop_is_loop_edge(fls.get(), u, v))
+                if (fls.is_loop_edge(u, v))
                     state.errors(x, y) |= ERR_SQUARE;
             }
         }
@@ -1507,25 +1507,25 @@ public:
     void print(Drawing dr, const GameState &gs, const GameUI *, int tilesize) const override {
         const auto &st = static_cast<const State &>(gs);
         int w = st.p.w, h = st.p.h;
-        int ink = print_mono_colour(dr.raw(), 0);
-        int paper = print_mono_colour(dr.raw(), 1);
+        int ink = dr.print_mono_colour( 0);
+        int paper = dr.print_mono_colour( 1);
 
         DrawState ds;
         ds.tilesize = tilesize;
 
         // Border
-        print_line_width(dr.raw(), tilesize / 16);
+        dr.print_line_width( tilesize / 16);
         dr.rect_outline(ds.coord(0), ds.coord(0), w * tilesize, h * tilesize, ink);
 
         // Grid
-        print_line_width(dr.raw(), tilesize / 24);
+        dr.print_line_width( tilesize / 24);
         for (int x = 1; x < w; ++x)
             dr.line(ds.coord(x), ds.coord(0), ds.coord(x), ds.coord(h), ink);
         for (int y = 1; y < h; ++y)
             dr.line(ds.coord(0), ds.coord(y), ds.coord(w), ds.coord(y), ink);
 
         // Solution
-        print_line_width(dr.raw(), tilesize / 12);
+        dr.print_line_width( tilesize / 12);
         for (int y = 0; y < h; ++y) {
             for (int x = 0; x < w; ++x) {
                 if (st.soln(x, y)) {
@@ -1538,7 +1538,7 @@ public:
         }
 
         // Clues
-        print_line_width(dr.raw(), tilesize / 24);
+        dr.print_line_width( tilesize / 24);
         for (int y = 0; y <= h; ++y)
             for (int x = 0; x <= w; ++x)
                 draw_clue(dr, ds, x, y, st.clues->clues(x, y), false, paper, ink);
@@ -1561,9 +1561,9 @@ int main(int argc, char **argv) {
 
     while (--argc > 0) {
         char *p = *++argv;
-        if (std::strcmp(p, "-v") == 0) {
+        if (std::string_view(p) == "-v") {
             really_verbose = true;
-        } else if (std::strcmp(p, "-g") == 0) {
+        } else if (std::string_view(p) == "-g") {
             grade = true;
         } else if (*p == '-') {
             std::fprintf(stderr, "%s: unrecognised option `%s'\n", progname, p);

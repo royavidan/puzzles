@@ -1,8 +1,9 @@
-#include "penrose.h"
+#include <memory>
+#include <vector>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include "penrose.h"
+#include "puzzles/random.hpp"
+
 
 static inline unsigned num_subtriangles(char t)
 {
@@ -22,48 +23,28 @@ static inline unsigned sibling_edge(char t)
  * Coordinate system for tracking Penrose-tile half-triangles.
  * PenroseCoords simply stores an array of triangle types.
  */
-typedef struct PenroseCoords {
-    char *c;
-    size_t nc, csize;
-} PenroseCoords;
-
-PenroseCoords *penrose_coords_new(void);
-void penrose_coords_free(PenroseCoords *pc);
-void penrose_coords_make_space(PenroseCoords *pc, size_t size);
-PenroseCoords *penrose_coords_copy(PenroseCoords *pc_in);
+struct PenroseCoords {
+    std::vector<char> c;
+};
 
 /*
  * Coordinate system for locating Penrose tiles in the plane.
- *
- * The 'Point' structure represents a single point by means of an
- * integer linear combination of {1, t, t^2, t^3}, where t is the
- * complex number exp(i pi/5) representing 1/10 of a turn about the
- * origin.
- *
- * The 'PenroseTriangle' structure represents a half-tile triangle,
- * giving both the locations of its vertices and its combinatorial
- * coordinates. It also contains a linked-list pointer and a boolean
- * flag, used during breadth-first search to generate all the tiles in
- * an area and report them exactly once.
  */
 typedef struct Point {
     int coeffs[4];
 } Point;
-typedef struct PenroseTriangle PenroseTriangle;
+
 struct PenroseTriangle {
-    Point vertices[3];
-    PenroseCoords *pc;
-    PenroseTriangle *next; /* used in breadth-first search */
-    bool reported;
+    Point vertices[3]{};
+    PenroseCoords pc;
+    PenroseTriangle *next = nullptr; /* used in breadth-first search */
+    bool reported = false;
+
+    /* Fill in all the coordinates of a triangle starting from any single edge.
+     * Requires pc to have been filled in, so that we know which shape of
+     * triangle we're placing. */
+    void place(Point u, Point v, int index_of_u);
 };
-
-/* Fill in all the coordinates of a triangle starting from any single edge.
- * Requires tri->pc to have been filled in, so that we know which shape of
- * triangle we're placing. */
-void penrose_place(PenroseTriangle *tri, Point u, Point v, int index_of_u);
-
-/* Free a PenroseHalf and its contained coordinates, or a whole PenroseTile */
-void penrose_free(PenroseTriangle *tri);
 
 /*
  * A Point is really a complex number, so we can add, subtract and
@@ -175,35 +156,32 @@ static inline Point point_rot(int s)
  * tile once both of its halves have been found and determined to be
  * in bounds.
  */
-typedef struct PenroseContext {
-    random_state *rs;
-    bool must_free_rs;
-    unsigned start_vertex; /* which vertex of 'prototype' is at the origin? */
-    int orientation;    /* orientation to put in PenrosePatchParams */
-    PenroseCoords *prototype;
-} PenroseContext;
+struct PenroseContext {
+    random_state *rs = nullptr;
+    std::unique_ptr<puzzles::RandomState> owned_rs;
+    unsigned start_vertex = 0; /* which vertex of 'prototype' is at the origin? */
+    int orientation = 0;       /* orientation to put in PenrosePatchParams */
+    PenroseCoords prototype;
 
-void penrosectx_init_random(PenroseContext *ctx, random_state *rs, int which);
-void penrosectx_init_from_params(
-    PenroseContext *ctx, const struct PenrosePatchParams *ps);
-void penrosectx_cleanup(PenroseContext *ctx);
-PenroseCoords *penrosectx_initial_coords(PenroseContext *ctx);
-void penrosectx_extend_coords(PenroseContext *ctx, PenroseCoords *pc,
-                              size_t n);
-void penrosectx_step(PenroseContext *ctx, PenroseCoords *pc,
-                     unsigned edge, unsigned *outedge);
-void penrosectx_generate(
-    PenroseContext *ctx,
-    bool (*inbounds)(void *inboundsctx,
-                     const PenroseTriangle *tri), void *inboundsctx,
-    void (*tile)(void *tilectx, const Point *vertices), void *tilectx);
+    PenroseContext(random_state *rs, int which);
+    explicit PenroseContext(const PenrosePatchParams &ps);
 
-/* Subroutines that step around the tiling specified by a PenroseCtx,
- * delivering both plane and combinatorial coordinates as they go */
-PenroseTriangle *penrose_initial(PenroseContext *ctx);
-PenroseTriangle *penrose_adjacent(PenroseContext *ctx,
-                                  const PenroseTriangle *src_spec,
-                                  unsigned src_edge, unsigned *dst_edge);
+    PenroseCoords initial_coords() const { return prototype; }
+    void extend_coords(PenroseCoords &pc, size_t n);
+    void step(PenroseCoords &pc, unsigned edge, unsigned *outedge);
+    std::unique_ptr<PenroseTriangle> initial_triangle();
+    std::unique_ptr<PenroseTriangle> adjacent_triangle(
+        const PenroseTriangle &src_tri, unsigned src_edge,
+        unsigned *dst_edge_out);
+    void generate(
+        bool (*inbounds)(void *inboundsctx,
+                         const PenroseTriangle *tri), void *inboundsctx,
+        void (*tile)(void *tilectx, const Point *vertices), void *tilectx);
+
+  private:
+    void step_recurse(PenroseCoords &pc, size_t depth,
+                      unsigned edge, unsigned *outedge);
+};
 
 /* For extracting the point coordinates */
 typedef struct Coord {
@@ -292,6 +270,3 @@ static inline int coord_cmp(Coord a, Coord b)
     return coord_sign(coord_sub(a, b));
 }
 
-#ifdef __cplusplus
-}
-#endif

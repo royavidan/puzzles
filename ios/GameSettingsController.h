@@ -10,7 +10,7 @@
 
 #import "GameSettingsChoiceController.h"
 
-#include "puzzles.h"
+#include "puzzles/game.hpp"
 
 @protocol GameSettingsDelegate <NSObject>
 

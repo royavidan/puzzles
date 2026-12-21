@@ -46,6 +46,6 @@ void gr_draw_hex(Graphics *gr, unsigned index, Hex htype,
                  const Point *vertices);
 void gr_draw_spectre(Graphics *gr, Hex container, unsigned index,
                      const Point *vertices);
-void gr_draw_spectre_from_coords(Graphics *gr, SpectreCoords *sc,
+void gr_draw_spectre_from_coords(Graphics *gr, const SpectreCoords *sc,
                                  const Point *vertices);
 void gr_draw_extra_edge(Graphics *gr, Point a, Point b);

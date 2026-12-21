@@ -3,11 +3,11 @@
  * hat.c itself and hat-test.c.
  */
 
-#include "puzzles.h"
+#include <vector>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include "puzzles.h"
+#include "hat.h"
+
 
 /*
  * Coordinate system:
@@ -118,20 +118,21 @@ static inline Kite kite_step(Kite k, KiteStep step)
  * edge with a recent previous one.
  */
 #define KE_NKEEP 3
-typedef struct KiteEnum {
+struct KiteEnum {
     /* Fields private to the enumerator */
-    int state;
-    int x, y, w, h;
-    unsigned curr_index;
+    int state = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    unsigned curr_index = 0;
 
     /* Fields the client can legitimately read out */
-    Kite *curr;
-    Kite recent[KE_NKEEP];
-    unsigned last_index;
-    KiteStep last_step; /* step that got curr from recent[last_index] */
-} KiteEnum;
-void hat_kiteenum_first(KiteEnum *s, int w, int h);
-bool hat_kiteenum_next(KiteEnum *s);
+    Kite *curr = nullptr;
+    Kite recent[KE_NKEEP]{};
+    unsigned last_index = 0;
+    KiteStep last_step = KS_LEFT; /* step that got curr from recent[last_index] */
+
+    KiteEnum(int w, int h);
+    bool next();
+};
 
 /*
  * Assorted useful definitions.
@@ -183,45 +184,37 @@ static inline size_t metamap_index(unsigned meta, unsigned meta2)
  * at random, based on a table of what metatiles each type can
  * possibly be part of, at what index.
  */
-typedef struct HatCoord {
+struct HatCoord {
     int index; /* index within that tile, or -1 if not yet known */
     TileType type;  /* type of this tile */
-} HatCoord;
+    bool operator==(const HatCoord &) const = default;
+};
 
-typedef struct HatCoords {
-    HatCoord *c;
-    size_t nc, csize;
-} HatCoords;
-
-HatCoords *hat_coords_new(void);
-void hat_coords_free(HatCoords *hc);
-void hat_coords_make_space(HatCoords *hc, size_t size);
-HatCoords *hat_coords_copy(HatCoords *hc_in);
+struct HatCoords {
+    std::vector<HatCoord> c;
+    bool operator==(const HatCoords &) const = default;
+};
 
 #ifdef HAT_COORDS_DEBUG
-static inline void hat_coords_debug(const char *prefix, HatCoords *hc,
+static inline void hat_coords_debug(const char *prefix, const HatCoords &hc,
                                     const char *suffix)
 {
     const char *sep = "";
     static const char *const types[] = {"H","T","P","F","kite","hat"};
 
     fputs(prefix, stderr);
-    for (size_t i = 0; i < hc->nc; i++) {
-        fprintf(stderr, "%s %s ", sep, types[hc->c[i].type]);
+    for (size_t i = 0; i < hc.c.size(); i++) {
+        fprintf(stderr, "%s %s ", sep, types[hc.c[i].type]);
         sep = " .";
-        if (hc->c[i].index == -1)
+        if (hc.c[i].index == -1)
             fputs("?", stderr);
         else
-            fprintf(stderr, "%d", hc->c[i].index);
+            fprintf(stderr, "%d", hc.c[i].index);
     }
     fputs(suffix, stderr);
 }
 #else
 #define hat_coords_debug(p,c,s) ((void)0)
-
-#ifdef __cplusplus
-}
-#endif
 #endif
 
 /*
@@ -247,19 +240,21 @@ static inline void hat_coords_debug(const char *prefix, HatCoords *hc,
  * deterministic with them.)
  */
 
-typedef struct HatContext {
-    random_state *rs;
-    HatCoords *prototype;
-} HatContext;
+struct HatContext {
+    random_state *rs = nullptr;
+    HatCoords prototype;
 
-void hatctx_init_random(HatContext *ctx, random_state *rs);
-void hatctx_cleanup(HatContext *ctx);
-HatCoords *hatctx_initial_coords(HatContext *ctx);
-void hatctx_extend_coords(HatContext *ctx, HatCoords *hc, size_t n);
-HatCoords *hatctx_step(HatContext *ctx, HatCoords *hc_in, KiteStep step);
+    HatContext() = default;
+    explicit HatContext(random_state *rs);
+    explicit HatContext(const HatPatchParams &hp);
+
+    HatCoords initial_coords() const { return prototype; }
+    void extend_coords(HatCoords &hc, size_t n);
+    HatCoords step(HatCoords &hc_in, KiteStep step);
+};
 
 /*
- * Subroutine of hat_tiling_generate, called for each kite in the grid
+ * Subroutine of HatPatchParams::generate, called for each kite in the grid
  * as we iterate over it, to decide whether to generate an output hat
  * and pass it to the client. Exposed in this header file so that
  * hat-test can reuse it.
@@ -273,7 +268,8 @@ HatCoords *hatctx_step(HatContext *ctx, HatCoords *hc_in, KiteStep step);
  * by this iteration.)
  */
 
-typedef void (*internal_hat_callback_fn)(void *ctx, Kite kite0, HatCoords *hc,
-                                         int *coords);
-void maybe_report_hat(int w, int h, Kite kite, HatCoords *hc,
+typedef void (*internal_hat_callback_fn)(void *ctx, Kite kite0,
+                                         const HatCoords &hc, int *coords);
+void maybe_report_hat(int w, int h, Kite kite, const HatCoords &hc,
                       internal_hat_callback_fn cb, void *cbctx);
+

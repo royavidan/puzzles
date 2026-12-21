@@ -40,28 +40,22 @@ const char *fuzz_one(bool (*readfn)(void *, void *, int), void *rctx,
             break;
         }
     }
-    sfree(gamename);
+    delete[] gamename;
     if (!ourgame)
         return "Game not recognised";
 
-    static const drawing_api drapi = {1, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                      nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                      nullptr, nullptr};
-    midend *me = midend_new(nullptr, ourgame, &drapi, nullptr);
+    static puzzles::DrawingBackend null_backend;
+    puzzles::Midend me(nullptr, ourgame, &null_backend);
 
     rewindfn(rctx);
-    err = midend_deserialise(me, readfn, rctx);
+    err = me.deserialise(readfn, rctx);
     if (err != nullptr) {
-        midend_free(me);
         return err;
     }
     int w = INT_MAX, h = INT_MAX;
-    midend_size(me, &w, &h, false, 1);
-    midend_redraw(me);
-    midend_serialise(me, writefn, wctx);
-    midend_free(me);
+    me.size(&w, &h, false, 1);
+    me.redraw();
+    me.serialise(writefn, wctx);
     return nullptr;
 }
 

@@ -1,7 +1,8 @@
 #ifndef PUZZLES_COMBI_HPP
 #define PUZZLES_COMBI_HPP
 
-#include <cassert>
+#include <cstddef>
+#include <iterator>
 #include <span>
 #include <vector>
 
@@ -9,20 +10,37 @@ namespace puzzles {
 
 class Combinations {
 public:
-    Combinations(int r, int n);
+    struct Sentinel {};
 
-    void reset();
-    bool next();
-    std::span<const int> current() const noexcept { return a_; }
-    int total() const noexcept { return total_; }
-    int remaining() const noexcept { return nleft_; }
+    class Iterator {
+    public:
+        using iterator_concept = std::input_iterator_tag;
+        using iterator_category = std::input_iterator_tag;
+        using value_type = std::span<const int>;
+        using difference_type = std::ptrdiff_t;
+
+        Iterator(int r, int n);
+
+        std::span<const int> operator*() const noexcept;
+        Iterator &operator++();
+        void operator++(int);
+        bool operator==(Sentinel) const noexcept;
+
+    private:
+        int r_;
+        int n_;
+        bool done_;
+        std::vector<int> current_;
+    };
+
+    Combinations(int r, int n) noexcept;
+
+    Iterator begin() const;
+    Sentinel end() const noexcept;
 
 private:
     int r_;
     int n_;
-    int nleft_ = 0;
-    int total_ = 0;
-    std::vector<int> a_;
 };
 
 } // namespace puzzles

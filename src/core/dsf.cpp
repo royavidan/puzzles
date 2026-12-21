@@ -1,5 +1,4 @@
 #include "puzzles/dsf.hpp"
-#include "puzzles.h"
 
 #include <algorithm>
 #include <cassert>
@@ -164,39 +163,3 @@ void DisjointSet::merge_flip(int n1, int n2, bool inverse)
 }
 
 } // namespace puzzles
-
-/* C ABI bridge for legacy C games */
-struct DSF {
-    puzzles::DisjointSet impl;
-    DSF(int size, puzzles::DisjointSet::Mode mode) : impl(size, mode) {}
-};
-
-extern "C" {
-
-DSF *dsf_new(int size) { return new DSF(size, puzzles::DisjointSet::Mode::Standard); }
-DSF *dsf_new_flip(int size) { return new DSF(size, puzzles::DisjointSet::Mode::TrackFlip); }
-DSF *dsf_new_min(int size) { return new DSF(size, puzzles::DisjointSet::Mode::TrackMin); }
-void dsf_reinit(DSF *dsf) { dsf->impl.reinit(); }
-void dsf_copy(DSF *to, DSF *from) {
-    assert(to->impl.size() == from->impl.size() && "Mismatch in dsf_copy");
-    assert(!to->impl.has_flip() || from->impl.has_flip());
-    assert(!to->impl.has_min() || from->impl.has_min());
-    to->impl = from->impl;
-}
-void dsf_free(DSF *dsf) { delete dsf; }
-int dsf_canonify(DSF *dsf, int n) { return dsf->impl.canonify(n); }
-void dsf_merge(DSF *dsf, int n1, int n2) { dsf->impl.merge(n1, n2); }
-bool dsf_equivalent(DSF *dsf, int n1, int n2) { return dsf->impl.equivalent(n1, n2); }
-int dsf_size(DSF *dsf, int n) { return dsf->impl.component_size(n); }
-int dsf_canonify_flip(DSF *dsf, int n, bool *inverse) {
-    bool inv = false;
-    int r = dsf->impl.canonify_flip(n, inv);
-    *inverse = inv;
-    return r;
-}
-void dsf_merge_flip(DSF *dsf, int n1, int n2, bool inverse) {
-    dsf->impl.merge_flip(n1, n2, inverse);
-}
-int dsf_minimal(DSF *dsf, int n) { return dsf->impl.minimal(n); }
-
-} // extern "C"

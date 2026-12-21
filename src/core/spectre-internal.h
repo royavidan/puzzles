@@ -1,4 +1,8 @@
+#include <memory>
+#include <vector>
+
 #include "spectre.h"
+#include "puzzles/random.hpp"
 
 /*
  * List macro of the names for hexagon types, which will be reused all
@@ -9,9 +13,6 @@
  */
 #define HEX_LETTERS(Z) Z(G) Z(D) Z(J) Z(L) Z(X) Z(P) Z(S) Z(F) Z(Y)
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 typedef enum Hex {
     #define HEX_ENUM_DECL(x) HEX_##x,
@@ -59,56 +60,36 @@ struct Possibility {
  * at random, based on a table of what metatiles each type can
  * possibly be part of, at what index.
  */
-typedef struct HexCoord {
+struct HexCoord {
     int index; /* index within that tile, or -1 if not yet known */
     Hex type;  /* type of this hexagon */
-} HexCoord;
+};
 
-typedef struct SpectreCoords {
-    int index;       /* index of Spectre within the order-0 hexagon */
-    HexCoord *c;
-    size_t nc, csize;
+struct SpectreCoords {
+    int index = 0;       /* index of Spectre within the order-0 hexagon */
+    std::vector<HexCoord> c;
 
     /* Used by spectre-test to four-colour output tilings, and
      * maintained unconditionally because it's easier than making it
      * conditional */
-    unsigned char hex_colour, prev_hex_colour, incoming_hex_edge;
-} SpectreCoords;
-
-SpectreCoords *spectre_coords_new(void);
-void spectre_coords_free(SpectreCoords *hc);
-void spectre_coords_make_space(SpectreCoords *hc, size_t size);
-SpectreCoords *spectre_coords_copy(SpectreCoords *hc_in);
+    unsigned char hex_colour = 0, prev_hex_colour = 0, incoming_hex_edge = 0;
+};
 
 /*
  * Coordinate system for locating Spectres in the plane.
- *
- * The 'Point' structure represents a single point by means of an
- * integer linear combination of {1, d, d^2, d^3}, where d is the
- * complex number exp(i pi/6) representing 1/12 of a turn about the
- * origin.
- *
- * The 'Spectre' structure represents an entire Spectre in a tiling,
- * giving both the locations of all of its vertices and its
- * combinatorial coordinates. It also contains a linked-list pointer,
- * used during breadth-first search to generate all the Spectres in an
- * area.
  */
 typedef struct Point {
     int coeffs[4];
 } Point;
-typedef struct Spectre Spectre;
+
 struct Spectre {
-    Point vertices[14];
-    SpectreCoords *sc;
-    Spectre *next; /* used in breadth-first search */
+    Point vertices[14]{};
+    SpectreCoords sc;
+    Spectre *next = nullptr; /* used in breadth-first search */
+
+    /* Fill in all the coordinates of a Spectre starting from any single edge */
+    void place(Point u, Point v, int index_of_u);
 };
-
-/* Fill in all the coordinates of a Spectre starting from any single edge */
-void spectre_place(Spectre *spec, Point u, Point v, int index_of_u);
-
-/* Free a Spectre and its contained coordinates */
-void spectre_free(Spectre *spec);
 
 /*
  * A Point is really a complex number, so we can add, subtract and
@@ -218,36 +199,30 @@ static inline Point point_rot(int s)
  * the target area (and therefore the search should continue exploring
  * its neighbours).
  */
-typedef struct SpectreContext {
-    random_state *rs;
-    bool must_free_rs;
-    Point start_vertices[2]; /* vertices 0,1 of the starting Spectre */
-    int orientation;         /* orientation to put in SpectrePatchParams */
-    SpectreCoords *prototype;
-} SpectreContext;
+struct SpectreContext {
+    random_state *rs = nullptr;
+    std::unique_ptr<puzzles::RandomState> owned_rs;
+    Point start_vertices[2]{}; /* vertices 0,1 of the starting Spectre */
+    int orientation = 0;       /* orientation to put in SpectrePatchParams */
+    SpectreCoords prototype;
 
-void spectrectx_init_random(SpectreContext *ctx, random_state *rs);
-void spectrectx_init_from_params(
-    SpectreContext *ctx, const struct SpectrePatchParams *ps);
-void spectrectx_cleanup(SpectreContext *ctx);
-SpectreCoords *spectrectx_initial_coords(SpectreContext *ctx);
-void spectrectx_extend_coords(SpectreContext *ctx, SpectreCoords *hc,
-                              size_t n);
-void spectrectx_step(SpectreContext *ctx, SpectreCoords *sc,
-                     unsigned edge, unsigned *outedge);
-void spectrectx_generate(SpectreContext *ctx,
-                         bool (*callback)(void *cbctx, const Spectre *spec),
-                         void *cbctx);
+    explicit SpectreContext(random_state *rs);
+    explicit SpectreContext(const SpectrePatchParams &ps);
 
-/* For spectre-test to directly generate a tiling of hexes */
-void spectrectx_step_hex(SpectreContext *ctx, SpectreCoords *sc,
-                         size_t depth, unsigned edge, unsigned *outedge);
+    SpectreCoords initial_coords() const { return prototype; }
+    void extend_coords(SpectreCoords &sc, size_t n);
+    void step(SpectreCoords &sc, unsigned edge, unsigned *outedge);
+    void step_hex(SpectreCoords &sc, size_t depth, unsigned edge, unsigned *outedge);
+    std::unique_ptr<Spectre> initial_spectre() const;
+    std::unique_ptr<Spectre> adjacent_spectre(const Spectre &src_spec,
+                                              unsigned src_edge,
+                                              unsigned *dst_edge);
+    void generate(bool (*callback)(void *cbctx, const Spectre *spec),
+                  void *cbctx);
 
-/* Subroutines that step around the tiling specified by a SpectreCtx,
- * delivering both plane and combinatorial coordinates as they go */
-Spectre *spectre_initial(SpectreContext *ctx);
-Spectre *spectre_adjacent(SpectreContext *ctx, const Spectre *src_spec,
-                          unsigned src_edge, unsigned *dst_edge);
+  private:
+    void set_start_vertices(int orientation);
+};
 
 /* For extracting the point coordinates */
 typedef struct Coord {
@@ -330,6 +305,3 @@ static inline int coord_cmp(Coord a, Coord b)
     return coord_sign(coord_sub(a, b));
 }
 
-#ifdef __cplusplus
-}
-#endif

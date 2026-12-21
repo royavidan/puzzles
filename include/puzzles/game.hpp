@@ -5,6 +5,7 @@
 #include "puzzles/drawing.hpp"
 #include "puzzles/random.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -44,6 +45,23 @@ struct RGB {
     float r = 0.0f;
     float g = 0.0f;
     float b = 0.0f;
+};
+
+struct PresetMenu;
+
+struct PresetMenuEntry {
+    std::string title;
+    std::unique_ptr<GameParams> params;
+    std::unique_ptr<PresetMenu> submenu;
+    int id = 0;
+};
+
+struct PresetMenu {
+    std::vector<PresetMenuEntry> entries;
+
+    PresetMenu *add_submenu(std::string title);
+    void add_preset(std::string title, std::unique_ptr<GameParams> params);
+    GameParams *lookup_by_id(int id);
 };
 
 struct Preset {
@@ -122,7 +140,30 @@ struct MoveResult {
     static MoveResult no_effect() { return {Kind::NoEffect, {}}; }
     static MoveResult unused() { return {Kind::Unused, {}}; }
     static MoveResult move(std::string s) { return {Kind::Move, std::move(s)}; }
+
+    static MoveResult from_legacy(char *r) {
+        if (r == MOVE_UI_UPDATE) return ui_update();
+        if (r == MOVE_NO_EFFECT) return no_effect();
+        if (r == MOVE_UNUSED) return unused();
+        if (r == nullptr) return none();
+        std::string s(r);
+        delete[] r;
+        return move(std::move(s));
+    }
 };
+
+inline std::vector<int> domino_layout_vec(int w, int h, Random rs) {
+    int *raw = ::domino_layout(w, h, rs.raw());
+    std::vector<int> out(raw, raw + static_cast<std::size_t>(w * h));
+    delete[] raw;
+    return out;
+}
+
+inline std::string format_g(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%g", v);
+    return std::string(buf);
+}
 
 class Game {
 public:
@@ -144,7 +185,7 @@ public:
 
     // Parameters & presets
     virtual bool has_preset_menu() const { return false; }
-    virtual struct ::preset_menu *preset_menu() const { return nullptr; }
+    virtual std::unique_ptr<PresetMenu> preset_menu() const { return nullptr; }
     virtual std::unique_ptr<GameParams> default_params() const = 0;
     virtual std::vector<Preset> presets() const { return {}; }
     virtual void decode_params(GameParams &params, std::string_view str) const = 0;
@@ -229,13 +270,13 @@ public:
 namespace detail {
 
 inline char *dup_std_string(const std::string &s) {
-    char *out = snewn(s.size() + 1, char);
+    char *out = new char[s.size() + 1];
     std::memcpy(out, s.c_str(), s.size() + 1);
     return out;
 }
 
 inline config_item *to_c_config(const std::vector<ConfigField> &fields) {
-    config_item *ret = snewn(fields.size() + 1, config_item);
+    auto *ret = new config_item[fields.size() + 1]{};
     for (std::size_t i = 0; i < fields.size(); ++i) {
         ret[i].name = fields[i].name;
         ret[i].kw = fields[i].kw;
