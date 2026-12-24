@@ -239,8 +239,15 @@ var prefs_load_callback;
 var gametypelist = document.getElementById("gametype");
 var gametypesubmenus = [gametypelist];
 
-// C entry point for miscellaneous events.
+// State for the "Recent" game types submenu (LRU up to 5 entries, persisted
+// per game in localStorage).
+var RECENT_TYPES_MAX = 5;
+var recent_types_submenu_item = null;
+var recent_types_list = null;
+
+// C entry points for miscellaneous events and selecting a recent type.
 var command;
+var select_params;
 
 // The <form> encapsulating the menus.  Used by
 // js_get_selected_preset() and js_select_preset().
@@ -404,6 +411,82 @@ function set_capture(element, event) {
     }
 }
 
+function recent_types_storage_key() {
+    return location.pathname + " recent_types";
+}
+
+function load_recent_types() {
+    try {
+        var raw = localStorage.getItem(recent_types_storage_key());
+        if (!raw) return [];
+        var parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        var out = [];
+        for (var i = 0; i < parsed.length && out.length < RECENT_TYPES_MAX; i++) {
+            var entry = parsed[i];
+            if (entry && typeof entry.params === "string" &&
+                typeof entry.label === "string") {
+                out.push({ params: entry.params, label: entry.label });
+            }
+        }
+        return out;
+    } catch (error) {
+        console.warn(error);
+        return [];
+    }
+}
+
+function save_recent_types(list) {
+    try {
+        localStorage.setItem(recent_types_storage_key(), JSON.stringify(list));
+    } catch (error) {
+        console.warn(error);
+    }
+}
+
+function render_recent_types(list) {
+    if (recent_types_list === null || recent_types_submenu_item === null)
+        return;
+    while (recent_types_list.firstChild)
+        recent_types_list.removeChild(recent_types_list.firstChild);
+
+    if (list.length === 0) {
+        recent_types_submenu_item.style.display = "none";
+        return;
+    }
+
+    recent_types_submenu_item.style.display = "";
+    for (var i = 0; i < list.length; i++) {
+        (function(entry) {
+            var item = document.createElement("li");
+            var button = document.createElement("button");
+            button.type = "button";
+            var tick = document.createElement("span");
+            tick.className = "tick";
+            button.appendChild(tick);
+            button.appendChild(document.createTextNode(" " + entry.label));
+            button.onclick = function(event) {
+                if (dlg_dimmer === null) {
+                    select_params(entry.params);
+                }
+            };
+            item.appendChild(button);
+            recent_types_list.appendChild(item);
+        })(list[i]);
+    }
+}
+
+function record_recent_type(params, label) {
+    var list = load_recent_types();
+    var updated = [{ params: params, label: label }];
+    for (var i = 0; i < list.length && updated.length < RECENT_TYPES_MAX; i++) {
+        if (list[i].params !== params)
+            updated.push(list[i]);
+    }
+    save_recent_types(updated);
+    render_recent_types(updated);
+}
+
 // Init function called early in main().
 function initPuzzle() {
     // Construct the off-screen canvas used for double buffering.
@@ -497,6 +580,7 @@ function initPuzzle() {
     // Mostly those are button presses, but there's also one for the
     // game-type dropdown having been changed.
     command = Module.cwrap('command', 'void', ['number']);
+    select_params = Module.cwrap('select_params', 'void', ['string']);
 
     // Event handlers for buttons and things, which call command().
     if (specific_button) specific_button.onclick = function(event) {
@@ -1645,7 +1729,7 @@ async function createWasm() {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 65536 && ptr < 76481;
+      var useCache = maxBytesToRead == null && ptr >= 65536 && ptr < 76533;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -2388,6 +2472,22 @@ async function createWasm() {
   function _js_init_puzzle() {
           initPuzzle();
       }
+  function _js_init_recent_submenu(menuid) {
+          var item = document.createElement("li");
+          var label = document.createElement("div");
+          var tick = document.createElement("span");
+          tick.className = "tick";
+          label.appendChild(tick);
+          label.tabIndex = 0;
+          label.appendChild(document.createTextNode(" Recent"));
+          item.appendChild(label);
+          var submenu = document.createElement("ul");
+          label.appendChild(submenu);
+          gametypesubmenus[menuid].appendChild(item);
+          recent_types_submenu_item = item;
+          recent_types_list = submenu;
+          render_recent_types(load_recent_types());
+      }
   function _js_load_prefs(me) {
           function load_prefs_from_string(prefsdata) {
               if (prefsdata !== undefined && prefsdata !== null) {
@@ -2416,6 +2516,9 @@ async function createWasm() {
       }
   function _js_post_init() {
           post_init();
+      }
+  function _js_record_recent_type(params_ptr, label_ptr) {
+          record_recent_type(UTF8ToString(params_ptr), UTF8ToString(label_ptr));
       }
   function _js_remove_solve_button() {
           if (solve_button === null) return;
@@ -3070,8 +3173,6 @@ function checkIncomingModuleAPI() {
 }
 
 // Imports from the Wasm binary.
-var _malloc = Module['_malloc'] = makeInvalidEarlyAccess('_malloc');
-var _free = Module['_free'] = makeInvalidEarlyAccess('_free');
 var _timer_callback = Module['_timer_callback'] = makeInvalidEarlyAccess('_timer_callback');
 var _rescale_puzzle = Module['_rescale_puzzle'] = makeInvalidEarlyAccess('_rescale_puzzle');
 var _resize_puzzle = Module['_resize_puzzle'] = makeInvalidEarlyAccess('_resize_puzzle');
@@ -3080,6 +3181,7 @@ var _mousedown = Module['_mousedown'] = makeInvalidEarlyAccess('_mousedown');
 var _mouseup = Module['_mouseup'] = makeInvalidEarlyAccess('_mouseup');
 var _mousemove = Module['_mousemove'] = makeInvalidEarlyAccess('_mousemove');
 var _key = Module['_key'] = makeInvalidEarlyAccess('_key');
+var _select_params = Module['_select_params'] = makeInvalidEarlyAccess('_select_params');
 var _dlg_return_sval = Module['_dlg_return_sval'] = makeInvalidEarlyAccess('_dlg_return_sval');
 var _dlg_return_ival = Module['_dlg_return_ival'] = makeInvalidEarlyAccess('_dlg_return_ival');
 var _command = Module['_command'] = makeInvalidEarlyAccess('_command');
@@ -3094,6 +3196,8 @@ var _fflush = makeInvalidEarlyAccess('_fflush');
 var _emscripten_stack_get_end = makeInvalidEarlyAccess('_emscripten_stack_get_end');
 var _emscripten_stack_get_base = makeInvalidEarlyAccess('_emscripten_stack_get_base');
 var _strerror = makeInvalidEarlyAccess('_strerror');
+var _malloc = Module['_malloc'] = makeInvalidEarlyAccess('_malloc');
+var _free = Module['_free'] = makeInvalidEarlyAccess('_free');
 var _setThrew = makeInvalidEarlyAccess('_setThrew');
 var _emscripten_stack_init = makeInvalidEarlyAccess('_emscripten_stack_init');
 var _emscripten_stack_get_free = makeInvalidEarlyAccess('_emscripten_stack_get_free');
@@ -3105,8 +3209,6 @@ var __indirect_function_table = makeInvalidEarlyAccess('__indirect_function_tabl
 var wasmMemory = makeInvalidEarlyAccess('wasmMemory');
 
 function assignWasmExports(wasmExports) {
-  assert(typeof wasmExports['malloc'] !== 'undefined', 'missing Wasm export: malloc');
-  assert(typeof wasmExports['free'] !== 'undefined', 'missing Wasm export: free');
   assert(typeof wasmExports['timer_callback'] !== 'undefined', 'missing Wasm export: timer_callback');
   assert(typeof wasmExports['rescale_puzzle'] !== 'undefined', 'missing Wasm export: rescale_puzzle');
   assert(typeof wasmExports['resize_puzzle'] !== 'undefined', 'missing Wasm export: resize_puzzle');
@@ -3115,6 +3217,7 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports['mouseup'] !== 'undefined', 'missing Wasm export: mouseup');
   assert(typeof wasmExports['mousemove'] !== 'undefined', 'missing Wasm export: mousemove');
   assert(typeof wasmExports['key'] !== 'undefined', 'missing Wasm export: key');
+  assert(typeof wasmExports['select_params'] !== 'undefined', 'missing Wasm export: select_params');
   assert(typeof wasmExports['dlg_return_sval'] !== 'undefined', 'missing Wasm export: dlg_return_sval');
   assert(typeof wasmExports['dlg_return_ival'] !== 'undefined', 'missing Wasm export: dlg_return_ival');
   assert(typeof wasmExports['command'] !== 'undefined', 'missing Wasm export: command');
@@ -3129,6 +3232,8 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports['emscripten_stack_get_end'] !== 'undefined', 'missing Wasm export: emscripten_stack_get_end');
   assert(typeof wasmExports['emscripten_stack_get_base'] !== 'undefined', 'missing Wasm export: emscripten_stack_get_base');
   assert(typeof wasmExports['strerror'] !== 'undefined', 'missing Wasm export: strerror');
+  assert(typeof wasmExports['malloc'] !== 'undefined', 'missing Wasm export: malloc');
+  assert(typeof wasmExports['free'] !== 'undefined', 'missing Wasm export: free');
   assert(typeof wasmExports['setThrew'] !== 'undefined', 'missing Wasm export: setThrew');
   assert(typeof wasmExports['emscripten_stack_init'] !== 'undefined', 'missing Wasm export: emscripten_stack_init');
   assert(typeof wasmExports['emscripten_stack_get_free'] !== 'undefined', 'missing Wasm export: emscripten_stack_get_free');
@@ -3137,8 +3242,6 @@ function assignWasmExports(wasmExports) {
   assert(typeof wasmExports['emscripten_stack_get_current'] !== 'undefined', 'missing Wasm export: emscripten_stack_get_current');
   assert(typeof wasmExports['memory'] !== 'undefined', 'missing Wasm export: memory');
   assert(typeof wasmExports['__indirect_function_table'] !== 'undefined', 'missing Wasm export: __indirect_function_table');
-  _malloc = Module['_malloc'] = createExportWrapper('malloc', wasmExports['malloc'], 1);
-  _free = Module['_free'] = createExportWrapper('free', wasmExports['free'], 1);
   _timer_callback = Module['_timer_callback'] = createExportWrapper('timer_callback', wasmExports['timer_callback'], 1);
   _rescale_puzzle = Module['_rescale_puzzle'] = createExportWrapper('rescale_puzzle', wasmExports['rescale_puzzle'], 0);
   _resize_puzzle = Module['_resize_puzzle'] = createExportWrapper('resize_puzzle', wasmExports['resize_puzzle'], 2);
@@ -3147,6 +3250,7 @@ function assignWasmExports(wasmExports) {
   _mouseup = Module['_mouseup'] = createExportWrapper('mouseup', wasmExports['mouseup'], 3);
   _mousemove = Module['_mousemove'] = createExportWrapper('mousemove', wasmExports['mousemove'], 3);
   _key = Module['_key'] = createExportWrapper('key', wasmExports['key'], 6);
+  _select_params = Module['_select_params'] = createExportWrapper('select_params', wasmExports['select_params'], 1);
   _dlg_return_sval = Module['_dlg_return_sval'] = createExportWrapper('dlg_return_sval', wasmExports['dlg_return_sval'], 2);
   _dlg_return_ival = Module['_dlg_return_ival'] = createExportWrapper('dlg_return_ival', wasmExports['dlg_return_ival'], 2);
   _command = Module['_command'] = createExportWrapper('command', wasmExports['command'], 1);
@@ -3161,6 +3265,8 @@ function assignWasmExports(wasmExports) {
   _emscripten_stack_get_end = wasmExports['emscripten_stack_get_end'];
   _emscripten_stack_get_base = wasmExports['emscripten_stack_get_base'];
   _strerror = createExportWrapper('strerror', wasmExports['strerror'], 1);
+  _malloc = Module['_malloc'] = createExportWrapper('malloc', wasmExports['malloc'], 1);
+  _free = Module['_free'] = createExportWrapper('free', wasmExports['free'], 1);
   _setThrew = createExportWrapper('setThrew', wasmExports['setThrew'], 2);
   _emscripten_stack_init = wasmExports['emscripten_stack_init'];
   _emscripten_stack_get_free = wasmExports['emscripten_stack_get_free'];
@@ -3265,9 +3371,13 @@ var wasmImports = {
   /** @export */
   js_init_puzzle: _js_init_puzzle,
   /** @export */
+  js_init_recent_submenu: _js_init_recent_submenu,
+  /** @export */
   js_load_prefs: _js_load_prefs,
   /** @export */
   js_post_init: _js_post_init,
+  /** @export */
+  js_record_recent_type: _js_record_recent_type,
   /** @export */
   js_remove_solve_button: _js_remove_solve_button,
   /** @export */
