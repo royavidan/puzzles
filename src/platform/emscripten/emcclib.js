@@ -55,6 +55,19 @@ mergeInto(LibraryManager.library, {
     },
 
     /*
+     * bool js_get_dark_mode(void);
+     *
+     * Return 1 if dark theme is currently enabled in localStorage, 0 otherwise.
+     */
+    js_get_dark_mode: function() {
+        try {
+            return localStorage.getItem("puzzles_dark_theme") === "1" ? 1 : 0;
+        } catch (e) {
+            return 0;
+        }
+    },
+
+    /*
      * void js_remove_type_dropdown(void);
      *
      * Get rid of the drop-down list on the web page for selecting
@@ -139,6 +152,39 @@ mergeInto(LibraryManager.library, {
         var toret = gametypesubmenus.length;
         gametypesubmenus.push(submenu);
         return toret;
+    },
+
+    /*
+     * void js_init_recent_submenu(int menuid);
+     *
+     * Add the "Recent" submenu to the given Type menu (placed before
+     * "Custom...") and populate it from localStorage.
+     */
+    js_init_recent_submenu: function(menuid) {
+        var item = document.createElement("li");
+        var label = document.createElement("div");
+        var tick = document.createElement("span");
+        tick.className = "tick";
+        label.appendChild(tick);
+        label.tabIndex = 0;
+        label.appendChild(document.createTextNode(" Recent"));
+        item.appendChild(label);
+        var submenu = document.createElement("ul");
+        label.appendChild(submenu);
+        gametypesubmenus[menuid].appendChild(item);
+        recent_types_submenu_item = item;
+        recent_types_list = submenu;
+        render_recent_types(load_recent_types());
+    },
+
+    /*
+     * void js_record_recent_type(const char *params, const char *label);
+     *
+     * Record a chosen game type in the 5-entry LRU list in localStorage
+     * and refresh the "Recent" submenu.
+     */
+    js_record_recent_type: function(params_ptr, label_ptr) {
+        record_recent_type(UTF8ToString(params_ptr), UTF8ToString(label_ptr));
     },
 
     /*

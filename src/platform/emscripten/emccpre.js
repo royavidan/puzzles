@@ -155,8 +155,16 @@ var prefs_load_callback;
 var gametypelist = document.getElementById("gametype");
 var gametypesubmenus = [gametypelist];
 
-// C entry point for miscellaneous events.
+// State for the "Recent" game types submenu (LRU up to 5 entries, persisted
+// per game in localStorage).
+var RECENT_TYPES_MAX = 5;
+var recent_types_submenu_item = null;
+var recent_types_list = null;
+
+// C entry points for miscellaneous events and selecting a recent type.
 var command;
+var select_params;
+var set_dark_mode;
 
 // The <form> encapsulating the menus.  Used by
 // js_get_selected_preset() and js_select_preset().
@@ -178,6 +186,7 @@ var redo_button = document.getElementById("redo");
 var solve_button = document.getElementById("solve");
 var save_button = document.getElementById("save");
 var load_button = document.getElementById("load");
+var darkmode_button = document.getElementById("darkmode");
 
 // A div element enclosing both the puzzle and its status bar, used
 // for positioning the resize handle.
@@ -320,6 +329,82 @@ function set_capture(element, event) {
     }
 }
 
+function recent_types_storage_key() {
+    return location.pathname + " recent_types";
+}
+
+function load_recent_types() {
+    try {
+        var raw = localStorage.getItem(recent_types_storage_key());
+        if (!raw) return [];
+        var parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        var out = [];
+        for (var i = 0; i < parsed.length && out.length < RECENT_TYPES_MAX; i++) {
+            var entry = parsed[i];
+            if (entry && typeof entry.params === "string" &&
+                typeof entry.label === "string") {
+                out.push({ params: entry.params, label: entry.label });
+            }
+        }
+        return out;
+    } catch (error) {
+        console.warn(error);
+        return [];
+    }
+}
+
+function save_recent_types(list) {
+    try {
+        localStorage.setItem(recent_types_storage_key(), JSON.stringify(list));
+    } catch (error) {
+        console.warn(error);
+    }
+}
+
+function render_recent_types(list) {
+    if (recent_types_list === null || recent_types_submenu_item === null)
+        return;
+    while (recent_types_list.firstChild)
+        recent_types_list.removeChild(recent_types_list.firstChild);
+
+    if (list.length === 0) {
+        recent_types_submenu_item.style.display = "none";
+        return;
+    }
+
+    recent_types_submenu_item.style.display = "";
+    for (var i = 0; i < list.length; i++) {
+        (function(entry) {
+            var item = document.createElement("li");
+            var button = document.createElement("button");
+            button.type = "button";
+            var tick = document.createElement("span");
+            tick.className = "tick";
+            button.appendChild(tick);
+            button.appendChild(document.createTextNode(" " + entry.label));
+            button.onclick = function(event) {
+                if (dlg_dimmer === null) {
+                    select_params(entry.params);
+                }
+            };
+            item.appendChild(button);
+            recent_types_list.appendChild(item);
+        })(list[i]);
+    }
+}
+
+function record_recent_type(params, label) {
+    var list = load_recent_types();
+    var updated = [{ params: params, label: label }];
+    for (var i = 0; i < list.length && updated.length < RECENT_TYPES_MAX; i++) {
+        if (list[i].params !== params)
+            updated.push(list[i]);
+    }
+    save_recent_types(updated);
+    render_recent_types(updated);
+}
+
 // Init function called early in main().
 function initPuzzle() {
     // Construct the off-screen canvas used for double buffering.
@@ -413,6 +498,7 @@ function initPuzzle() {
     // Mostly those are button presses, but there's also one for the
     // game-type dropdown having been changed.
     command = Module.cwrap('command', 'void', ['number']);
+    select_params = Module.cwrap('select_params', 'void', ['string']);
 
     // Event handlers for buttons and things, which call command().
     if (specific_button) specific_button.onclick = function(event) {
@@ -450,6 +536,25 @@ function initPuzzle() {
         if (dlg_dimmer === null)
             command(10);
     };
+    set_dark_mode = Module.cwrap('set_dark_mode', 'void', ['number']);
+    if (darkmode_button) {
+        var update_dark_button = function(is_dark) {
+            darkmode_button.textContent = is_dark ? "Light theme" : "Dark theme";
+        };
+        update_dark_button(
+            document.documentElement.classList.contains("dark-theme"));
+        darkmode_button.onclick = function(event) {
+            var is_dark = document.documentElement.classList.toggle("dark-theme");
+            try {
+                localStorage.setItem("puzzles_dark_theme", is_dark ? "1" : "0");
+            } catch (e) {
+                // Ignore storage errors (e.g. private browsing).
+            }
+            update_dark_button(is_dark);
+            set_dark_mode(is_dark ? 1 : 0);
+            onscreen_canvas.focus();
+        };
+    }
 
     // 'number' is used for C pointers
     var get_save_file = Module.cwrap('get_save_file', 'number', []);

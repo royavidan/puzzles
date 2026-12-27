@@ -216,6 +216,54 @@ static std::optional<std::string> prefs_tmp_path(const game *game)
     return prefs_path_general(game, ".conf.tmp");
 }
 
+static std::optional<std::string> dark_theme_path(void)
+{
+    auto dir = prefs_dir();
+    if (!dir)
+        return std::nullopt;
+    return *dir + "/dark_theme.conf";
+}
+
+static bool load_dark_mode(void)
+{
+    auto path = dark_theme_path();
+    if (!path)
+        return false;
+    FILE *fp = fopen(path->c_str(), "r");
+    if (!fp)
+        return false;
+    int ch = fgetc(fp);
+    fclose(fp);
+    return ch == '1';
+}
+
+static void save_dark_mode(bool dark)
+{
+    auto dir = prefs_dir();
+    auto path = dark_theme_path();
+    if (!dir || !path)
+        return;
+    mkdir(dir->c_str(), 0777);
+    FILE *fp = fopen(path->c_str(), "w");
+    if (!fp)
+        return;
+    fputs(dark ? "1\n" : "0\n", fp);
+    fclose(fp);
+}
+
+static void apply_osx_dark_appearance(NSWindow *win, bool dark)
+{
+#if defined(MAC_OS_X_VERSION_10_14) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_14
+    if (@available(macOS 10.14, *)) {
+        NSAppearanceName name = dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;
+        [win setAppearance:[NSAppearance appearanceNamed:name]];
+    }
+#else
+    (void)win;
+    (void)dark;
+#endif
+}
+
 static void load_prefs(midend *me)
 {
     const game *game = me->which_game();
@@ -585,6 +633,8 @@ struct frontend : public puzzles::DrawingBackend {
 - (void)setStatusLine:(const char *)text;
 - (void)resizeForNewGameParams;
 - (void)updateTypeMenuTick;
+- (void)rebuildColours;
+- (void)applyDarkTheme:(BOOL)dark;
 @end
 
 @implementation MyImageView
@@ -695,6 +745,10 @@ struct frontend : public puzzles::DrawingBackend {
 
     me = new puzzles::Midend(&fe, ourgame, &fe);
     load_prefs(me);
+    bool dark = load_dark_mode();
+    me->set_dark_mode(dark);
+    fe.colours = NULL;
+    fe.ncolours = 0;
 
     /*
      * If we ever need to open a fresh window using a provided game
@@ -738,20 +792,8 @@ struct frontend : public puzzles::DrawingBackend {
 	    defer:YES];
     [self setTitle:[NSString stringWithUTF8String:ourgame->name()]];
 
-    {
-	float *colours;
-	int i, ncolours;
-
-	colours = me->colours( &ncolours);
-	fe.ncolours = ncolours;
-	fe.colours = new NSColor *[ncolours];
-
-	for (i = 0; i < ncolours; i++) {
-	    fe.colours[i] = [[NSColor colorWithDeviceRed:colours[i*3]
-			      green:colours[i*3+1] blue:colours[i*3+2]
-			      alpha:1.0] retain];
-	}
-    }
+    [self rebuildColours];
+    apply_osx_dark_appearance(self, dark);
 
     [self setupContentView];
     if (status)
@@ -982,6 +1024,10 @@ struct frontend : public puzzles::DrawingBackend {
 		me->can_format_as_text_now() ? YES : NO);
     else if ([item action] == @selector(solveGame:))
 	return (ourgame->can_solve() ? YES : NO);
+    else if ([item action] == @selector(toggleDarkTheme:)) {
+	[item setState:(me->is_dark_mode() ? NSOnState : NSOffState)];
+	return YES;
+    }
     else
 	return [super validateMenuItem:item];
 }
@@ -1427,6 +1473,50 @@ struct frontend : public puzzles::DrawingBackend {
 - (void)preferences:(id)sender
 {
     [self startConfigureSheet:CFG_PREFS];
+}
+
+- (void)rebuildColours
+{
+    if (fe.colours) {
+        for (int i = 0; i < fe.ncolours; i++)
+            [fe.colours[i] release];
+        delete[] fe.colours;
+        fe.colours = NULL;
+        fe.ncolours = 0;
+    }
+
+    int ncolours;
+    float *colours = me->colours(&ncolours);
+    fe.ncolours = ncolours;
+    fe.colours = new NSColor *[ncolours];
+
+    for (int i = 0; i < ncolours; i++) {
+        fe.colours[i] = [[NSColor colorWithDeviceRed:colours[i*3]
+                          green:colours[i*3+1] blue:colours[i*3+2]
+                          alpha:1.0] retain];
+    }
+    delete[] colours;
+}
+
+- (void)applyDarkTheme:(BOOL)dark
+{
+    me->set_dark_mode(dark ? true : false);
+    [self rebuildColours];
+    apply_osx_dark_appearance(self, dark ? true : false);
+    me->force_redraw();
+    [fe.view setNeedsDisplay:YES];
+}
+
+- (void)toggleDarkTheme:(id)sender
+{
+    bool dark = !me->is_dark_mode();
+    save_dark_mode(dark);
+    NSArray *windows = [app windows];
+    for (NSUInteger i = 0; i < [windows count]; i++) {
+        id win = [windows objectAtIndex:i];
+        if ([win isKindOfClass:[GameWindow class]])
+            [(GameWindow *)win applyDarkTheme:(dark ? YES : NO)];
+    }
 }
 
 - (void)sheetEndWithStatus:(bool)update
@@ -1888,6 +1978,7 @@ int main(int argc, char **argv)
     newitem(menu, "Solve", "S-s", NULL, @selector(solveGame:));
     [menu addItem:[NSMenuItem separatorItem]];
     newitem(menu, "Preferences", "", NULL, @selector(preferences:));
+    newitem(menu, "Dark Theme", "", NULL, @selector(toggleDarkTheme:));
 
     menu = newsubmenu([app mainMenu], "Type");
     typemenu = menu;

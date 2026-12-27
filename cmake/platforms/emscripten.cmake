@@ -39,6 +39,10 @@ set(emcc_export_list
   _timer_callback
   # Callback from button presses in the UI outside the canvas
   _command
+  # Callback when a recent game type is selected
+  _select_params
+  # Callback when dark theme is toggled
+  _set_dark_mode
   # Text-formatting for copying to clipboard
   _get_text_format
   _free_text_format

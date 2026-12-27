@@ -1,5 +1,8 @@
-set(CMAKE_OSX_DEPLOYMENT_TARGET 10.6)
-find_program(HALIBUT halibut REQUIRED)
+set(CMAKE_OSX_DEPLOYMENT_TARGET 10.14)
+find_program(HALIBUT halibut)
+if(NOT HALIBUT)
+  message(WARNING "macOS Help HTML cannot be built (did not find halibut)")
+endif()
 set(CPACK_GENERATOR DragNDrop)
 set(CPACK_PACKAGE_FILE_NAME Puzzles)
 set(CPACK_DMG_VOLUME_NAME "Simon Tatham's Puzzle Collection")
@@ -41,23 +44,25 @@ function(build_platform_extras)
   target_link_libraries(puzzles common ${platform_gui_libs} ${platform_libs}
     "-framework Cocoa")
 
-  get_property(bundle_basename TARGET puzzles PROPERTY OUTPUT_NAME)
-  set(help_dir ${CMAKE_CURRENT_BINARY_DIR}/${bundle_basename}.app/Contents/Resources/Help)
-  message(${help_dir})
-  add_custom_command(OUTPUT ${help_dir}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${help_dir}
-    DEPENDS puzzles)
-  add_custom_command(OUTPUT ${help_dir}/index.html
-    COMMAND ${HALIBUT} --html
-    ${CMAKE_CURRENT_SOURCE_DIR}/osx-help.but
-    ${CMAKE_CURRENT_SOURCE_DIR}/puzzles.but
-    DEPENDS
-    ${help_dir}
-    ${CMAKE_CURRENT_SOURCE_DIR}/osx-help.but
-    ${CMAKE_CURRENT_SOURCE_DIR}/puzzles.but
-    WORKING_DIRECTORY ${help_dir})
-  add_custom_target(osx_help ALL
-    DEPENDS ${help_dir}/index.html)
+  if(HALIBUT)
+    get_property(bundle_basename TARGET puzzles PROPERTY OUTPUT_NAME)
+    set(help_dir ${CMAKE_CURRENT_BINARY_DIR}/${bundle_basename}.app/Contents/Resources/Help)
+    message(${help_dir})
+    add_custom_command(OUTPUT ${help_dir}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${help_dir}
+      DEPENDS puzzles)
+    add_custom_command(OUTPUT ${help_dir}/index.html
+      COMMAND ${HALIBUT} --html
+      ${CMAKE_CURRENT_SOURCE_DIR}/osx-help.but
+      ${CMAKE_CURRENT_SOURCE_DIR}/puzzles.but
+      DEPENDS
+      ${help_dir}
+      ${CMAKE_CURRENT_SOURCE_DIR}/osx-help.but
+      ${CMAKE_CURRENT_SOURCE_DIR}/puzzles.but
+      WORKING_DIRECTORY ${help_dir})
+    add_custom_target(osx_help ALL
+      DEPENDS ${help_dir}/index.html)
+  endif()
 
   install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/Puzzles.app
     USE_SOURCE_PERMISSIONS

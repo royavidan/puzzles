@@ -107,9 +107,27 @@ ${description_${name}}:\
 ${objective_${name}}\n")
   endforeach()
 
-  add_executable(puzzles ${PUZZLES_PLATFORM_DIR}/windows/windows.cpp ${PUZZLES_CORE_DIR}/list.cpp ${puzzle_sources})
+  file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/include/puzzles_combined)
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/include/puzzles_combined/gamedetails.h" "\
+/* #defines for puzzles combined VERSIONINFO */
+#define VERSIONINFO_GAMENAME \"Puzzles\"
+#define VERSIONINFO_GAMEDESC \"Simon Tatham's Portable Puzzle Collection\"
+#define VERSIONINFO_EXENAME \"puzzles\"
+#define VERSIONINFO_COPYRIGHT \"${COPYRIGHT_NOTICE}\"
+")
+
+  add_executable(puzzles
+    ${PUZZLES_PLATFORM_DIR}/windows/windows.cpp
+    ${PUZZLES_PLATFORM_DIR}/windows/puzzles.rc
+    ${PUZZLES_CORE_DIR}/list.cpp
+    ${puzzle_sources})
   target_compile_definitions(puzzles PRIVATE COMBINED)
-  target_include_directories(puzzles PRIVATE ${generated_include_dir})
+  if(EXISTS ${PUZZLES_PLATFORM_DIR}/windows/puzzles.ico)
+    target_compile_definitions(puzzles PRIVATE ICON_FILE=\"${PUZZLES_PLATFORM_DIR}/windows/puzzles.ico\")
+  endif()
+  target_include_directories(puzzles PRIVATE
+    ${generated_include_dir}
+    ${CMAKE_CURRENT_BINARY_DIR}/include/puzzles_combined)
   target_link_libraries(puzzles common ${platform_gui_libs} ${platform_libs})
   set_target_properties(puzzles PROPERTIES WIN32_EXECUTABLE ON)
 endfunction()

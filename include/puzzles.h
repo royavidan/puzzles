@@ -365,6 +365,8 @@ class Midend {
     void force_redraw();
     void redraw();
     float *colours(int *ncolours);
+    void set_dark_mode(bool dark);
+    bool is_dark_mode() const;
     void freeze_timer(float tprop);
     void timer(float tplus);
     PresetMenu *get_presets(int *id_limit);

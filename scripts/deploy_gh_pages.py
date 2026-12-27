@@ -86,9 +86,13 @@ def copy_site_assets(dest_dir: str) -> int:
         f.write("")
     copied += 1
 
-    # 2. Main index.html
+    # 2. Main index.html and favicon
     shutil.copy2(os.path.join(BUILD_WEB, "index.html"), os.path.join(dest_dir, "index.html"))
     copied += 1
+    fav_src = os.path.join(BUILD_WEB, "favicon.webp")
+    if os.path.isfile(fav_src):
+        shutil.copy2(fav_src, os.path.join(dest_dir, "favicon.webp"))
+        copied += 1
 
     # 3. Official puzzle .js and .wasm bundles at root (excluding nullgame)
     for ext in ("*.js", "*.wasm"):

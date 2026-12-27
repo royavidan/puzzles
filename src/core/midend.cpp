@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cctype>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -198,6 +199,7 @@ struct puzzles::Midend::Impl {
     void *game_id_change_notify_ctx = nullptr;
 
     bool one_key_shortcuts = true;
+    bool dark_mode = false;
 };
 
 using MidendImpl = puzzles::Midend::Impl;
@@ -1596,11 +1598,100 @@ static void midend_timer(MidendImpl *me, float tplus) {
     midend_set_timer(me);
 }
 
+static float srgb_to_linear(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float linear_to_srgb(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+static void oklab_to_linear_rgb(float L, float a, float b, float &r, float &g, float &bl) {
+    float l_ = L + 0.3963377774f * a + 0.2158037573f * b;
+    float m_ = L - 0.1055613458f * a - 0.0638541728f * b;
+    float s_ = L - 0.0894841775f * a - 1.2914855480f * b;
+
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+
+    r  = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
+    g  = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
+    bl = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
+}
+
+static void apply_dark_theme_colour(puzzles::RGB &col) {
+    float lr = srgb_to_linear(col.r);
+    float lg = srgb_to_linear(col.g);
+    float lb = srgb_to_linear(col.b);
+
+    float l = 0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb;
+    float m = 0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb;
+    float s = 0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb;
+
+    float l_ = std::cbrt(l);
+    float m_ = std::cbrt(m);
+    float s_ = std::cbrt(s);
+
+    float L = 0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_;
+    float A = 1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_;
+    float B = 0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_;
+
+    /*
+     * Perceptual lightness inversion:
+     * - Achromatic colors (background, grid, ink, bevels) invert cleanly from
+     *   [0, 1] -> [0.94, 0.22], so black ink becomes crisp off-white (#ececec)
+     *   and light grey background (~0.9) becomes comfortable charcoal (#262626).
+     * - Chromatic colors smoothly lift their floor to 0.45 while remaining
+     *   strictly monotonic in L, so saturated bright colors (e.g. yellow) stay
+     *   vivid and distinct without losing contrast against off-white ink.
+     */
+    float C = std::sqrt(A * A + B * B);
+    float L_inv = 0.94f - 0.72f * L;
+    float L_chrom = 0.45f + (L_inv - 0.22f) * ((0.86f - 0.45f) / (0.94f - 0.22f));
+    float w = std::clamp((C - 0.04f) / 0.12f, 0.0f, 1.0f);
+    float L_dark = L_inv * (1.0f - w) + L_chrom * w;
+
+    float rr = 0.0f, gg = 0.0f, bb = 0.0f;
+    oklab_to_linear_rgb(L_dark, A, B, rr, gg, bb);
+
+    auto in_gamut = [](float r, float g, float b) {
+        return r >= -1e-4f && r <= 1.0001f &&
+               g >= -1e-4f && g <= 1.0001f &&
+               b >= -1e-4f && b <= 1.0001f;
+    };
+
+    if (!in_gamut(rr, gg, bb)) {
+        float lo = 0.0f, hi = 1.0f;
+        for (int iter = 0; iter < 14; ++iter) {
+            float mid = 0.5f * (lo + hi);
+            float tr = 0.0f, tg = 0.0f, tb = 0.0f;
+            oklab_to_linear_rgb(L_dark, A * mid, B * mid, tr, tg, tb);
+            if (in_gamut(tr, tg, tb))
+                lo = mid;
+            else
+                hi = mid;
+        }
+        oklab_to_linear_rgb(L_dark, A * lo, B * lo, rr, gg, bb);
+    }
+
+    col.r = linear_to_srgb(rr);
+    col.g = linear_to_srgb(gg);
+    col.b = linear_to_srgb(bb);
+}
+
 static float *midend_colours(MidendImpl *me, int *ncolours) {
     auto cols = me->ourgame->colours(me->fe);
     int n = static_cast<int>(cols.size());
     assert(n >= 1);
     *ncolours = n;
+
+    if (me->dark_mode) {
+        for (auto &c : cols)
+            apply_dark_theme_colour(c);
+    }
 
     float *ret = new float[n * 3];
 
@@ -2189,6 +2280,8 @@ const char *Midend::current_key_label(int button) { return midend_current_key_la
 void Midend::force_redraw() { midend_force_redraw(impl_.get()); }
 void Midend::redraw() { midend_redraw(impl_.get()); }
 float *Midend::colours(int *ncolours) { return midend_colours(impl_.get(), ncolours); }
+void Midend::set_dark_mode(bool dark) { impl_->dark_mode = dark; }
+bool Midend::is_dark_mode() const { return impl_->dark_mode; }
 void Midend::freeze_timer(float tprop) { midend_freeze_timer(impl_.get(), tprop); }
 void Midend::timer(float tplus) { midend_timer(impl_.get(), tplus); }
 PresetMenu *Midend::get_presets(int *id_limit) { return midend_get_presets(impl_.get(), id_limit); }

@@ -33,6 +33,24 @@
 
 #include "puzzles/game.hpp"
 #include "gtk.h"
+#include "default_icon.hpp"
+
+static GdkPixbuf *load_default_icon_pixbuf(void)
+{
+    GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type("png", NULL);
+    if (!loader)
+        return NULL;
+    GdkPixbuf *pixbuf = NULL;
+    if (gdk_pixbuf_loader_write(loader, kDefaultIconPng,
+                                sizeof(kDefaultIconPng), NULL) &&
+        gdk_pixbuf_loader_close(loader, NULL)) {
+        pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+        if (pixbuf)
+            g_object_ref(pixbuf);
+    }
+    g_object_unref(loader);
+    return pixbuf;
+}
 
 #if GTK_CHECK_VERSION(2,0,0)
 # define USE_PANGO
@@ -323,7 +341,9 @@ static void wrap_box_class_init(WrapBoxClass *klass)
 
 static void changed_preset(frontend *fe);
 static void load_prefs(frontend *fe);
-static char *save_prefs(frontend *fe);
+static std::optional<std::string> save_prefs(frontend *fe);
+static bool load_dark_mode(void);
+static void save_dark_mode(bool dark);
 
 struct font {
 #ifdef USE_PANGO
@@ -414,6 +434,7 @@ struct frontend : public puzzles::DrawingBackend {
     bool preset_threaded;
     GtkWidget *preset_custom;
     GtkWidget *copy_menu_item;
+    bool dark_mode;
 #if !GTK_CHECK_VERSION(3,0,0)
     bool drawing_area_shrink_pending;
     bool menubar_is_local;
@@ -529,7 +550,7 @@ void get_random_seed(void **randseed, int *randseedsize)
 void frontend_default_colour(frontend *fe, float *output)
 {
 #if !GTK_CHECK_VERSION(3,0,0)
-    if (!fe->headless) {
+    if (!fe->headless && !fe->dark_mode) {
         /*
          * If we have a widget and it has a style that specifies a
          * default background colour, use that as the background for
@@ -592,6 +613,7 @@ static void teardown_drawing(frontend *fe)
 
 static void snaffle_colours(frontend *fe)
 {
+    delete[] fe->colours;
     fe->colours = fe->me->colours( &fe->ncolours);
 }
 
@@ -1416,7 +1438,7 @@ void frontend::draw_text(int x, int y, int fonttype,
             break;
 
     if (i == static_cast<int>(fe->fonts.size())) {
-        fe->fonts.push_back(struct font{});
+        fe->fonts.push_back(font{});
         fe->fonts[i].type = fonttype;
         fe->fonts[i].size = fontsize;
 	add_font(fe, i, fonttype, fontsize);
@@ -3382,6 +3404,58 @@ static std::optional<std::string> prefs_tmp_path(const game *game)
     return prefs_path_general(game, ".conf.tmp");
 }
 
+static std::optional<std::string> dark_theme_path(void)
+{
+    auto dir = prefs_dir();
+    if (!dir)
+        return std::nullopt;
+    return *dir + "/dark_theme.conf";
+}
+
+static bool load_dark_mode(void)
+{
+    auto path = dark_theme_path();
+    if (!path)
+        return false;
+    FILE *fp = fopen(path->c_str(), "r");
+    if (!fp)
+        return false;
+    int ch = fgetc(fp);
+    fclose(fp);
+    return ch == '1';
+}
+
+static void save_dark_mode(bool dark)
+{
+    auto dir = prefs_dir();
+    auto path = dark_theme_path();
+    if (!dir || !path)
+        return;
+    mkdir(dir->c_str(), 0777);
+    FILE *fp = fopen(path->c_str(), "w");
+    if (!fp)
+        return;
+    fputs(dark ? "1\n" : "0\n", fp);
+    fclose(fp);
+}
+
+static void menu_dark_theme_event(GtkCheckMenuItem *menuitem, gpointer data)
+{
+    frontend *fe = (frontend *)data;
+    fe->dark_mode = gtk_check_menu_item_get_active(menuitem);
+    save_dark_mode(fe->dark_mode);
+#if GTK_CHECK_VERSION(3,0,0)
+    g_object_set(gtk_settings_get_default(),
+                 "gtk-application-prefer-dark-theme",
+                 (gboolean)fe->dark_mode, NULL);
+#endif
+    fe->me->set_dark_mode(fe->dark_mode);
+    snaffle_colours(fe);
+    if (!fe->headless && fe->area && gtk_widget_get_realized(fe->area))
+        set_window_background(fe, 0);
+    fe->me->force_redraw();
+}
+
 static void load_prefs(frontend *fe)
 {
     const game *game = fe->me->which_game();
@@ -3634,6 +3708,13 @@ static void menu_about_event(GtkMenuItem *menuitem, gpointer data)
              "logo", icon,
              (const gchar *)NULL);
         g_object_unref(G_OBJECT(icon));
+    } else if (GdkPixbuf *icon = load_default_icon_pixbuf()) {
+        gtk_show_about_dialog
+            (GTK_WINDOW(fe->window),
+             ABOUT_PARAMS,
+             "logo", icon,
+             (const gchar *)NULL);
+        g_object_unref(G_OBJECT(icon));
     }
     else {
         gtk_show_about_dialog
@@ -3754,6 +3835,15 @@ static frontend *new_window(
 
     fe->me = new puzzles::Midend(fe, &thegame, fe);
     load_prefs(fe);
+    fe->dark_mode = load_dark_mode();
+    fe->me->set_dark_mode(fe->dark_mode);
+#if GTK_CHECK_VERSION(3,0,0)
+    if (!headless && fe->dark_mode) {
+        g_object_set(gtk_settings_get_default(),
+                     "gtk-application-prefer-dark-theme",
+                     (gboolean)TRUE, NULL);
+    }
+#endif
 
     fe->dr_api = &internal_drawing;
 
@@ -4020,6 +4110,14 @@ static frontend *new_window(
                      G_CALLBACK(menu_config_event), fe);
     gtk_widget_show(menuitem);
 
+    menuitem = gtk_check_menu_item_new_with_label("Dark Theme");
+    gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(menuitem),
+                                   fe->dark_mode);
+    gtk_container_add(GTK_CONTAINER(menu), menuitem);
+    g_signal_connect(G_OBJECT(menuitem), "toggled",
+                     G_CALLBACK(menu_dark_theme_event), fe);
+    gtk_widget_show(menuitem);
+
     add_menu_separator(GTK_CONTAINER(menu));
     add_menu_ui_item(fe, GTK_CONTAINER(menu), "Exit", UI_QUIT, 'q', 0);
 
@@ -4197,6 +4295,9 @@ static frontend *new_window(
 							   xpm_icons[n]));
 	}
 	gtk_window_set_icon_list(GTK_WINDOW(fe->window), iconlist);
+    } else if (GdkPixbuf *icon = load_default_icon_pixbuf()) {
+        gtk_window_set_icon(GTK_WINDOW(fe->window), icon);
+        g_object_unref(G_OBJECT(icon));
     }
 
     gtk_widget_show(fe->area);

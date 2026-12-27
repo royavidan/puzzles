@@ -37,12 +37,13 @@
 #define IDM_LOAD      0x00F0
 #define IDM_PRINT     0x0100
 #define IDM_PREFS     0x0110
+#define IDM_DARKTHEME 0x0120
 
 /* Menu items for preset game_params go up from IDM_PRESET_BASE in
  * steps of MENUITEM_STEP = 0x20. Menu items for selecting different
  * games (in -DCOMBINED mode) go up from IDM_GAME_BASE similarly. */
-#define IDM_PRESET_BASE   0x0120
-#define IDM_GAME_BASE     0x0130
+#define IDM_PRESET_BASE   0x0130
+#define IDM_GAME_BASE     0x0140
 #define MENUITEM_STEP     0x0020
 
 #define HELP_FILE_NAME  "puzzles.hlp"
@@ -127,6 +128,9 @@ void debug_printf(const char *fmt, ...)
 static void new_game_size(frontend *fe, float scale);
 static void load_prefs(midend *me);
 static std::optional<std::string> save_prefs(midend *me);
+static bool load_dark_mode(void);
+static void save_dark_mode(bool dark);
+static void apply_dwm_dark_mode(HWND hwnd, bool dark);
 
 struct font {
     HFONT font;
@@ -192,6 +196,7 @@ struct frontend : public puzzles::DrawingBackend {
     drawing *dr;
     int xmin, ymin;
     float puzz_scale;
+    bool dark_mode;
 
     void draw_text(int x, int y, int fonttype, int fontsize,
                    int align, int colour, const char *text) override;
@@ -1331,6 +1336,7 @@ static frontend *frontend_new(HINSTANCE inst)
     fe->inst = inst;
     fe->drawstatus = NOTHING;
     fe->puzz_scale = 1.0;
+    fe->dark_mode = load_dark_mode();
 
     fe->hwnd = CreateWindowEx(0, CLASSNAME, nogame,
 			      WS_OVERLAPPEDWINDOW &~
@@ -1338,6 +1344,7 @@ static frontend *frontend_new(HINSTANCE inst)
 			      CW_USEDEFAULT, CW_USEDEFAULT,
 			      CW_USEDEFAULT, CW_USEDEFAULT,
 			      NULL, NULL, inst, NULL);
+    apply_dwm_dark_mode(fe->hwnd, fe->dark_mode);
     if (!fe->hwnd) {
         DWORD lerr = GetLastError();
         printf("no window: 0x%x\n", (unsigned)lerr);
@@ -1509,6 +1516,30 @@ static void populate_preset_menu(frontend *fe,
  * this function.
  *
  */
+static void rebuild_colours(frontend *fe)
+{
+    for (HBRUSH br : fe->brushes)
+        if (br) DeleteObject(br);
+    for (HPEN pen : fe->pens)
+        if (pen) DeleteObject(pen);
+
+    int ncolours;
+    float *colours = fe->me->colours(&ncolours);
+
+    fe->colours.resize(static_cast<std::size_t>(ncolours));
+    fe->brushes.resize(static_cast<std::size_t>(ncolours));
+    fe->pens.resize(static_cast<std::size_t>(ncolours));
+
+    for (int i = 0; i < ncolours; i++) {
+        fe->colours[i] = RGB(static_cast<int>(0.5f + 255 * colours[i*3+0]),
+                             static_cast<int>(0.5f + 255 * colours[i*3+1]),
+                             static_cast<int>(0.5f + 255 * colours[i*3+2]));
+        fe->brushes[i] = CreateSolidBrush(fe->colours[i]);
+        fe->pens[i] = CreatePen(PS_SOLID, 1, fe->colours[i]);
+    }
+    delete[] colours;
+}
+
 static int fe_set_midend(frontend *fe, midend *me)
 {
     int x, y;
@@ -1521,26 +1552,8 @@ static int fe_set_midend(frontend *fe, midend *me)
     }
     fe->me = me;
     fe->game = fe->me->which_game();
-
-    {
-	int i, ncolours;
-        float *colours;
-
-        colours = fe->me->colours( &ncolours);
-
-	fe->colours.resize(static_cast<std::size_t>(ncolours));
-	fe->brushes.resize(static_cast<std::size_t>(ncolours));
-	fe->pens.resize(static_cast<std::size_t>(ncolours));
-
-	for (i = 0; i < ncolours; i++) {
-	    fe->colours[i] = RGB(255 * colours[i*3+0],
-				 255 * colours[i*3+1],
-				 255 * colours[i*3+2]);
-	    fe->brushes[i] = CreateSolidBrush(fe->colours[i]);
-	    fe->pens[i] = CreatePen(PS_SOLID, 1, fe->colours[i]);
-	}
-        delete[] colours;
-    }
+    fe->me->set_dark_mode(fe->dark_mode);
+    rebuild_colours(fe);
 
     if (fe->statusbar)
         DestroyWindow(fe->statusbar);
@@ -1659,6 +1672,8 @@ static int fe_set_midend(frontend *fe, midend *me)
 	}
 	AppendMenu(menu, MF_SEPARATOR, 0, 0);
 	AppendMenu(menu, MF_ENABLED, IDM_PREFS, TEXT("Pre&ferences"));
+	AppendMenu(menu, MF_ENABLED | (fe->dark_mode ? MF_CHECKED : MF_UNCHECKED),
+		   IDM_DARKTHEME, TEXT("&Dark Theme"));
 	AppendMenu(menu, MF_SEPARATOR, 0, 0);
 	AppendMenu(menu, MF_ENABLED, IDM_QUIT, TEXT("E&xit"));
 	menu = CreateMenu();
@@ -2454,6 +2469,59 @@ static std::optional<std::string> prefs_tmp_path(const game *game)
     return prefs_path_general(game, ".tmp");
 }
 
+static std::optional<std::string> dark_theme_path(void)
+{
+    auto dir = prefs_dir();
+    if (!dir)
+        return std::nullopt;
+    return *dir + "\\dark_theme.conf";
+}
+
+static bool load_dark_mode(void)
+{
+    auto path = dark_theme_path();
+    if (!path)
+        return false;
+    FILE *fp = fopen(path->c_str(), "r");
+    if (!fp)
+        return false;
+    int ch = fgetc(fp);
+    fclose(fp);
+    return ch == '1';
+}
+
+static void save_dark_mode(bool dark)
+{
+    auto dir = prefs_dir();
+    auto path = dark_theme_path();
+    if (!dir || !path)
+        return;
+    CreateDirectory(dir->c_str(), NULL);
+    FILE *fp = fopen(path->c_str(), "w");
+    if (!fp)
+        return;
+    fputs(dark ? "1\n" : "0\n", fp);
+    fclose(fp);
+}
+
+static void apply_dwm_dark_mode(HWND hwnd, bool dark)
+{
+    if (!hwnd)
+        return;
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm)
+        return;
+    using DwmSetWindowAttributeFn = HRESULT (WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+    auto fn = reinterpret_cast<DwmSetWindowAttributeFn>(
+        GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (fn) {
+        BOOL val = dark ? TRUE : FALSE;
+        if (FAILED(fn(hwnd, 20, &val, sizeof(val))))
+            fn(hwnd, 19, &val, sizeof(val));
+    }
+    FreeLibrary(dwm);
+}
+
 static void load_prefs(midend *me)
 {
     const game *game = me->which_game();
@@ -2637,6 +2705,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
                 }
             }
 	    break;
+	  case IDM_DARKTHEME:
+	    fe->dark_mode = !fe->dark_mode;
+	    save_dark_mode(fe->dark_mode);
+	    fe->me->set_dark_mode(fe->dark_mode);
+	    rebuild_colours(fe);
+	    CheckMenuItem(fe->gamemenu, IDM_DARKTHEME,
+			  MF_BYCOMMAND | (fe->dark_mode ? MF_CHECKED : MF_UNCHECKED));
+	    apply_dwm_dark_mode(fe->hwnd, fe->dark_mode);
+	    fe->me->force_redraw();
+	    InvalidateRect(fe->hwnd, NULL, TRUE);
+	    break;
           case IDM_ABOUT:
 	    about(fe);
             break;
@@ -2800,6 +2879,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message,
         frontend_free(fe);
         PostQuitMessage(0);
 	return 0;
+      case WM_ERASEBKGND:
+        if (fe && !fe->brushes.empty()) {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            FillRect((HDC)wParam, &rc, fe->brushes[0]);
+            return 1;
+        }
+        break;
       case WM_PAINT:
 	{
 	    PAINTSTRUCT p;

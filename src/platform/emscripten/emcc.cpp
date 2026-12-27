@@ -53,10 +53,13 @@ extern void js_remove_type_dropdown(void);
 extern void js_remove_solve_button(void);
 extern void js_add_preset(int menuid, const char *name, int value);
 extern int js_add_preset_submenu(int menuid, const char *name);
+extern void js_init_recent_submenu(int menuid);
+extern void js_record_recent_type(const char *params, const char *label);
 extern int js_get_selected_preset(void);
 extern void js_select_preset(int n);
 extern void js_default_colour(float *output);
 extern void js_set_colour(int colour_number, const char *colour_string);
+extern bool js_get_dark_mode(void);
 extern void js_get_date_64(unsigned *p);
 extern void js_update_permalinks(const char *desc, const char *seed);
 extern void js_enable_undo_redo(bool undo, bool redo);
@@ -115,6 +118,8 @@ bool key(int keycode, const char *key, const char *chr, int location,
          bool shift, bool ctrl);
 void timer_callback(double tplus);
 void command(int n);
+void select_params(const char *params_str);
+void set_dark_mode(bool dark);
 char *get_text_format(void);
 void free_save_file(char *buffer);
 char *get_save_file(void);
@@ -300,7 +305,8 @@ void restore_puzzle_size(int w, int h)
 void frontend_default_colour(frontend *fe, float *output)
 {
     output[0] = output[1] = output[2] = 0.9F;
-    js_default_colour(output);
+    if (!me || !me->is_dark_mode())
+        js_default_colour(output);
 }
 
 /*
@@ -599,6 +605,7 @@ static EmccDrawingBackend js_drawing;
  * Presets and game-configuration dialog support.
  */
 static std::vector<game_params *> presets;
+static std::vector<std::string> preset_titles;
 static int npresets;
 static bool have_presets_dropdown;
 
@@ -607,6 +614,7 @@ static void populate_js_preset_menu(int menuid, puzzles::PresetMenu *menu)
     for (auto &entry : menu->entries) {
         if (entry.params) {
             presets[entry.id] = entry.params.get();
+            preset_titles[entry.id] = entry.title;
             js_add_preset(menuid, entry.title.c_str(), entry.id);
         } else {
             int js_submenu = js_add_preset_submenu(menuid, entry.title.c_str());
@@ -621,6 +629,137 @@ static void select_appropriate_preset(void)
         int preset = me->which_preset();
         js_select_preset(preset < 0 ? -1 : preset);
     }
+}
+
+static std::string extract_choice_name(const char *choicenames, int selected)
+{
+    if (!choicenames || !*choicenames || selected < 0)
+        return {};
+    char sep = *choicenames++;
+    int idx = 0;
+    while (*choicenames) {
+        const char *end = strchr(choicenames, sep);
+        if (idx == selected) {
+            return end ? std::string(choicenames, end - choicenames)
+                       : std::string(choicenames);
+        }
+        if (!end)
+            break;
+        choicenames = end + 1;
+        idx++;
+    }
+    return {};
+}
+
+static std::string short_field_name(const char *name)
+{
+    if (!name)
+        return {};
+    std::string s(name);
+    auto pos = s.find(" (");
+    if (pos != std::string::npos)
+        s.erase(pos);
+    return s;
+}
+
+static std::string format_custom_params(const game_params &cur,
+                                        const std::string &fallback)
+{
+    if (!thegame.can_configure())
+        return fallback;
+    auto fields = thegame.configure(cur);
+    if (fields.empty())
+        return fallback;
+
+    auto def_params = thegame.default_params();
+    auto def_fields = def_params ? thegame.configure(*def_params)
+                                 : std::vector<puzzles::ConfigField>{};
+    bool has_def = (def_fields.size() == fields.size());
+
+    auto starts_with = [](const char *s, const char *prefix) {
+        return s && strncmp(s, prefix, strlen(prefix)) == 0;
+    };
+
+    std::vector<std::string> parts;
+    for (size_t i = 0; i < fields.size(); i++) {
+        const auto &f = fields[i];
+        if (f.type == puzzles::ConfigField::Type::String) {
+            if (i + 1 < fields.size() &&
+                fields[i + 1].type == puzzles::ConfigField::Type::String &&
+                ((starts_with(f.name, "Width") &&
+                  starts_with(fields[i + 1].name, "Height")) ||
+                 (starts_with(f.name, "Columns") &&
+                  starts_with(fields[i + 1].name, "Rows")))) {
+                parts.push_back(f.sval + "x" + fields[i + 1].sval);
+                i++;
+                continue;
+            }
+            if (f.sval.empty())
+                continue;
+            if (has_def && def_fields[i].sval == f.sval && f.sval == "0")
+                continue;
+            std::string label = short_field_name(f.name);
+            parts.push_back(label.empty() ? f.sval : (label + ": " + f.sval));
+        } else if (f.type == puzzles::ConfigField::Type::Choices) {
+            std::string choice = extract_choice_name(f.choicenames, f.selected);
+            if (choice.empty())
+                continue;
+            if (has_def && def_fields[i].selected == f.selected &&
+                choice == "None")
+                continue;
+            parts.push_back(std::move(choice));
+        } else if (f.type == puzzles::ConfigField::Type::Boolean) {
+            if (has_def && def_fields[i].bval == f.bval)
+                continue;
+            std::string label = short_field_name(f.name);
+            if (!label.empty())
+                parts.push_back(f.bval ? label : ("No " + label));
+        }
+    }
+
+    if (parts.empty())
+        return fallback;
+
+    std::string out;
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (i > 0)
+            out += " ";
+        out += parts[i];
+    }
+    return out;
+}
+
+static void record_current_type(void)
+{
+    if (!have_presets_dropdown)
+        return;
+    std::unique_ptr<game_params> cur(me->get_params());
+    std::string encoded = thegame.encode_params(*cur, true);
+    int preset = me->which_preset();
+    std::string label = (preset >= 0 &&
+                         preset < static_cast<int>(preset_titles.size()) &&
+                         !preset_titles[preset].empty())
+                            ? preset_titles[preset]
+                            : format_custom_params(*cur, encoded);
+    js_record_recent_type(encoded.c_str(), label.c_str());
+}
+
+void select_params(const char *params_str)
+{
+    if (!params_str)
+        return;
+    auto params = thegame.default_params();
+    thegame.decode_params(*params, params_str);
+    if (thegame.validate_params(*params, true))
+        return;
+    me->set_params(params.get());
+    me->new_game();
+    resize();
+    me->redraw();
+    post_move();
+    js_focus_canvas();
+    select_appropriate_preset();
+    record_current_type();
 }
 
 static config_item *cfg = NULL;
@@ -725,6 +864,8 @@ static void cfg_end(bool use_results)
              * types: start a new game and close the dialog.
              */
             select_appropriate_preset();
+            if (cfg_which == CFG_SETTINGS)
+                record_current_type();
             me->new_game();
             resize();
             me->redraw();
@@ -785,6 +926,7 @@ void command(int n)
                 post_move();
                 js_focus_canvas();
                 select_appropriate_preset();
+                record_current_type();
             }
         }
         break;
@@ -969,11 +1111,33 @@ void prefs_load_callback(midend *me, const char *prefs)
  * and working, and everything thereafter happens by means of JS event
  * handlers sending us callbacks.
  */
+static void upload_colours(void)
+{
+    int ncolours;
+    float *colours = me->colours(&ncolours);
+    for (int i = 0; i < ncolours; i++) {
+        char col[40];
+        sprintf(col, "#%02x%02x%02x",
+                (unsigned)(0.5F + 255 * colours[i*3+0]),
+                (unsigned)(0.5F + 255 * colours[i*3+1]),
+                (unsigned)(0.5F + 255 * colours[i*3+2]));
+        js_set_colour(i, col);
+    }
+    delete[] colours;
+}
+
+void set_dark_mode(bool dark)
+{
+    if (!me)
+        return;
+    me->set_dark_mode(dark);
+    upload_colours();
+    me->force_redraw();
+}
+
 int main(int argc, char **argv)
 {
     const char *param_err;
-    float *colours;
-    int i, ncolours;
 
     /*
      * Initialise JavaScript event handlers.
@@ -1018,6 +1182,7 @@ int main(int argc, char **argv)
         puzzles::PresetMenu *menu = me->get_presets( &npresets);
         bool may_configure = false;
         presets.assign(static_cast<std::size_t>(npresets), nullptr);
+        preset_titles.assign(static_cast<std::size_t>(npresets), std::string{});
 
         populate_js_preset_menu(0, menu);
 
@@ -1027,10 +1192,14 @@ int main(int argc, char **argv)
          */
         if (thegame.can_configure() && getenv_bool("PUZZLES_ALLOW_CUSTOM", true))
             may_configure = true;
-        if (may_configure)
-            js_add_preset(0, "Custom...", -1);
 
         have_presets_dropdown = npresets > 1 || may_configure;
+
+        if (have_presets_dropdown)
+            js_init_recent_submenu(0);
+
+        if (may_configure)
+            js_add_preset(0, "Custom...", -1);
 
         if (have_presets_dropdown)
             /*
@@ -1053,15 +1222,8 @@ int main(int argc, char **argv)
      * Retrieve the game's colours, and convert them into #abcdef type
      * hex ID strings.
      */
-    colours = me->colours( &ncolours);
-    for (i = 0; i < ncolours; i++) {
-        char col[40];
-        sprintf(col, "#%02x%02x%02x",
-                (unsigned)(0.5F + 255 * colours[i*3+0]),
-                (unsigned)(0.5F + 255 * colours[i*3+1]),
-                (unsigned)(0.5F + 255 * colours[i*3+2]));
-        js_set_colour(i, col);
-    }
+    me->set_dark_mode(js_get_dark_mode());
+    upload_colours();
 
     /*
      * Request notification when the game ids change (e.g. if the user

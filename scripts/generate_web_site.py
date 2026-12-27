@@ -77,6 +77,8 @@ GAME_PAGE_TEMPLATE = """<!DOCTYPE html>
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{title}, {unfinished_title}from Simon Tatham's Portable Puzzle Collection</title>
+<link rel="icon" type="image/webp" href="../favicon.webp" />
+<script>try{{if(localStorage.getItem("puzzles_dark_theme")==="1")document.documentElement.classList.add("dark-theme");}}catch(e){{}}</script>
 <script defer type="text/javascript" src="{js_src}"></script>
 <style>
 #gamemenu {{
@@ -244,6 +246,64 @@ main {{
 @media print {{
     #gamemenu, #resizehandle {{ display: none; }}
 }}
+html.dark-theme,
+html.dark-theme body {{
+    background: #181818;
+    color: #e8e8e8;
+}}
+html.dark-theme a {{
+    color: #8ab4f8;
+}}
+html.dark-theme a:visited {{
+    color: #c58af9;
+}}
+html.dark-theme hr {{
+    border-color: #3a3a3a;
+}}
+html.dark-theme #gamemenu li {{
+    border-color: #4a4a4a;
+}}
+html.dark-theme #gamemenu :disabled {{
+    color: rgba(255,255,255,0.4);
+}}
+html.dark-theme #gamemenu li > :hover:not(:disabled),
+html.dark-theme #gamemenu li > .focus-within {{
+    background: rgba(255,255,255,0.18);
+}}
+html.dark-theme #gamemenu ul ul {{
+    background: #242424;
+    color: #e8e8e8;
+}}
+html.dark-theme #gamemenu li > div:after,
+html.dark-theme #gamemenu li li > div:after {{
+    filter: invert(1);
+}}
+html.dark-theme #statusbar {{
+    background: #242424;
+    color: #e8e8e8;
+    border-left-color: #1c1c1c;
+    border-top-color: #1c1c1c;
+    border-right-color: #3a3a3a;
+    border-bottom-color: #3a3a3a;
+}}
+html.dark-theme #dlgdimmer {{
+    opacity: 0.6;
+}}
+html.dark-theme #dlgform {{
+    background: #242424;
+    color: #e8e8e8;
+    border-color: #666666;
+}}
+html.dark-theme #dlgform input,
+html.dark-theme #dlgform select,
+html.dark-theme #dlgform button {{
+    background: #333333;
+    color: #e8e8e8;
+    border: 1px solid #666666;
+}}
+html.dark-theme #puzzlecanvas {{
+    background: #262626;
+}}
 </style>
 </head>
 <body>
@@ -268,6 +328,8 @@ main {{
   <li><button type="button" id="undo">Undo<span class="verbiage"> move</span></button></li>
   <li><button type="button" id="redo">Redo<span class="verbiage"> move</span></button></li>
   <li><button type="button" id="solve">Solve<span class="verbiage"> game</span></button></li>
+  <li role="separator"></li>
+  <li><button type="button" id="darkmode">Dark theme</button></li>
 </ul></form>
   <div id="resizable">
   <canvas id="puzzlecanvas" tabindex="0"></canvas>
@@ -303,6 +365,8 @@ INDEX_TEMPLATE = """<!DOCTYPE html>
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Simon Tatham's Portable Puzzle Collection</title>
+<link rel="icon" type="image/webp" href="favicon.webp" />
+<script>try{{if(localStorage.getItem("puzzles_dark_theme")==="1")document.documentElement.classList.add("dark-theme");}}catch(e){{}}</script>
 <style>
 body {{
     font-family: serif;
@@ -357,9 +421,61 @@ span.puzzle .summary {{
 .unfinished-links {{
     font-size: 95%;
 }}
+.theme-bar {{
+    text-align: right;
+    margin-bottom: 0.5em;
+}}
+#theme-toggle {{
+    font: inherit;
+    font-size: 0.85em;
+    padding: 0.3em 0.8em;
+    border: 1px solid #aaa;
+    background: #f4f4f4;
+    color: #111;
+    border-radius: 4px;
+    cursor: pointer;
+}}
+html.dark-theme,
+html.dark-theme body {{
+    background: #181818;
+    color: #e8e8e8;
+}}
+html.dark-theme a {{
+    color: #8ab4f8;
+}}
+html.dark-theme a:visited {{
+    color: #c58af9;
+}}
+html.dark-theme hr {{
+    border-color: #3a3a3a;
+}}
+html.dark-theme .unfinished-section {{
+    border-top-color: #3a3a3a;
+}}
+html.dark-theme #theme-toggle {{
+    background: #2b2b2b;
+    color: #e8e8e8;
+    border-color: #555;
+}}
 </style>
 </head>
 <body>
+<div class="theme-bar"><button type="button" id="theme-toggle">Dark theme</button></div>
+<script>
+(function() {{
+    var btn = document.getElementById("theme-toggle");
+    function sync() {{
+        btn.textContent = document.documentElement.classList.contains("dark-theme")
+            ? "Light theme" : "Dark theme";
+    }}
+    sync();
+    btn.onclick = function() {{
+        var dark = document.documentElement.classList.toggle("dark-theme");
+        try {{ localStorage.setItem("puzzles_dark_theme", dark ? "1" : "0"); }} catch (e) {{}}
+        sync();
+    }};
+}})();
+</script>
 <h1>Simon Tatham's Portable Puzzle Collection</h1>
 <p align="center">
 Play all {count} puzzles directly in your browser (compiled from C++20 to WebAssembly).
@@ -396,6 +512,11 @@ def main():
     os.makedirs(js_dir, exist_ok=True)
     os.makedirs(icons_dir, exist_ok=True)
     os.makedirs(doc_dir, exist_ok=True)
+
+    # Copy favicon
+    favicon_webp = os.path.join(ROOT, "favicon.webp")
+    if os.path.isfile(favicon_webp):
+        shutil.copy2(favicon_webp, os.path.join(BUILD_WEB, "favicon.webp"))
 
     # Copy HTML manuals
     docs_html_src = os.path.join(ROOT, "docs", "html")
