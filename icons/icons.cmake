@@ -109,8 +109,21 @@ function(build_icon name)
 
   # Compile the GTK puzzle binary without an icon, so that we can run
   # it to generate a screenshot to make the icon out of.
-  add_executable(${NAME}-icon-maker ${NAME}.c
-    ${PUZZLES_ROOT_DIR}/no-icon.c)
+  if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp)
+    set(icon_game_src ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp)
+  elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c)
+    set(icon_game_src ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c)
+  elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp)
+    set(icon_game_src ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp)
+  elseif(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.c)
+    set(icon_game_src ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.c)
+  elseif(EXISTS ${PUZZLES_SRC_DIR}/games/${NAME}/${NAME}.cpp)
+    set(icon_game_src ${PUZZLES_SRC_DIR}/games/${NAME}/${NAME}.cpp)
+  else()
+    set(icon_game_src ${PUZZLES_SRC_DIR}/games/${NAME}/${NAME}.c)
+  endif()
+  add_executable(${NAME}-icon-maker ${icon_game_src}
+    ${PUZZLES_CORE_DIR}/no-icon.c)
   target_link_libraries(${NAME}-icon-maker
     common ${platform_gui_libs} ${platform_libs})
   set_target_properties(${NAME}-icon-maker PROPERTIES

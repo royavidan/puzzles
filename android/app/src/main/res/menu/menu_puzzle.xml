@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_undo"
+        android:title="@string/menu_undo"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_redo"
+        android:title="@string/menu_redo"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_new"
+        android:title="@string/menu_new"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_type"
+        android:title="@string/menu_type"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/action_restart"
+        android:title="@string/menu_restart"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_solve"
+        android:title="@string/menu_solve"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_specific"
+        android:title="@string/menu_specific"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_seed"
+        android:title="@string/menu_seed"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_prefs"
+        android:title="@string/menu_prefs"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_dark_theme"
+        android:checkable="true"
+        android:title="@string/menu_dark_theme"
+        app:showAsAction="never" />
+</menu>

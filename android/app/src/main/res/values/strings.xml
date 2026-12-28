@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Puzzles</string>
+    <string name="search_hint">Filter puzzles...</string>
+    <string name="menu_new">New Game</string>
+    <string name="menu_restart">Restart</string>
+    <string name="menu_undo">Undo</string>
+    <string name="menu_redo">Redo</string>
+    <string name="menu_type">Type</string>
+    <string name="menu_solve">Solve</string>
+    <string name="menu_specific">Specific ID...</string>
+    <string name="menu_seed">Random Seed...</string>
+    <string name="menu_prefs">Preferences...</string>
+    <string name="menu_dark_theme">Dark Theme</string>
+    <string name="recent_types">Recent</string>
+    <string name="custom_type">Custom...</string>
+    <string name="no_recent_types">(None)</string>
+    <string name="swap_buttons">Secondary click mode</string>
+    <string name="puzzle_solved">Completed!</string>
+</resources>

@@ -23,6 +23,12 @@ string(REPLACE "/DNDEBUG" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
 string(REPLACE "-DNDEBUG" "" CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE}")
 string(REPLACE "/DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
 string(REPLACE "-DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO}")
+string(REPLACE "/DNDEBUG" "" CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL}")
+string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL}")
+string(REPLACE "/DNDEBUG" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE}")
+string(REPLACE "/DNDEBUG" "" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
 
 # Include one of platforms/*.cmake to define platform-specific stuff.
 # Each of these is expected to:
@@ -30,13 +36,13 @@ string(REPLACE "-DNDEBUG" "" CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWI
 #  - define set_platform_puzzle_target_properties(), used below
 #  - define build_platform_extras(), called from the top-level CMakeLists.txt
 #  - override the above build_* settings, if necessary
-if(CMAKE_SYSTEM_NAME MATCHES "Windows")
+if(ANDROID)
+  include(cmake/platforms/android.cmake)
+elseif(CMAKE_SYSTEM_NAME MATCHES "Windows")
   include(cmake/platforms/windows.cmake)
 elseif(CMAKE_SYSTEM_NAME MATCHES "Darwin")
   include(cmake/platforms/osx.cmake)
-elseif(CMAKE_SYSTEM_NAME MATCHES "NestedVM")
-  include(cmake/platforms/nestedvm.cmake)
-elseif(CMAKE_C_COMPILER MATCHES "emcc")
+elseif(CMAKE_C_COMPILER MATCHES "emcc" OR CMAKE_CXX_COMPILER MATCHES "em\\+\\+")
   include(cmake/platforms/emscripten.cmake)
 else() # assume Unix
   include(cmake/platforms/unix.cmake)
@@ -48,12 +54,12 @@ endif()
 set(puzzle_names)
 set(puzzle_sources)
 
-include(CheckIncludeFile)
-check_include_file(stdint.h HAVE_STDINT_H)
+include(CheckIncludeFileCXX)
+check_include_file_cxx(stdint.h HAVE_STDINT_H)
 if(NOT HAVE_STDINT_H)
   add_compile_definitions(NO_STDINT_H)
 endif()
-check_include_file(tgmath.h HAVE_TGMATH_H)
+check_include_file_cxx(tgmath.h HAVE_TGMATH_H)
 if(NOT HAVE_TGMATH_H)
   add_compile_definitions(NO_TGMATH_H)
 endif()
@@ -65,22 +71,19 @@ endif()
 # source should give the same binary even if you do it in a
 # differently named temp directory.
 function(map_pathname src dst)
-  if(CMAKE_SYSTEM_NAME MATCHES "NestedVM")
-    # Do nothing: the NestedVM gcc is unfortunately too old to support
-    # this option.
-  elseif(CMAKE_C_COMPILER_ID MATCHES "Clang" AND
-      CMAKE_C_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND
+      CMAKE_CXX_COMPILER_FRONTEND_VARIANT MATCHES "MSVC")
     # -fmacro-prefix-map isn't available as a clang-cl option, so we
     # prefix it with -Xclang to pass it straight through to the
     # underlying clang -cc1 invocation, which spells the option the
     # same way.
-    set(CMAKE_C_FLAGS
-      "${CMAKE_C_FLAGS} -Xclang -fmacro-prefix-map=${src}=${dst}"
+    set(CMAKE_CXX_FLAGS
+      "${CMAKE_CXX_FLAGS} -Xclang -fmacro-prefix-map=${src}=${dst}"
       PARENT_SCOPE)
-  elseif(CMAKE_C_COMPILER_ID MATCHES "GNU" OR
-      CMAKE_C_COMPILER_ID MATCHES "Clang")
-    set(CMAKE_C_FLAGS
-      "${CMAKE_C_FLAGS} -fmacro-prefix-map=${src}=${dst}"
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU" OR
+      CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(CMAKE_CXX_FLAGS
+      "${CMAKE_CXX_FLAGS} -fmacro-prefix-map=${src}=${dst}"
       PARENT_SCOPE)
   endif()
 endfunction()
@@ -93,7 +96,7 @@ include(icons/icons.cmake)
 # each puzzle.
 function(puzzle NAME)
   cmake_parse_arguments(OPT
-    "" "DISPLAYNAME;DESCRIPTION;OBJECTIVE;WINDOWS_EXE_NAME" "" ${ARGN})
+    "" "DISPLAYNAME;DESCRIPTION;OBJECTIVE;WINDOWS_EXE_NAME" "SOURCES" ${ARGN})
 
   if(NOT DEFINED OPT_WINDOWS_EXE_NAME)
     set(OPT_WINDOWS_EXE_NAME ${NAME})
@@ -119,7 +122,7 @@ function(puzzle NAME)
     # collection.
     set(official FALSE)
   endif()
-  if(${CMAKE_CURRENT_SOURCE_DIR} STREQUAL ${PUZZLES_ROOT_DIR}/unfinished)
+  if(${CMAKE_CURRENT_SOURCE_DIR} STREQUAL ${PUZZLES_SRC_DIR}/unfinished)
     # The same goes for puzzles in the 'unfinished' subdirectory,
     # although we make an exception if configured to on the command
     # line.
@@ -129,15 +132,34 @@ function(puzzle NAME)
     endif()
   endif()
 
+  if(OPT_SOURCES)
+    set(game_src)
+    foreach(s ${OPT_SOURCES})
+      if(IS_ABSOLUTE "${s}")
+        list(APPEND game_src "${s}")
+      else()
+        list(APPEND game_src "${CMAKE_CURRENT_SOURCE_DIR}/${s}")
+      endif()
+    endforeach()
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp")
+    set(game_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c")
+    set(game_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp")
+    set(game_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp")
+  else()
+    set(game_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.c")
+  endif()
+
   if (official)
     set(puzzle_names ${puzzle_names} ${NAME} PARENT_SCOPE)
-    set(puzzle_sources ${puzzle_sources} ${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c PARENT_SCOPE)
+    set(puzzle_sources ${puzzle_sources} ${game_src} PARENT_SCOPE)
   endif()
 
   get_platform_puzzle_extra_source_files(extra_files ${NAME} FALSE)
 
   if (build_individual_puzzles)
-    add_executable(${EXENAME} ${NAME}.c ${extra_files})
+    add_executable(${EXENAME} ${game_src} ${extra_files})
     target_link_libraries(${EXENAME}
       common ${platform_gui_libs} ${platform_libs})
     set_property(TARGET ${EXENAME} PROPERTY exename ${EXENAME})
@@ -163,7 +185,7 @@ function(cliprogram NAME)
   endif()
 
   if(build_cli_programs AND ((NOT OPT_SDL2_LIB) OR BUILD_SDL_PROGRAMS))
-    add_executable(${NAME} ${PUZZLES_ROOT_DIR}/nullfe.c
+    add_executable(${NAME} ${PUZZLES_CORE_DIR}/nullfe.cpp
       ${OPT_UNPARSED_ARGUMENTS})
     target_link_libraries(${NAME} ${lib} ${platform_libs})
     if(OPT_COMPILE_DEFINITIONS)
@@ -198,7 +220,16 @@ endfunction()
 # A small wrapper around cliprogram, taking advantage of the common
 # formula that puzzle 'foo' often comes with 'foosolver'.
 function(solver NAME)
-  cliprogram(${NAME}solver ${puzzle_src_prefix}${NAME}.c ${ARGN}
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp")
+    set(solver_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.cpp")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c")
+    set(solver_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}.c")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp")
+    set(solver_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.cpp")
+  else()
+    set(solver_src "${CMAKE_CURRENT_SOURCE_DIR}/${NAME}/${NAME}.c")
+  endif()
+  cliprogram(${NAME}solver ${puzzle_src_prefix}${solver_src} ${ARGN}
     COMPILE_DEFINITIONS STANDALONE_SOLVER)
 endfunction()
 
